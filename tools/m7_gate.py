@@ -34,8 +34,8 @@ G_PASS = 0
 
 
 # Characterization against IHP's Liberty, cells as laid out without wiring (what IHP's tables hold): each timing table's mean and worst
-# point, input pins (an inverter's to 0.1 %, an XOR's 10 % under: how IHP averages its states is not known), leakage, an edge's energy (fJ; IHP's drifts by up to 1 at the heaviest loads, where CV^2 is 400 times it), a path
-LIB_MEAN, LIB_WORST, LIB_CAP, LIB_LEAK, LIB_FJ, LIB_PATH = 0.025, 0.06, 0.12, 0.05, 1.5, 0.03
+# point (a flip-flop's twice that), a flip-flop's setup, hold, recovery and removal (ps, mean), input pins (an inverter's to 0.1 %, an XOR's 10 % under: how IHP averages its states is not known), leakage, an edge's energy (fJ; IHP's drifts by up to 1 at the heaviest loads, where CV^2 is 400 times it), a path
+LIB_MEAN, LIB_WORST, LIB_CAP, LIB_LEAK, LIB_FJ, LIB_PATH, LIB_LIMIT = 0.025, 0.06, 0.12, 0.05, 1.5, 0.03, 50
 
 
 def check(ok, what):
@@ -606,6 +606,19 @@ def step_liberate(m, work, flowdir):
               f"{cell} as laid out: {r['function']}, {states} arcs of {r['points']:.0f} points, every state of the other inputs, in {r['seconds']:.0f} s; each table within "
               f"{mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst; pin capacitance within {max(caps):.1%}")
         check(len(power) == 2 * states and fj < LIB_FJ and leak < LIB_LEAK, f"{cell}: each edge's energy within {fj:.2f} fJ of IHP's, leakage {r['leakage_pw']:.1f} pW against {r['reference_leakage_pw']:.1f}")
+    # A flip-flop, with its wiring: its internal nets are long enough to count (9 ps of clock to output)
+    ff = "sg13g2_dfrbpq_1"
+    m("verify_extract", run=m("verify_lvs", library="sg13g2_stdcell", cell=ff)["run"])
+    r = m("lib_characterize", library="sg13g2_stdcell", cell=ff, view="extracted")
+    libs[ff] = r["liberty"]
+    arcs = {a["input"]: a for a in r["arcs"]}
+    mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values())
+    fj = 1e3 * max(v["max_absolute_pj"] for v in arcs["CLK"]["power_compare"].values())
+    check(r["function"] == {"Q": "IQ"} and set(arcs) == {"CLK", "RESET_B"} and mean < LIB_MEAN and r["worst_relative"] < LIB_WORST * 2 and fj < LIB_FJ,
+          f"{ff}: clock and reset to Q within {mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst, a clocked edge's energy within {fj:.2f} fJ, in {r['seconds']:.0f} s")
+    limits = {c["type"]: max(v["mean_absolute_ns"] for v in c["compare"].values()) * 1e3 for c in r["constraints"]}
+    check(set(limits) == {"setup_rising", "hold_rising", "recovery_rising", "removal_rising"} and max(limits.values()) < LIB_LIMIT and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
+          f"{ff}: its limits from IHP's, ps on average: { {k: round(v) for k, v in limits.items()} }, {r['constraint_worst_ns'] * 1e3:.0f} at worst")
     check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")
@@ -622,10 +635,25 @@ def step_liberate(m, work, flowdir):
         out = subprocess.run([os.path.expanduser("~/eda/bin/openroad"), "-no_init", "-exit", os.path.join(work, "path.tcl")], capture_output=True, text=True).stdout
         times = [float(l.split()[0]) for l in out.splitlines() if "data arrival time" in l]
         return (times[0] if times else None), out
+    def period(liberties):  # a 10 ns clock less the slack it leaves
+        lef = os.path.join(flowdir, "platforms/ihp-sg13g2/lef")
+        with open(os.path.join(work, "period.tcl"), "w") as f:
+            f.write(f"read_lef {lef}/sg13g2_tech.lef\nread_lef {lef}/sg13g2_stdcell.lef\n" + "".join(f"read_liberty {l}\n" for l in liberties) + f"read_verilog {work}/path.v\nlink_design path\n"
+                    "create_clock -name c -period 10 [get_ports clk]\nset_input_transition 0.05 [all_inputs]\nputs \"SLACK [sta::worst_slack -max]\"\nexit\n")
+        out = subprocess.run([os.path.expanduser("~/eda/bin/openroad"), "-no_init", "-exit", os.path.join(work, "period.tcl")], capture_output=True, text=True).stdout
+        slack = [float(l.split()[1]) for l in out.splitlines() if l.startswith("SLACK")]
+        return (round(10 - slack[0] * (1e9 if abs(slack[0]) < 1e-6 else 1), 4) if slack else None), out
     ours, log = arrival(libs.values())
     theirs, _ = arrival([ihp])
     check(ours is not None and theirs is not None and abs(ours / theirs - 1) < LIB_PATH,
-          f"OpenSTA reads the three and times a -> y through them: {ours} ns, against {theirs} ns with IHP's Liberty {'' if ours else log[-300:]}")
+          f"OpenSTA reads them and times a -> y through the gates: {ours} ns, against {theirs} ns with IHP's Liberty {'' if ours else log[-300:]}")
+    # and from a register through the gates to a register: the fastest clock, setup included
+    with open(os.path.join(work, "path.v"), "w") as f:
+        f.write(f"module path (clk, rst_n, d, b, q); input clk, rst_n, d, b; output q; wire n0, n1, n2, n3;\n  {ff} r1 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(n0));\n  sg13g2_inv_1 u1 (.A(n0), .Y(n1));\n"
+                f"  sg13g2_nand2_1 u2 (.A(n1), .B(b), .Y(n2));\n  sg13g2_xor2_1 u3 (.A(n2), .B(b), .{xor_out}(n3));\n  {ff} r2 (.CLK(clk), .D(n3), .RESET_B(rst_n), .Q(q));\nendmodule\n")
+    ours, log = period(libs.values())
+    theirs, _ = period([ihp])
+    check(ours is not None and theirs is not None and 0 <= ours / theirs - 1 < 0.10, f"register to register: a fastest clock of {ours} ns, against {theirs} ns with IHP's, the cautious side {'' if ours else log[-300:]}")
 
 
 def step_sky130(m, flowdir):

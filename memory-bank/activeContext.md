@@ -1,5 +1,22 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-24 — power, layout and flip-flops in characterization, on `rebuild/liberate-seq` (after #67, merged)**
+
+- **Owed checks, all passed:** ctest 25/25 (`ctest -j4`: 79 s against 13 minutes), m7_gate `liberate` (November's five had really failed its path
+  check: 0.2873 ns, 3.6 % off), and `ui_test.py --backend os` 68/68 on screen, menus and both consoles included.
+- **Done:** `verify_extract` on a PDK cell against its CDL; `lib_characterize {view, wiring}`, every state of the other inputs (`when` groups, a slowest
+  default), leakage, edge energy, capacitance ranges; flip-flops (clock to output, clear/preset, setup, hold, recovery, removal). m7_gate step 13/13.
+- **Learned, about IHP's Liberty:** its gate tables are the laid-out cells' (shared diffusions: 9 % at 1 fF) without wiring, its flip-flops' with it;
+  energy is the mean of both rails' charge less CV^2/2, held inputs on the cell's own rails; pin capacitance is the charge to 50 % at the lightest load
+  over the slews, and OpenSTA loads a gate with the top of its *range*; setup and hold are at a 10 % longer clock to output. Its two-output flip-flops' energies
+  hold the other output's load (CV^2/2), which a power tool counts again: ours do not.
+- **Also:** 128 weights wired into logic (a neural layer) through the flow: IHP 0.25 mm2, clean, gate-level test passed; asap7 0.0016 mm2, 131 DRC
+  violations, 9 ps short at 1 GHz. Its IHP DRC took 15 minutes. 8 billion weights that way: 220 wafers, or 1.4 at 7 nm.
+- **Rebuilding under a running app:** replace its executable by a copy first (`cp f f.new && mv f.new f`), so the linker does not write into it.
+- **Next:** scan flip-flops, latches, pulse widths; menus added by a script; formal and equivalence (a download to ask for).
+
+---
+
 **Last session: Claude Code (dev), 2026-11-21 — Liberate on TreeSPICE, on `rebuild/liberate` (after #66, merged)**
 
 - **Done:** `lib_characterize` (`cmd/char_commands.cpp`; Tools > Characterize Cell…): a combinational cell's function from a DC truth table,

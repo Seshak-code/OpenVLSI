@@ -2095,11 +2095,11 @@ Opens a script console as a tab: Tcl (every command as `name -param value`, resu
 
 ### `lib_characterize`
 
-Characterizes a combinational standard cell on TreeSPICE (Liberate's job): its function from a DC truth table, then each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's setup, hold, recovery and removal; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `cell` | string | yes | a combinational cell with a spice property |
+| `cell` | string | yes | a gate, or a flip-flop without scan, with a spice property |
 | `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
 | `library` | string | yes | the cell's library (pdk_install_cells) |
 | `loads` | array |  | output loads, pF, instead of the reference's |
