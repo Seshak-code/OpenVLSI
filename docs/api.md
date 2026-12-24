@@ -1842,7 +1842,7 @@ The electrical rule check: gates that nothing drives, wells with no tap, bulks o
 
 ### `verify_extract`
 
-Extracts a hand-drawn layout from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. Capacitance only: no wire resistance or coupling yet.
+Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. Capacitance only: no wire resistance or coupling yet.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -2107,6 +2107,8 @@ Characterizes a combinational standard cell on TreeSPICE (Liberate's job): its f
 | `reference` | string |  | a Liberty file to take the indices from and compare with (default: the platform's at the corner) |
 | `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
 | `timeout_s` | integer |  | per simulation (default 600) |
+| `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
+| `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
 
 ### `power_analyze`
 

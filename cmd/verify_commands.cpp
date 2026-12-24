@@ -21,6 +21,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -131,6 +132,46 @@ std::vector<std::string> cdlPorts(const std::string& cdl, const std::string& cel
     while (w >> word)
         if (word.find('=') == std::string::npos) ports.push_back(word);
     return ports;
+}
+
+// A PDK cell's transistors from its CDL's .SUBCKT, as instances of the device library's cells; each net it names goes to `net`.
+// Anything but a transistor (a resistor, a diode, a cell it places) is an error: extraction would leave it out.
+std::vector<oadb::Instance> cdlTransistors(oadb::Workspace& ws, const oadb::Library& l, const std::string& cell, const std::function<void(const std::string&)>& net) {
+    const auto cdl = l.cellProp(cell, "cdl");
+    if (!cdl) throw std::runtime_error(cell + " has no cdl to extract against");
+    const std::string text = QJsonDocument::fromJson(QByteArray::fromStdString("[" + *cdl + "]")).array()[0].toString().toStdString();
+    for (const auto& p : cdlPorts(text, cell)) net(p);
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line[0] == '+' && !lines.empty()) lines.back() += " " + line.substr(1);
+        else lines.push_back(line);
+    }
+    std::vector<oadb::Instance> out;
+    bool inside = false;
+    for (const auto& line : lines) {
+        std::istringstream words(line);
+        std::vector<std::string> w;
+        for (std::string x; words >> x;) w.push_back(x);
+        if (w.empty() || w[0][0] == '*') continue;
+        const std::string first = QString::fromStdString(w[0]).toLower().toStdString();
+        if (first == ".subckt") inside = w.size() > 1 && w[1] == cell;
+        else if (first == ".ends") inside = false;
+        if (!inside || first[0] == '.') continue;
+        if (first[0] != 'm' || w.size() < 6) throw std::runtime_error(cell + "'s CDL has " + w[0] + ": only a cell of transistors is extracted from its CDL yet");
+        oadb::Instance i;
+        i.name = w[0];
+        i.cell = w[5];
+        i.view = "symbol";
+        for (const auto& name : ws.libraries())
+            if (const auto cells = ws.library(name).cells(); i.lib.empty() && std::binary_search(cells.begin(), cells.end(), i.cell) && ws.library(name).cellProp(i.cell, "spice")) i.lib = name;
+        if (i.lib.empty()) throw std::runtime_error("no library of this workspace has " + i.cell + " with its models (pdk_install)");
+        for (size_t k = 1; k < 5; ++k) net(w[k]);
+        for (size_t k = 6; k < w.size(); ++k)
+            if (const size_t eq = w[k].find('='); eq != std::string::npos) i.params[w[k].substr(0, eq)] = w[k].substr(eq + 1);
+        out.push_back(i);
+    }
+    return out;
 }
 
 // A netlist's .SUBCKT blocks, each with its words outside comments (to compare two copies whatever their line breaks)
@@ -1175,7 +1216,7 @@ void addVerifyCommands(Registry& r) {
                return QJsonValue(ercCheck({}, cdl, a));
            },
            true});
-    r.add({"verify_extract", "Extracts a hand-drawn layout from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the "
+    r.add({"verify_extract", "Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the "
                              "sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values "
                              "per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance "
                              "by metal and the netlist. Capacitance only: no wire resistance or coupling yet.",
@@ -1210,7 +1251,9 @@ void addVerifyCommands(Registry& r) {
                                                      {"lvsdb=" + (dir / "report.lvsdb").string(), "gds=" + (dir / "layout.gds").string(), "layers=" + (dir / "extract.layers.json").string()});
 
                // The schematic's own names for its nets and instances: LVS's reader holds them in upper case
-               const sch::Connectivity con = sch::extract(c.workspace, lib, cell, schematic);
+               // (a PDK cell has no schematic: its CDL's, whose transistors are the device library's)
+               const bool fromCdl = schematic == "cdl";
+               const sch::Connectivity con = fromCdl ? sch::Connectivity{} : sch::extract(c.workspace, lib, cell, schematic);
                const auto upper = [](std::string t) {
                    for (auto& ch : t) ch = (char)std::toupper((unsigned char)ch);
                    return t;
@@ -1226,7 +1269,12 @@ void addVerifyCommands(Registry& r) {
                    return at->second;
                };
                std::map<std::string, oadb::Instance> instanceNamed;
-               for (const auto& i : l.instances(cell, schematic)) instanceNamed[upper(i.name)] = i;
+               if (fromCdl) {
+                   for (const oadb::Instance& i : cdlTransistors(c.workspace, l, cell, [&](const std::string& n) { netNamed[upper(n)] = n; }))
+                       instanceNamed[upper(i.name.substr(1))] = i;  // LVS's reader takes the element's letter off
+               } else {
+                   for (const auto& i : l.instances(cell, schematic)) instanceNamed[upper(i.name)] = i;
+               }
 
                std::ostringstream body;
                QJsonArray models;
@@ -1294,7 +1342,7 @@ void addVerifyCommands(Registry& r) {
                // The cells this one places: a line each, on the schematic's nets in their masters' port order; the netlist resolves
                // each through its config (its own extraction, if it has one)
                QJsonArray places;
-               for (const auto& i : l.instances(cell, schematic)) {
+               for (const auto& i : fromCdl ? std::vector<oadb::Instance>{} : l.instances(cell, schematic)) {
                    const bool primitive = i.cell == "sg13_lv_nmos" || i.cell == "sg13_lv_pmos" || i.cell == "rsil" || i.cell == "rppd" || i.cell == "rhigh" || i.cell == "cap_cmim" ||
                                           i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc";
                    if (primitive) continue;
@@ -1334,7 +1382,7 @@ void addVerifyCommands(Registry& r) {
                    nets.append(n);
                }
                QJsonArray ports;
-               for (const auto& p : l.pins(cell, schematic)) ports.append(q(p.name));
+               for (const auto& p : l.pins(cell, fromCdl ? "symbol" : schematic)) ports.append(q(p.name));
                const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"total_ff", total}, {"nets", nets},
                                          {"method", "capacitance to ground per metal, area and edge, from the tech LEF"}};
                l.change("extract " + cell, [&] {

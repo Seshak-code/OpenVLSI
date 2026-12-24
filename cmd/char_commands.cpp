@@ -5,13 +5,15 @@
 // (input transition, output load) point, its input ramped up then down, so one run fills cell_rise, cell_fall, rise_transition
 // and fall_transition. Thresholds are the common ones: delay at 50 %, transitions from 20 % to 80 % (derate 1). Inputs are driven
 // through a predriver (two of the library's inverters, the second's load tuned to each transition), as characterization tools do.
-// Input capacitance is the charge into the pin between the transition thresholds, at the fastest point.
+// Input capacitance is the charge into the pin up to the delay threshold, a mean over the transitions and the other inputs' states.
 //
 // The indices come from a reference Liberty (the platform's, at the corner, by default) when it has the cell, and every value
 // is compared with its own.
 //
-// ponytail: combinational cells only, NLDM timing only (no power, no CCS, no LVF), one sensitizing state per arc (the first;
-// Liberate picks the worst or writes them all with `when`), a function written as a sum of minterms (correct, not minimal).
+// Power: each input state's leakage from the supply, and per arc the energy an edge dissipates in the cell, the load's own taken out.
+//
+// ponytail: combinational cells only, NLDM only (no CCS, no LVF; no power for an input edge that moves no output),
+// a function written as a sum of minterms (correct, not minimal).
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
 #include "sim/netlist.h"
@@ -21,6 +23,8 @@
 #include <QJsonDocument>
 
 #include <algorithm>
+#include <thread>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -190,10 +194,22 @@ std::string lower(std::string v) {
     return v;
 }
 
+// Whether a `when` that is a product of literals (A1 * !A2, with & or * and any brackets) holds in a state; one with a sum never does here
+bool holds(const std::string& when, const std::map<std::string, bool>& state) {
+    if (when.find_first_of("+|^") != std::string::npos) return false;
+    static const std::regex literal("(!?)\\s*([A-Za-z_][A-Za-z0-9_]*)");
+    for (std::sregex_iterator it(when.begin(), when.end(), literal), end; it != end; ++it) {
+        const auto at = state.find((*it)[2]);
+        if (at == state.end() || at->second == ((*it)[1].length() > 0)) return false;
+    }
+    return true;
+}
+
 struct Arc {
     std::string output, input, sense;       // sense: positive_unate or negative_unate
     std::map<std::string, bool> side;       // the other inputs while this one toggles
     std::map<std::string, std::vector<std::vector<double>>> tables;  // cell_rise, cell_fall, rise_transition, fall_transition [slew][load], ns
+    std::map<std::string, std::vector<std::vector<double>>> energy;  // rise_power, fall_power [slew][load], pJ
 };
 
 }  // namespace
@@ -205,7 +221,10 @@ void addCharCommands(Registry& r) {
            "Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the "
            "function, the arcs with their tables and their differences from the reference, and the pins' capacitance.",
            object({{"library", param("string", "the cell's library (pdk_install_cells)")}, {"cell", param("string", "a combinational cell with a spice property")}},
-                  {{"corner", param("string", "the platform's transistor-level corner (slow, typ, fast); default typ")},
+                  {{"view", param("string", "an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, "
+                                             "which counts every transistor's diffusions whole")},
+                   {"wiring", param("boolean", "with view: its wiring capacitance too (default true)")},
+                   {"corner", param("string", "the platform's transistor-level corner (slow, typ, fast); default typ")},
                    {"reference", param("string", "a Liberty file to take the indices from and compare with (default: the platform's at the corner)")},
                    {"slews", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "number"}}}, {"description", "input transitions, ns (20-80 %), instead of the reference's"}}},
                    {"loads", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "number"}}}, {"description", "output loads, pF, instead of the reference's"}}},
@@ -231,9 +250,34 @@ void addCharCommands(Registry& r) {
                if (!corner) throw std::invalid_argument(pdk.name + " has no transistor-level corner '" + cornerName + "' (it has " + (known.empty() ? "none" : known) + ")");
                const double vdd = corner->volts;
                std::string cards;
-               const QJsonObject globals = spice["globals"].toObject();
+               QJsonObject globals = spice["globals"].toObject();
+               QJsonArray models = spice["models"].toArray();
+               // The cell as laid out: its extracted view's netlist as a subcircuit beside its own (which the predriver may still be)
+               std::string extracted;
+               std::vector<std::string> extractedPorts;
+               if (a.contains("view")) {
+                   const std::string view = s(a, "view");
+                   const auto views = l.views(cell);
+                   if (std::none_of(views.begin(), views.end(), [&](const auto& v) { return v.name == view && v.type == "extracted"; }))
+                       throw std::invalid_argument(cell + " has no extracted view " + view + ": run verify_lvs, then verify_extract on it");
+                   const auto prop = [&](const char* k) -> QJsonValue { return QJsonDocument::fromJson(QByteArray::fromStdString("[" + l.prop(cell, view, k).value_or("null") + "]")).array().at(0); };
+                   if (!prop("places").toArray().isEmpty()) throw std::invalid_argument(cell + "'s " + view + " places other cells: only a flat cell is characterized");
+                   for (const auto& p : prop("ports").toArray()) extractedPorts.push_back(p.toString().toStdString());
+                   for (const auto& m : prop("models").toArray())
+                       if (!models.contains(m)) models.append(m);
+                   const QJsonObject more = prop("globals").toObject();
+                   for (auto it = more.begin(); it != more.end(); ++it) globals[it.key()] = it.value();
+                   extracted = cell + "_laid_out";
+                   cards += ".subckt " + extracted;
+                   for (const auto& p : extractedPorts) cards += " " + p;
+                   std::istringstream body(prop("netlist").toString().toStdString());
+                   cards += "\n";
+                   for (std::string line; std::getline(body, line);)
+                       if (a["wiring"].toBool(true) || line.rfind("Cpar", 0) != 0) cards += line + "\n";
+                   cards += ".ends\n";
+               }
                for (auto it = globals.begin(); it != globals.end(); ++it) cards += ".param " + it.key().toStdString() + "=" + it.value().toVariant().toString().toStdString() + "\n";
-               for (const auto& m : spice["models"].toArray()) {
+               for (const auto& m : models) {
                    std::string section = m.toObject()["section"].toString().toStdString();
                    if (section.rfind("mos_", 0) == 0) section = corner->mosSection;
                    cards += sim::modelCard({m.toObject()["file"].toString().toStdString(), section}) + "\n";
@@ -254,16 +298,23 @@ void addCharCommands(Registry& r) {
                if (inputs.empty() || outputs.empty() || power.empty() || ground.empty())
                    throw std::invalid_argument(cell + " needs inputs, outputs and a power and ground pin (by name: vdd/vpwr, vss/vgnd)");
                if (inputs.size() > 8) throw std::invalid_argument(cell + " has " + std::to_string(inputs.size()) + " inputs: at most 8");
-               const auto instance = [&](const std::string& name, const std::map<std::string, std::string>& nets) {
+               // a copy of the cell, its rails each through a 0 V source (vd<id>, vg<id>) whose current is that copy's own
+               const auto instance = [&](const std::string& id, const std::map<std::string, std::string>& nets) {
+                   const std::string name = "XC" + id, rails = "VD" + id + " vdd vd" + id + " 0\nVG" + id + " vs" + id + " 0 0\n";
+                   if (!extracted.empty()) {
+                       std::string line = name;
+                       for (const auto& p : extractedPorts) line += " " + (p == power ? "vd" + id : p == ground ? "vs" + id : nets.at(p));
+                       return rails + line + " " + extracted + "\n";
+                   }
                    oadb::Instance i;
                    i.name = name;
                    i.lib = lib;
                    i.cell = cell;
                    i.view = "symbol";
                    std::map<std::string, std::string> all = nets;
-                   all[power] = "vdd";
-                   all[ground] = "0";
-                   return sim::primitiveLine(c.workspace, i, all) + "\n";
+                   all[power] = "vd" + id;
+                   all[ground] = "vs" + id;
+                   return rails + sim::primitiveLine(c.workspace, i, all) + "\n";
                };
 
                // The predriver: an inverter of the same library (default its *inv_4), or "ramp"
@@ -333,9 +384,9 @@ void addCharCommands(Registry& r) {
                std::string deck = "* " + cell + ": truth table\nVVDD vdd 0 " + num(vdd) + "\n" + cards;
                for (size_t r = 0; r < rows; ++r) {
                    std::map<std::string, std::string> nets;
-                   for (size_t k = 0; k < inputs.size(); ++k) nets[inputs[k]] = (r >> k & 1) ? "vdd" : "0";
+                   for (size_t k = 0; k < inputs.size(); ++k) nets[inputs[k]] = ((r >> k & 1) ? "vd" : "vs") + std::to_string(r);  // its own rails: gate leakage counts
                    for (const auto& o : outputs) nets[o] = "o" + std::to_string(r) + "_" + lower(o);
-                   deck += instance("XT" + std::to_string(r), nets);
+                   deck += instance(std::to_string(r), nets);
                }
                fs::create_directories(dir / "truth");
                const sim::Run truthRun = sim::simulate(c.simulator, (dir / "truth").string(), deck + ".op\n.end\n", timeout);
@@ -351,6 +402,9 @@ void addCharCommands(Registry& r) {
                        }
                        truth[o].push_back(v > vdd / 2);
                    }
+               // what each state leaks from the supply, pW
+               std::vector<double> leakage;
+               for (size_t r = 0; r < rows; ++r) leakage.push_back(std::abs(vec(op, "i(vd" + std::to_string(r) + ")")[0].real()) * vdd * 1e12);
                QJsonObject functions;
                std::map<std::string, std::string> functionOf;
                for (const auto& o : outputs) {
@@ -375,23 +429,19 @@ void addCharCommands(Registry& r) {
                    functions[q(o)] = q(f);
                }
 
-               // 2. The arcs: an input that toggles an output, the others at the first state that lets it
+               // 2. The arcs: an input that toggles an output, once for each state of the others that lets it
                std::vector<Arc> arcs;
                for (const auto& o : outputs)
                    for (size_t k = 0; k < inputs.size(); ++k) {
-                       std::map<std::string, Arc> bySense;
                        for (size_t r = 0; r < rows; ++r) {
                            if (r >> k & 1) continue;
                            const bool lo = truth[o][r], hi = truth[o][r | (size_t(1) << k)];
                            if (lo == hi) continue;
-                           const std::string sense = hi ? "positive_unate" : "negative_unate";
-                           if (bySense.count(sense)) continue;
-                           Arc arc{o, inputs[k], sense, {}, {}};
+                           Arc arc{o, inputs[k], hi ? "positive_unate" : "negative_unate", {}, {}, {}};
                            for (size_t j = 0; j < inputs.size(); ++j)
                                if (j != k) arc.side[inputs[j]] = r >> j & 1;
-                           bySense[sense] = arc;
+                           arcs.push_back(arc);
                        }
-                       for (auto& [sense, arc] : bySense) arcs.push_back(arc);
                    }
                if (arcs.empty()) throw std::runtime_error(cell + "'s outputs follow none of its inputs");
 
@@ -499,32 +549,39 @@ void addCharCommands(Registry& r) {
                        // the edge, buffered; the cell's input behind a 0 V source, whose current gives its capacitance
                        d += "EB" + k.id + " b" + k.id + " 0 p" + (k.up ? "r" : "f") + std::to_string(k.si) + " 0 1\nVIN" + k.id + " b" + k.id + " a" + k.id + " 0\n";
                        std::map<std::string, std::string> nets;
-                       for (const auto& [pin, v] : arc.side) nets[pin] = v ? "vdd" : "0";
+                       for (const auto& [pin, v] : arc.side) nets[pin] = (v ? "vd" : "vs") + k.id;  // its own rails: the charge a held gate moves is the cell's energy
                        nets[arc.input] = "a" + k.id;
                        for (const auto& o : outputs) nets[o] = (o == arc.output ? "y" : "z_" + lower(o) + "_") + k.id;
-                       d += instance("XC" + k.id, nets) + "CL" + k.id + " y" + k.id + " 0 " + num(loads[k.li]) + "p\n";
-                       save += " v(a" + k.id + ") v(y" + k.id + ") i(vin" + k.id + ")";
+                       d += instance(k.id, nets) + "CL" + k.id + " y" + k.id + " 0 " + num(loads[k.li]) + "p\n";
+                       save += " v(a" + k.id + ") v(y" + k.id + ") i(vin" + k.id + ") i(vd" + k.id + ") i(vg" + k.id + ")";
                    }
                    return d + save + "\n.tran 1p " + num(stop) + "n 0 " + num(std::max(0.5, std::min(10.0, minSlew / 0.6 * 100))) + "p\n.end\n";
                };
                QJsonArray arcsOut;
-               std::map<std::string, std::pair<double, double>> capacitance;  // input -> (rise, fall), pF
+               std::map<std::string, std::pair<double, double>> capacitance;  // input -> (rise, fall), pF, summed over the arcs' states
+               std::map<std::string, int> statesSeen;
                double worst = 0;
                int index = 0;
                std::vector<Copy> copies;
                for (const bool up : {true, false})
                    for (size_t si = 0; si < slews.size(); ++si)
                        for (size_t li = 0; li < loads.size(); ++li) copies.push_back({si, li, up, std::string(up ? "r" : "f") + std::to_string(si) + "_" + std::to_string(li)});
-               // every arc at once, each on one thread: a few hundred transistors gain nothing from more, and on a busy machine lose half
+               // The arcs in parallel, all but two cores' worth at a time, each on one thread: a few hundred transistors gain nothing from
+               // more, and on a busy machine lose half
+               std::vector<std::packaged_task<sim::Run()>> tasks;
                std::vector<std::future<sim::Run>> pending;
                for (size_t k = 0; k < arcs.size(); ++k) {
                    const fs::path runDir = dir / ("arc" + std::to_string(k + 1));
                    fs::create_directories(runDir);
-                   pending.push_back(std::async(std::launch::async, [simulator = c.simulator, d = runDir.string(), text = copyDeck(arcs[k], copies), timeout] {
-                       return sim::simulate(simulator, d, text, timeout, nullptr, 1);
-                   }));
+                   tasks.emplace_back([simulator = c.simulator, d = runDir.string(), text = copyDeck(arcs[k], copies), timeout] { return sim::simulate(simulator, d, text, timeout, nullptr, 1); });
+                   pending.push_back(tasks.back().get_future());
                    ++simulations;
                }
+               std::atomic<size_t> next{0};
+               std::vector<std::future<void>> workers;  // async's futures wait on the way out, whatever is thrown
+               for (size_t k = 0; k < std::min(arcs.size(), size_t(std::max(1, int(std::thread::hardware_concurrency()) - 2))); ++k)
+                   workers.push_back(std::async(std::launch::async, [&] { for (size_t t; (t = next++) < tasks.size();) tasks[t](); }));
+               const auto statesOf = [&](const Arc& arc) { return std::count_if(arcs.begin(), arcs.end(), [&](const Arc& x) { return x.output == arc.output && x.input == arc.input; }); };
                for (Arc& arc : arcs) {
                    const bool positive = arc.sense == "positive_unate";
                    const fs::path runDir = dir / ("arc" + std::to_string(index + 1));
@@ -533,6 +590,7 @@ void addCharCommands(Registry& r) {
                    const auto& time = vec(tr, "time");
                    for (const char* t : {"cell_rise", "cell_fall", "rise_transition", "fall_transition"})
                        arc.tables[t].assign(slews.size(), std::vector<double>(loads.size(), 0));
+                   for (const char* t : {"rise_power", "fall_power"}) arc.energy[t].assign(slews.size(), std::vector<double>(loads.size(), 0));
                    for (const Copy& k : copies) {
                        const Wave in{&time, &vec(tr, "v(a" + k.id + ")")}, out{&time, &vec(tr, "v(y" + k.id + ")")};
                        const double from = t1 * 1e-9, end = stop * 1e-9;
@@ -544,49 +602,63 @@ void addCharCommands(Registry& r) {
                                                     " pF: the output did not switch and settle by " + num(stop) + " ns (" + runDir.string() + ")");
                        arc.tables[outUp ? "cell_rise" : "cell_fall"][k.si][k.li] = (tout - tin) * 1e9;
                        arc.tables[outUp ? "rise_transition" : "fall_transition"][k.si][k.li] = (t80 - t20) * 1e9;
+                       // The energy the edge dissipates in the cell: the mean charge through its two rails times the supply, less the load's
+                       // CV^2/2 (which timing tools count themselves). Rise and fall then share the cell's own capacitance equally, as IHP's tables do.
+                       const auto& id = vec(tr, "i(vd" + k.id + ")");
+                       const auto& ig = vec(tr, "i(vg" + k.id + ")");
+                       double charge = 0;
+                       for (size_t n = 1; n < time.size(); ++n)
+                           charge += 0.25 * (id[n].real() + id[n - 1].real() + ig[n].real() + ig[n - 1].real()) * (time[n].real() - time[n - 1].real());
+                       arc.energy[outUp ? "rise_power" : "fall_power"][k.si][k.li] = charge * vdd * 1e12 - loads[k.li] * vdd * vdd / 2;
                    }
-                   // the input's capacitance: the charge into it while it swings between the transition thresholds (20 to 80 %), over that
-                   // swing, at the fastest point (IHP's within 2 %; the whole edge's charge adds the output's Miller step, 30 % more)
-                   if (!capacitance.count(arc.input)) {
-                       const auto charge = [&](const std::string& id) {
-                           const auto& i = vec(tr, "i(vin" + id + ")");
-                           const auto& v = vec(tr, "v(a" + id + ")");
-                           double q = 0;
-                           for (size_t k = 1; k < time.size(); ++k) {
-                               const double mid = 0.5 * (v[k].real() + v[k - 1].real()) / vdd;
-                               if (mid >= 0.2 && mid <= 0.8) q += 0.5 * (i[k].real() + i[k - 1].real()) * (time[k].real() - time[k - 1].real());
-                           }
-                           return std::abs(q) / (0.6 * vdd) * 1e12;
-                       };
-                       capacitance[arc.input] = {charge("r0_0"), charge("f0_0")};
-                   }
-
-                   QJsonObject tables, compare;
-                   for (const auto& [name, t] : arc.tables) {
-                       QJsonArray rowsOut;
-                       for (const auto& row : t) {
-                           QJsonArray r2;
-                           for (double v : row) r2.append(v);
-                           rowsOut.append(r2);
+                   // The input's capacitance, rising and falling: the charge into it from its edge's start to the delay threshold (50 %), over that
+                   // swing, at the lightest load, as a mean over the transitions and the other inputs' states: IHP's for an inverter to 0.2 %,
+                   // 2 to 10 % under for several inputs (an XOR the most). The charge past 50 % holds the output's Miller step, which a delay does not see.
+                   for (const Copy& k : copies) {
+                       if (k.li != 0) continue;
+                       const auto& i = vec(tr, "i(vin" + k.id + ")");
+                       const auto& v = vec(tr, "v(a" + k.id + ")");
+                       double charge = 0;
+                       for (size_t n = 1; n < time.size(); ++n) {
+                           const double mid = 0.5 * (v[n].real() + v[n - 1].real()) / vdd;
+                           if (k.up ? mid <= 0.5 : mid >= 0.5) charge += 0.5 * (i[n].real() + i[n - 1].real()) * (time[n].real() - time[n - 1].real());
                        }
-                       tables[q(name)] = rowsOut;
+                       auto& sum = capacitance[arc.input];
+                       (k.up ? sum.first : sum.second) += std::abs(charge) / (0.5 * vdd) * 1e12 / double(slews.size());
+                       if (k.up && k.si == 0) ++statesSeen[arc.input];
                    }
-                   // against the reference's own table for this arc
-                   if (ref) {
+                   const auto json = [](const std::map<std::string, std::vector<std::vector<double>>>& all) {
+                       QJsonObject out;
+                       for (const auto& [name, t] : all) {
+                           QJsonArray rowsOut;
+                           for (const auto& row : t) {
+                               QJsonArray r2;
+                               for (double v : row) r2.append(v);
+                               rowsOut.append(r2);
+                           }
+                           out[q(name)] = rowsOut;
+                       }
+                       return out;
+                   };
+                   // against the reference's own tables for this arc: `group` is timing or internal_power
+                   const auto against = [&](const char* group, const std::map<std::string, std::vector<std::vector<double>>>& all, const char* unit, double* worstOf) {
                        const LibGroup* match = nullptr;
                        for (const auto& pin : ref->groups)
                            if (pin.type == "pin" && pin.arg == arc.output)
                                for (const auto& t : pin.groups)
-                                   if (!match && t.type == "timing" && t.attrs.count("related_pin") && t.attrs.at("related_pin") == arc.input &&
-                                       (!t.attrs.count("timing_sense") || t.attrs.at("timing_sense") == arc.sense))
-                                       match = &t;
-                       for (const auto& [name, t] : arc.tables) {
+                                   if (t.type == group && t.attrs.count("related_pin") && t.attrs.at("related_pin") == arc.input &&
+                                       (!t.attrs.count("timing_sense") || t.attrs.at("timing_sense") == arc.sense)) {
+                                       // the group for this arc's state; without one, the group for any state, when this arc has only the one
+                                       if (t.attrs.count("when") ? holds(t.attrs.at("when"), arc.side) : !match && statesOf(arc) == 1) match = &t;
+                                   }
+                       QJsonObject compare;
+                       for (const auto& [name, t] : all) {
                            const LibGroup* theirs = nullptr;
                            if (match)
                                for (const auto& g : match->groups)
                                    if (g.type == name) theirs = &g;
-                           if (!theirs || !theirs->complex.count("values")) {
-                               compare[q(name)] = "the reference has no " + q(name) + " for this arc";
+                           if (!theirs || !theirs->complex.count("values") || !theirs->complex.count("index_1") || !theirs->complex.count("index_2")) {
+                               compare[q(name)] = "the reference has no " + q(name) + " table for this arc";
                                continue;
                            }
                            if (numbers(theirs->complex.at("index_1")) != slews || numbers(theirs->complex.at("index_2")) != loads) {
@@ -604,22 +676,31 @@ void addCharCommands(Registry& r) {
                                    maxAbs = std::max(maxAbs, std::abs(ours - other));
                                    if (rel > maxRel) {
                                        maxRel = rel;
-                                       at = QJsonObject{{"slew_ns", slews[si]}, {"load_pf", loads[li]}, {"ours_ns", ours}, {"reference_ns", other}};
+                                       at = QJsonObject{{"slew_ns", slews[si]}, {"load_pf", loads[li]}, {QString("ours_") + unit, ours}, {QString("reference_") + unit, other}};
                                    }
                                }
-                           worst = std::max(worst, maxRel);
+                           if (worstOf) *worstOf = std::max(*worstOf, maxRel);
                            compare[q(name)] = QJsonObject{{"max_relative", maxRel}, {"mean_relative", sumRel / double(slews.size() * loads.size())},
-                                                          {"max_absolute_ns", maxAbs}, {"worst", at}};
+                                                          {QString("max_absolute_") + unit, maxAbs}, {"worst", at}};
                        }
-                   }
+                       return compare;
+                   };
                    QJsonObject side;
                    for (const auto& [pin, v] : arc.side) side[q(pin)] = v;
-                   QJsonObject entry{{"output", q(arc.output)}, {"input", q(arc.input)}, {"sense", q(arc.sense)}, {"side", side}, {"tables", tables}};
-                   if (ref) entry["compare"] = compare;
+                   QJsonObject entry{{"output", q(arc.output)}, {"input", q(arc.input)}, {"sense", q(arc.sense)}, {"side", side}, {"tables", json(arc.tables)}, {"power", json(arc.energy)}};
+                   if (ref) {
+                       entry["compare"] = against("timing", arc.tables, "ns", &worst);
+                       entry["power_compare"] = against("internal_power", arc.energy, "pj", nullptr);
+                   }
                    arcsOut.append(entry);
                }
 
-               // 4. The Liberty
+               for (auto& [in, cap] : capacitance) {
+                   cap.first /= statesSeen[in];
+                   cap.second /= statesSeen[in];
+               }
+
+               // 5. The Liberty
                const auto row = [](const std::vector<double>& v) {
                    std::string out;
                    for (double x : v) out += (out.empty() ? "" : ", ") + num(x);
@@ -628,13 +709,25 @@ void addCharCommands(Registry& r) {
                std::ostringstream lib_;
                lib_ << "/* " << cell << " characterized by OpenVLSI on TreeSPICE: " << pdk.name << " " << cornerName << ", " << num(vdd) << " V, " << num(corner->celsius)
                     << " C */\nlibrary (" << cell << "_" << cornerName << ") {\n  delay_model : table_lookup;\n  time_unit : \"1ns\";\n  voltage_unit : \"1V\";\n"
-                    << "  current_unit : \"1mA\";\n  capacitive_load_unit (1, pf);\n  nom_process : 1;\n  nom_voltage : " << num(vdd) << ";\n  nom_temperature : "
+                    << "  current_unit : \"1mA\";\n  leakage_power_unit : \"1pW\";\n  capacitive_load_unit (1, pf);\n  nom_process : 1;\n  nom_voltage : " << num(vdd) << ";\n  nom_temperature : "
                     << num(corner->celsius) << ";\n  input_threshold_pct_rise : 50;\n  input_threshold_pct_fall : 50;\n  output_threshold_pct_rise : 50;\n"
                     << "  output_threshold_pct_fall : 50;\n  slew_lower_threshold_pct_rise : 20;\n  slew_lower_threshold_pct_fall : 20;\n"
                     << "  slew_upper_threshold_pct_rise : 80;\n  slew_upper_threshold_pct_fall : 80;\n  slew_derate_from_library : 1;\n"
                     << "  lu_table_template (delay_template) {\n    variable_1 : input_net_transition;\n    variable_2 : total_output_net_capacitance;\n    index_1 ("
+                    << row(slews) << ");\n    index_2 (" << row(loads) << ");\n  }\n"
+                    << "  power_lut_template (power_template) {\n    variable_1 : input_transition_time;\n    variable_2 : total_output_net_capacitance;\n    index_1 ("
                     << row(slews) << ");\n    index_2 (" << row(loads) << ");\n  }\n  cell (" << cell << ") {\n";
                if (ref && ref->attrs.count("area")) lib_ << "    area : " << ref->attrs.at("area") << ";\n";
+               QJsonArray leakageOut;
+               double leaks = 0;
+               for (size_t r = 0; r < rows; ++r) {
+                   std::string when;
+                   for (size_t k = 0; k < inputs.size(); ++k) when += (when.empty() ? "" : "&") + std::string((r >> k & 1) ? "" : "!") + inputs[k];
+                   lib_ << "    leakage_power () {\n      when : \"" << when << "\";\n      value : " << num(leakage[r]) << ";\n    }\n";
+                   leaks += leakage[r] / double(rows);
+                   leakageOut.append(QJsonObject{{"when", q(when)}, {"pw", leakage[r]}});
+               }
+               lib_ << "    cell_leakage_power : " << num(leaks) << ";\n";
                QJsonObject pinsOut;
                for (const auto& in : inputs) {
                    const auto it = capacitance.find(in);
@@ -648,25 +741,52 @@ void addCharCommands(Registry& r) {
                            if (g.type == "pin" && g.arg == in && g.attrs.count("capacitance")) p["reference_pf"] = std::stod(g.attrs.at("capacitance"));
                    pinsOut[q(in)] = p;
                }
+               const auto table = [&](const char* name, const char* shape, const std::vector<std::vector<double>>& t) {
+                   lib_ << "        " << name << " (" << shape << ") {\n          values ( \\\n";
+                   for (size_t si = 0; si < t.size(); ++si) lib_ << "            " << row(t[si]) << (si + 1 < t.size() ? ", \\\n" : " \\\n");
+                   lib_ << "          );\n        }\n";
+               };
                for (const auto& o : outputs) {
                    lib_ << "    pin (" << o << ") {\n      direction : output;\n      function : \"" << functionOf[o] << "\";\n      max_capacitance : "
                         << num(*std::max_element(loads.begin(), loads.end())) << ";\n";
-                   for (const Arc& arc : arcs) {
-                       if (arc.output != o) continue;
-                       lib_ << "      timing () {\n        related_pin : \"" << arc.input << "\";\n        timing_sense : " << arc.sense << ";\n        timing_type : combinational;\n";
-                       // two senses on one pin (an XOR): each holds for its side inputs
-                       if (std::count_if(arcs.begin(), arcs.end(), [&](const Arc& x) { return x.output == o && x.input == arc.input; }) > 1) {
-                           std::string when;
-                           for (const auto& [pin, v] : arc.side) when += (when.empty() ? "" : "*") + std::string(v ? "" : "!") + pin;
-                           if (!when.empty()) lib_ << "        when : \"" << when << "\";\n        sdf_cond : \"" << when << "\";\n";
-                       }
-                       for (const char* name : {"cell_rise", "rise_transition", "cell_fall", "fall_transition"}) {
-                           lib_ << "        " << name << " (delay_template) {\n          values ( \\\n";
-                           const auto& t = arc.tables.at(name);
-                           for (size_t si = 0; si < t.size(); ++si) lib_ << "            " << row(t[si]) << (si + 1 < t.size() ? ", \\\n" : " \\\n");
-                           lib_ << "          );\n        }\n";
-                       }
+                   const auto group = [&](const std::string& in, const std::string& sense, const std::string& when, const Arc& arc) {
+                       lib_ << "      timing () {\n        related_pin : \"" << in << "\";\n        timing_sense : " << sense << ";\n        timing_type : combinational;\n";
+                       if (!when.empty()) lib_ << "        when : \"" << when << "\";\n";
+                       for (const char* name : {"cell_rise", "rise_transition", "cell_fall", "fall_transition"}) table(name, "delay_template", arc.tables.at(name));
+                       lib_ << "      }\n      internal_power () {\n        related_pin : \"" << in << "\";\n";
+                       if (!when.empty()) lib_ << "        when : \"" << when << "\";\n";
+                       for (const char* name : {"rise_power", "fall_power"}) table(name, "power_template", arc.energy.at(name));
                        lib_ << "      }\n";
+                   };
+                   for (const auto& in : inputs) {
+                       std::vector<const Arc*> states;
+                       for (const Arc& arc : arcs)
+                           if (arc.output == o && arc.input == in) states.push_back(&arc);
+                       if (states.empty()) continue;
+                       if (states.size() == 1) {
+                           group(in, states[0]->sense, "", *states[0]);
+                           continue;
+                       }
+                       // One group a state, and one for a tool that knows no state: the slowest value at each point, the mean energy
+                       Arc any = *states[0];
+                       bool oneSense = true;
+                       for (const Arc* arc : states) {
+                           std::string when;
+                           for (const auto& [pin, v] : arc->side) when += (when.empty() ? "" : "*") + std::string(v ? "" : "!") + pin;
+                           group(in, arc->sense, when, *arc);
+                           oneSense = oneSense && arc->sense == any.sense;
+                           for (auto& [name, t] : any.tables)
+                               for (size_t si = 0; si < t.size(); ++si)
+                                   for (size_t li = 0; li < t[si].size(); ++li) t[si][li] = std::max(t[si][li], arc->tables.at(name)[si][li]);
+                           if (arc != states[0])
+                               for (auto& [name, t] : any.energy)
+                                   for (size_t si = 0; si < t.size(); ++si)
+                                       for (size_t li = 0; li < t[si].size(); ++li) t[si][li] += arc->energy.at(name)[si][li];
+                       }
+                       for (auto& [name, t] : any.energy)
+                           for (auto& line : t)
+                               for (double& v : line) v /= double(states.size());
+                       group(in, oneSense ? any.sense : "non_unate", "", any);
                    }
                    lib_ << "    }\n";
                }
@@ -677,11 +797,13 @@ void addCharCommands(Registry& r) {
 
                std::string runName = lib + "_" + cell + "/run." + std::to_string(n);
                QJsonObject result{{"run", q(runName)}, {"liberty", q(libFile.string())}, {"function", functions}, {"arcs", arcsOut}, {"pins", pinsOut},
+                                  {"netlist", extracted.empty() ? QString("spice") : q(s(a, "view"))}, {"leakage", leakageOut}, {"leakage_pw", leaks},
                                   {"corner", q(cornerName)}, {"supply_v", vdd}, {"temperature_c", corner->celsius}, {"points", double(slews.size() * loads.size())}, {"simulations", simulations},
                                   {"predriver", predriver.empty() ? QString("ramp") : q(predriver)},
                                   {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()}};
                if (ref) {
                    result["reference"] = q(reference);
+                   if (ref->attrs.count("cell_leakage_power")) result["reference_leakage_pw"] = std::stod(ref->attrs.at("cell_leakage_power"));
                    result["worst_relative"] = worst;
                }
                std::ofstream(dir / "result.json") << QJsonDocument(result).toJson().toStdString();

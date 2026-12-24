@@ -33,9 +33,9 @@ G_FAIL = []
 G_PASS = 0
 
 
-# Characterization against IHP's Liberty: each table's mean, its worst point (always at the 1 fF column, 3 to 10 % high there, within
-# 1 to 3 % elsewhere), input pins (an inverter's within 0.1 %; a multi-input cell's 3 to 13 % low: IHP's averaging is not ours), a path
-LIB_MEAN, LIB_WORST, LIB_CAP, LIB_PATH = 0.03, 0.12, 0.15, 0.03
+# Characterization against IHP's Liberty, cells as laid out without wiring (what IHP's tables hold): each timing table's mean and worst
+# point, input pins (an inverter's to 0.1 %, an XOR's 10 % under: how IHP averages its states is not known), leakage, an edge's energy (fJ; IHP's drifts by up to 1 at the heaviest loads, where CV^2 is 400 times it), a path
+LIB_MEAN, LIB_WORST, LIB_CAP, LIB_LEAK, LIB_FJ, LIB_PATH = 0.025, 0.06, 0.12, 0.05, 1.5, 0.03
 
 
 def check(ok, what):
@@ -592,17 +592,21 @@ def step_macro(m, work, flowdir):
 def step_liberate(m, work, flowdir):
     print("Liberate on TreeSPICE: standard cells characterized against IHP's Liberty", flush=True)
     libs, fn = {}, {}
-    for cell in ("sg13g2_inv_1", "sg13g2_nand2_1", "sg13g2_xor2_1"):
-        r = m("lib_characterize", library="sg13g2_stdcell", cell=cell)
+    for cell, states in (("sg13g2_inv_1", 1), ("sg13g2_nand2_1", 2), ("sg13g2_a21oi_1", 5), ("sg13g2_xor2_1", 4)):
+        lvs = m("verify_lvs", library="sg13g2_stdcell", cell=cell)
+        m("verify_extract", run=lvs["run"])
+        r = m("lib_characterize", library="sg13g2_stdcell", cell=cell, view="extracted", wiring=False)
         libs[cell], fn[cell] = r["liberty"], r["function"]
         tables = [v for a in r["arcs"] for v in a["compare"].values() if isinstance(v, dict)]
-        mean = max(t["mean_relative"] for t in tables)
+        power = [v for a in r["arcs"] for v in a["power_compare"].values() if isinstance(v, dict)]
+        mean, fj = max(t["mean_relative"] for t in tables), 1e3 * max(t["max_absolute_pj"] for t in power)
         caps = [abs(p["capacitance_pf"] / p["reference_pf"] - 1) for p in r["pins"].values()]
-        check(len(tables) == 4 * len(r["arcs"]) and mean < LIB_MEAN and r["worst_relative"] < LIB_WORST and max(caps) < LIB_CAP,
-              f"{cell}: {r['function']}, {len(r['arcs'])} arcs of {r['points']:.0f} points in {r['seconds']:.0f} s; each table within {mean:.1%} of IHP's on average, "
-              f"{r['worst_relative']:.1%} at worst; pin capacitance within {max(caps):.1%}")
-    check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and set(fn["sg13g2_xor2_1"].values()) and len(m("lib_characterize", library="sg13g2_stdcell", cell="sg13g2_xor2_1",
-          slews=[0.05, 0.2], loads=[0.005, 0.05])["arcs"]) == 4, f"functions from the truth table, an XOR's two senses per input: {fn}")
+        leak = abs(r["leakage_pw"] / r["reference_leakage_pw"] - 1)
+        check(len(r["arcs"]) == states and len(tables) == 4 * states and mean < LIB_MEAN and r["worst_relative"] < LIB_WORST and max(caps) < LIB_CAP,
+              f"{cell} as laid out: {r['function']}, {states} arcs of {r['points']:.0f} points, every state of the other inputs, in {r['seconds']:.0f} s; each table within "
+              f"{mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst; pin capacitance within {max(caps):.1%}")
+        check(len(power) == 2 * states and fj < LIB_FJ and leak < LIB_LEAK, f"{cell}: each edge's energy within {fj:.2f} fJ of IHP's, leakage {r['leakage_pw']:.1f} pW against {r['reference_leakage_pw']:.1f}")
+    check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")
     xor_out = next(iter(fn["sg13g2_xor2_1"]))
