@@ -220,6 +220,10 @@ void addInputCommands(Session& session, Shell& shell) {
                      if (!close) refuse("that tab has no close button");
                      return QJsonValue(globalRect(close, close->rect()));
                  }
+                 // the panel below's: Commands, Jobs (with how many run)
+                 for (QTabBar* other : kind == "tab" ? top->findChildren<QTabBar*>() : QList<QTabBar*>())
+                     for (int k = 0; other != bar && other->isVisible() && k < other->count(); ++k)
+                         if (other->tabText(k) == text || other->tabText(k).startsWith(text + " (")) return QJsonValue(globalRect(other, other->tabRect(k)));
                  refuse("no tab '" + text + "'");
              }
              if (kind == "tree_item" && text.contains(" > ")) {  // a path: each row exactly, under the one before

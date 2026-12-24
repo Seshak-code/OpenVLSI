@@ -36,6 +36,7 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
     log_ = new QPlainTextEdit(central);
     log_->setReadOnly(true);
     log_->setFont(QFont("Menlo"));
+    log_->setAccessibleName("Command log");
     input_ = new QLineEdit(central);
     input_->setPlaceholderText("command {json arguments}, e.g. cell_list {\"library\": \"analog\"}");
     layout->addWidget(log_);
@@ -292,6 +293,8 @@ void Ciw::present(QWidget* tool) {
     tool->show();
     tool->raise();
 }
+
+void Ciw::note(const QString& text, bool bad) { append("<span style='color:" + QString(bad ? "#c0392b" : "#2e8b57") + "'>● " + text.toHtmlEscaped() + "</span>"); }
 
 QString Ciw::logText() const { return log_->toPlainText(); }
 

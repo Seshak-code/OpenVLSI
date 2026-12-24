@@ -24,6 +24,7 @@ namespace app {
 class CommandForm;
 class Console;
 class CommandPalette;
+class JobsPanel;
 class ImplementPanel;
 class TestPanel;
 class VerifyPanel;
@@ -35,6 +36,8 @@ class Shell : public QMainWindow {
 public:
     explicit Shell(Session& session, QWidget* parent = nullptr);
     Ciw* ciw() const { return ciw_; }
+    JobsPanel* jobs() const { return jobs_; }
+    void showJobs(const QString& job = {});  // the bottom panel's Jobs tab, one chosen when named; throws when it is not there
     QTabWidget* tabs() const { return tabs_; }
     Navigator* navigator() const { return design_; }
     Navigator* simulations() const { return simulate_; }
@@ -81,6 +84,8 @@ private:
 
     Session& session_;
     Ciw* ciw_;
+    QTabWidget* bottom_ = nullptr;  // the command window and the jobs
+    JobsPanel* jobs_ = nullptr;
     QTabWidget* tabs_;
     QStackedWidget* panels_;
     Navigator *design_, *simulate_;

@@ -79,6 +79,14 @@ How many inputs found no window to go to since the app started.
 
 How much input has not been delivered yet: 0 when everything sent has been handled.
 
+### `ui_jobs`
+
+Shows the jobs below, each with what it prints as it runs; job chooses one.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `job` | string |  | a job, as jobs_list names it |
+
 ### `ui_library_manager`
 
 Opens the Library Manager.
@@ -2092,6 +2100,24 @@ Opens a script console as a tab: Tcl (every command as `name -param value`, resu
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `language` | string | yes | tcl or python |
+
+### `job_log`
+
+What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `from` | integer |  | the offset the last call returned as next |
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
+### `jobs_list`
+
+The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer |  | at most this many (default 50) |
+| `running` | boolean |  | only those running (default false) |
 
 ### `lib_characterize`
 

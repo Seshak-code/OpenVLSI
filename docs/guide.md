@@ -10,6 +10,16 @@ The menu bar follows a Cadence tool's: **File** (new library, cell or view, Open
 
 Every form is its command's parameters. Right-click a field for the values it can take (the workspace's libraries, a library's cells, a cell's views, runs, platforms, layers) or Browse… for a file or folder; typing completes from the same list. A yes/no field left blank takes the command's default.
 
+## Watching jobs
+
+**Tools > Jobs** (⇧⌘J), beside the command log below, lists every run in the workspace with its stage, time and result, whoever started it: the
+window, a script or an agent. Choose one and its tools' output scrolls by as it is printed; double-click an implementation or a test for its own view.
+The command log says when each job starts and ends. From a script, `jobs_list` and `job_log` (which takes the offset to go on from) do the same:
+
+```tcl
+foreach j [jobs_list -running true] { puts "[dict get $j kind] [dict get $j name]: [dict get $j stage]" }
+```
+
 ## Characterizing a cell
 
 **Tools > Characterize Cell…** (`lib_characterize`) makes a standard cell's Liberty file on TreeSPICE, as Liberate does: its function from a
