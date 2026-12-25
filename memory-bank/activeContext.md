@@ -31,7 +31,7 @@
     extraction says so (`unmeasured_um2`).
   - `layout_generate` places a schematic's other cells by their own layouts (their pins are the terminals), so a hierarchy is laid out block by block: two op-amps and a bias, IHP's standard cells into a ring.
   - Config views bind one instance by its path (`config_set {instances}`, the hierarchy editor's Instances field): a cell that differs somewhere gets a subcircuit of its own, named by where it is.
-  - Gates, 2026-12-25: m7_gate whole 77/77 and m1_gate whole (with `OPENVAF`) 29/29, both on `8b8337b`; m3_gate 123/123 on `9aa2246`; m5_gate `--blocks --scan --gating` without transistors 100/100 on `a3d9ebc`.
+  - Gates, 2026-12-25: m7_gate whole 77/77 and m1_gate whole (with `OPENVAF`) 29/29, both on `8b8337b`; m3_gate 124/124 on `8a85f85`; m5_gate `--blocks --scan --gating` with transistors 111/111 on `a353ad3`.
   - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.
