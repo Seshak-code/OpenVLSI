@@ -72,7 +72,7 @@ QString apiReference(Session& session) {
     for (const auto* c : session.registry().commands()) byName[c->name] = c;
     static const std::vector<std::pair<QString, QString>> groups = {
         {"api_", "The API itself"}, {"ui_", "The window (*app*)"}, {"library_", "Libraries"}, {"cell_", "Cells"}, {"view_", "Views"}, {"prop_", "Properties"}, {"edit_", "Undo and redo"},
-        {"instance_", "Schematics"}, {"wire_", "Schematics"}, {"pin_", "Schematics"}, {"label_", "Schematics"}, {"schematic_", "Schematics"}, {"symbol_", "Schematics"}, {"object", "Schematics"},
+        {"instance_", "Schematics"}, {"wire_", "Schematics"}, {"pin_", "Schematics"}, {"label_", "Schematics"}, {"schematic_", "Schematics"}, {"constraint_", "Schematics"}, {"symbol_", "Schematics"}, {"object", "Schematics"},
         {"editor_", "Editors (*app*)"}, {"netlist", "Simulation"}, {"simulate", "Simulation"}, {"results_", "Simulation"}, {"wave_", "Simulation"}, {"waveform_", "Waveform viewer (*app*)"},
         {"ade_view_", "ADE Explorer (*app*)"}, {"ade_", "ADE"}, {"verifier_view_", "ADE Verifier's window (*app*)"}, {"verifier_", "ADE Verifier"}, {"pdk_", "PDKs"},
         {"layout_view_", "Layout viewer (*app*)"}, {"layout_", "Layout"}, {"flow_view", "Implement (*app*)"}, {"flow_open_", "Implement (*app*)"}, {"flow_explore_view", "Implement (*app*)"}, {"flow_", "Implement"},

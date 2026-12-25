@@ -430,6 +430,26 @@ def run(ov, hands, gpu, work):
     check(not now["smith"] and now["readout"][0][2] == "100M", f"pressed again, back to its frequency; waveform_cursor places B: {now['readout'][0]}")
     hands.press("tab_close", text=ov.ui_state()["active_title"])
 
+    print("A matched pair, by hand", flush=True)
+    ov.library_create(library="sg13g2", path="fakepdk.oalib")  # the PDK's transistor by name: enough to say two are matched
+    ov.cell_create(library="sg13g2", cell="sg13_lv_nmos")
+    ov.view_create(library="sg13g2", cell="sg13_lv_nmos", view="symbol", type="symbol")
+    ov.shape_add(library="sg13g2", cell="sg13_lv_nmos", view="symbol", kind="rect", layer="device", points=[[-50, -50], [50, 50]])
+    ov.cell_create(library="d", cell="dp")
+    dp = part("dp")
+    ov.view_create(**dp, type="schematic")
+    for name, x in (("M1", 0), ("M2", 400)):
+        ov.instance_add(**dp, master_library="sg13g2", master_cell="sg13_lv_nmos", name=name, x=x, y=0)
+    ov.editor_open(**dp)
+    ov.editor_fit(**dp)
+    hands.click(*hands.at("editor_point", x=0, y=0))
+    hands.click(*hands.at("editor_point", x=400, y=0), modifiers=["shift"])
+    hands.key("Shift+M")
+    check([c["instances"] for c in ov.constraint_list(**dp)] == [["M1", "M2"]], f"two transistors clicked, Shift+M matches them: {ov.constraint_list(**dp)}, {ov.editor_state(**dp)}")
+    hands.menu("Edit", "Unmatch")
+    check(ov.constraint_list(**dp) == [], "Edit > Unmatch takes it back")
+    hands.press("tab_close", text="dp schematic")
+
     print("A guard ring, a chop, and a proof, by hand", flush=True)
     ov.cell_create(library="d", cell="ringed")
     r = dict(library="d", cell="ringed", view="layout")

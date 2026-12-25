@@ -110,6 +110,16 @@ void ViewEditor::buildMenus() {
     if (isSchematic()) {
         act(edit, "Rotate", QKeySequence("R"), [this] { rotate(); });
         act(edit, "Properties…", QKeySequence("Q"), [this] { editProperties(); });
+        const auto constrain = [this](const char* command, QJsonObject args, const QString& done) {
+            QJsonArray names;
+            for (const auto& [kind, key] : selection_) if (kind == "instance") names.append(key);
+            args.insert("library", lib_), args.insert("cell", cell_), args.insert("view", view_), args.insert("instances", names);
+            const cmd::Result r = names.isEmpty() ? cmd::Result{false, {}, "select the transistors first"} : session_.call(command, args);
+            if (r.ok) reload();
+            status_->setText(r.ok ? done : "✗ " + r.error);
+        };
+        act(edit, "Match Pair", QKeySequence("Shift+M"), [constrain] { constrain("constraint_add", {{"type", "matched_pair"}}, "Matched: a generated layout draws the two as one cell, their fingers A B B A"); });
+        act(edit, "Unmatch", {}, [constrain] { constrain("constraint_delete", {}, "No longer matched"); });
         act(create, "Instance…", QKeySequence("I"), [this] {
             QString l = masterLib_.isEmpty() ? lib_ : masterLib_, c = masterCell_, v = masterView_;
             if (pickMaster(this, session_, l, c, v)) startInstance(l, c, v);
@@ -173,7 +183,7 @@ void ViewEditor::buildMenus() {
     act(viewMenu, "Zoom In", QKeySequence("]"), [this] { canvas_->zoomBy(2); });
     act(viewMenu, "Zoom Out", QKeySequence("["), [this] { canvas_->zoomBy(0.5); });
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "editor_tool"}, {"Delete", "editor_delete"}, {"Cancel", "editor_escape"}, {"Rotate", "editor_rotate"},
-                       {"Properties…", "instance_set_params"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
+                       {"Properties…", "instance_set_params"}, {"Match Pair", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
                        {"Symbol from Schematic", "symbol_generate"}, {"Check", "schematic_check"}, {"Electrical Rules", "verify_erc"}, {"Plot Net", "editor_plot_nets"}, {"Descend", "editor_descend"}, {"Line", "editor_tool"},
                        {"Rectangle", "editor_tool"}, {"Polygon", "editor_tool"}, {"Ellipse", "editor_tool"}, {"Label…", "editor_tool"}, {"Fit", "editor_fit"}, {"Zoom In", "editor_zoom"},
                        {"Zoom Out", "editor_zoom"}});

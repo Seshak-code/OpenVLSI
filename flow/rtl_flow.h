@@ -60,6 +60,9 @@ std::string knownPlatforms();                           // their names, comma se
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file);
 // The DRC deck to run: the platform's, or a copy in dir with its drcEdits made (throws when one no longer matches)
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir);
+// An LVS deck's text with the top cell's pins held to the schematic's by name, before it compares. The PDKs' decks compare shape alone, so a
+// differential pair with its two inputs traded matches them. A label on two separate layout nets is left to the deck. Throws when the deck has no compare.
+std::string pinsByName(std::string deck);
 std::vector<std::string> missingFiles(const Platform& p, const std::string& flowDir);  // what a flow run needs and is not there
 
 }  // namespace flow

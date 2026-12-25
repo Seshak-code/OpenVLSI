@@ -617,8 +617,16 @@ def step_liberate(m, work, flowdir):
     check(r["function"] == {"Q": "IQ"} and set(arcs) == {"CLK", "RESET_B"} and mean < LIB_MEAN and r["worst_relative"] < LIB_WORST * 2 and fj < LIB_FJ,
           f"{ff}: clock and reset to Q within {mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst, a clocked edge's energy within {fj:.2f} fJ, in {r['seconds']:.0f} s")
     limits = {c["type"]: max(v["mean_absolute_ns"] for v in c["compare"].values()) * 1e3 for c in r["constraints"]}
-    check(set(limits) == {"setup_rising", "hold_rising", "recovery_rising", "removal_rising"} and max(limits.values()) < LIB_LIMIT and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
+    check(set(limits) == {"setup_rising", "hold_rising", "recovery_rising", "removal_rising", "min_pulse_width"} and max(limits.values()) < LIB_LIMIT and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
           f"{ff}: its limits from IHP's, ps on average: { {k: round(v) for k, v in limits.items()} }, {r['constraint_worst_ns'] * 1e3:.0f} at worst")
+    # A latch, and a scan flip-flop: its two inputs and their select are all timed against the clock
+    for cell, inputs, limited in (("sg13g2_dlhq_1", {"D", "GATE"}, {"D"}), ("sg13g2_sdfrbpq_1", {"CLK", "RESET_B"}, {"D", "SCD", "SCE", "RESET_B"})):
+        m("verify_extract", run=m("verify_lvs", library="sg13g2_stdcell", cell=cell)["run"])
+        r = m("lib_characterize", library="sg13g2_stdcell", cell=cell, view="extracted")
+        mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values() if isinstance(v, dict))
+        got = {c["pin"] for c in r["constraints"] if c["type"] != "min_pulse_width"}
+        check({a["input"] for a in r["arcs"]} == inputs and got == limited and mean < LIB_MEAN and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
+              f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {r['constraint_worst_ns'] * 1e3:.0f} ps from IHP's at worst; in {r['seconds']:.0f} s")
     check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")

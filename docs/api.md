@@ -322,7 +322,7 @@ Deletes a view.
 
 ### `view_get`
 
-Returns a schematic's or symbol's objects: pins, instances, wires, labels, shapes.
+Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -383,6 +383,39 @@ Undoes the library's last change; returns what it undid.
 | `library` | string | yes | library name |
 
 ## Schematics
+
+### `constraint_add`
+
+Adds a layout constraint to a schematic's instances; layout_generate draws by it.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instances` | array | yes | the instances' names |
+| `library` | string | yes | library name |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A |
+| `view` | string | yes | view name |
+
+### `constraint_delete`
+
+Takes away the layout constraints that name any of these instances; returns those left.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instances` | array | yes | the instances' names |
+| `library` | string | yes | library name |
+| `view` | string | yes | view name |
+
+### `constraint_list`
+
+A schematic's layout constraints: [{type, instances}].
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `view` | string | yes | view name |
 
 ### `instance_add`
 
@@ -1620,6 +1653,18 @@ Generates a transistor master from the process's rules (once per size) and retur
 | `ng` | integer |  | fingers |
 | `type` | string | yes | nmos or pmos |
 | `w` | number | yes | total width, database units |
+
+### `layout_pcell_pair`
+
+Generates the master of a matched pair (once per size) and returns its cell's name: two transistors of one size sharing their source in one diffusion, their fingers A B B A about one centre, poly strips past both ends; terminals S on Metal1, DA, DB, GA and GB on Metal2.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `l` | number | yes | gate length, database units |
+| `library` | string | yes | library name |
+| `ng` | integer | yes | each one's fingers: 4, 8, ... |
+| `type` | string | yes | both transistors' kind |
+| `w` | number | yes | each one's total width, database units |
 
 ### `layout_pcell_res`
 

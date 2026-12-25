@@ -102,6 +102,7 @@ SWEEP = [
 ]
 
 
+PAIRS = [("nmos", 4000, 130, 4), ("nmos", 4000, 500, 4), ("pmos", 8000, 130, 4), ("pmos", 16000, 300, 8)]
 RESISTORS = [(kind, w, l) for kind in ("rsil", "rppd", "rhigh") for w, l in ((500, 500), (500, 2000), (845, 505), (1000, 1000), (2000, 10000))]
 
 
@@ -128,14 +129,18 @@ def step_sweep(m, a, work):
     for k, (tie, kind, size) in enumerate((("ptap", "nmos", dict(w=1000, l=130, ng=1)), ("ntap", "pmos", dict(w=2000, l=130, ng=2)), ("ptap", "nmos", dict(w=5000, l=1000, ng=1)))):
         i = m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_mos", library="sweep", type=kind, **size), at=[k * 20000, 90000])
         m("layout_guard_ring", library="sweep", cell="top", type=tie, instances=[i])
+    for k, (t, w, l, ng) in enumerate(PAIRS):
+        m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_pair", library="sweep", type=t, w=w, l=l, ng=ng), at=[k * 25000, 110000])
     gds = os.path.join(work, "sweep.gds")
     m("layout_export_gds", library="sweep", cell="top", file=gds)
     total, rules, report = run_drc(a.klayout, a.platform, gds, work, latch_up=False)  # ties are placement's, in the inverter below
-    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties and 3 guarded transistors: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
+    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors and {len(PAIRS)} matched pairs: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
     check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd or rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
           "a resistor narrower than 500 nm, or of no such kind, is refused")
     check("below the process" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1000, l=100), "a gate below 130 nm is refused")
     check("narrower" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=200, l=130), "a finger narrower than its contact is refused")
+    check("fours" in m.refused("layout_pcell_pair", library="sweep", type="nmos", w=4000, l=130, ng=2) and "narrow" in m.refused("layout_pcell_pair", library="sweep", type="nmos", w=2000, l=130, ng=4),
+          "a matched pair of two fingers each, or of fingers too narrow for its drains' rails, is refused")
     check("grid" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1003, l=130), "an off-grid width is refused")
 
 
@@ -552,6 +557,60 @@ def step_hierarchy(m, a, work):
     check("one GDS file cannot hold both" in refused, f"and refuses two libraries' cells of one name: {refused}")
 
 
+def step_pair(m, a, work):
+    """A differential pair, matched by a constraint on its schematic: one cell, A B B A, checked by the decks and extracted."""
+    print("A matched pair, from a constraint on the schematic", flush=True)
+    lib = dict(library="design", cell="pair")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    for k, (name, d, g, w) in enumerate((("M1", "outn", "inp", "4u"), ("M2", "outp", "inn", "4u"), ("M3", "outp", "inn", "2u"))):
+        place(m, "design", "pair", name, "sg13g2", "sg13_lv_nmos", 1000 * k, 0, {"D": d, "G": g, "S": "tail", "B": "vss"}, {"w": w, "l": "0.5u", "ng": "4"})
+    for k, pin in enumerate(["inp", "inn", "outn", "outp", "tail", "vss"]):
+        m("pin_add", **sch, name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    check("differ in kind or size" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M1", "M3"]) and "no instance M9" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M1", "M9"]),
+          "transistors of two sizes, or one that is not there, cannot be a matched pair")
+    m("objects_delete", **sch, objects=[{"kind": "instance", "key": "M3"}] + [{"kind": "label", "key": x["id"]} for x in m("view_get", **sch)["labels"] if x["at"][0] >= 1800])
+    m("constraint_add", **sch, type="matched_pair", instances=["M1", "M2"])
+    check(m("constraint_list", **sch) == [{"type": "matched_pair", "instances": ["M1", "M2"]}] and "already" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M2", "M1"]),
+          "M1 and M2 are matched, once")
+    made = m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    pair = next(i for i in objects["instances"] if i["cell"].startswith("pair_nmos"))
+    tie = next(i for i in objects["instances"] if i["cell"] == "ptap")
+    check(made["devices"] == 1 and len(objects["instances"]) == 2, f"layout_generate draws them as one cell, {pair['cell']}, and a tie")
+    shapes = m("layout_objects_get", library="design", cell=pair["cell"])["shapes"]
+    boxes = lambda layer: [bounds(s["points"]) for s in shapes if s["layer"] == layer]  # noqa: E731
+    terms = lambda i: (lambda t: json.loads(t) if isinstance(t, str) else t)(m("prop_get", library="design", cell=i["cell"], view="layout", key="terminals"))  # noqa: E731
+    centre = {n: [(v[0] + v[2]) / 2 for v in boxes(19) if r[0][1] <= v[0] <= r[0][3] and r[0][2] <= v[1] <= r[0][4]] for n, r in terms(pair).items() if n != "S"}
+    active = boxes(1)[0]
+    middle = (active[0] + active[2]) / 2
+    check(all(len(x) == 2 and abs(sum(x) / 2 - middle) <= 5 for x in centre.values()) and centre["DA"] != centre["DB"], f"both drains and both gates have their middle at the diffusion's, {middle:.0f} nm: {centre}")
+
+    m("layout_objects_delete", **lib, shapes=[s["id"] for s in objects["shapes"]])  # the generated pins, for pins on the terminals themselves
+    def pin(name, inst, term):
+        layer, x0, y0, x1, y1 = terms(inst)[term][0]
+        x, y = inst["at"]
+        return m("layout_pin_add", **lib, name=name, metal=f"Metal{layer + 1}", box=[x + x0, y + y0, x + x1, y + y1])
+    pins = {name: pin(name, inst, term) for name, inst, term in (("outn", pair, "DA"), ("outp", pair, "DB"), ("inp", pair, "GA"), ("inn", pair, "GB"), ("tail", pair, "S"), ("vss", tie, "B"))}
+    wired = connectivity(m, "pair")
+    check(wired["clean"] and {n["net"] for n in wired["nets"]} == set(pins), f"with a pin on each terminal, connectivity is clean: {wired['shorts']}")
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    check(drc.get("clean") is True, f"IHP's DRC deck: clean {rules} {drc.get('error', '')}")
+    lvs = m("verify_lvs", **lib)
+    check(lvs.get("matched") is True and lvs["devices_layout"] == 2, f"IHP's LVS deck: matched, {lvs.get('devices_layout')} devices ({lvs.get('error', '')})")
+    ext = m("verify_extract", run=lvs["run"])
+    c = {n["name"]: n["c_ff"] for n in ext["nets"]}
+    check(abs(c["outn"] / c["outp"] - 1) < 0.01 and abs(c["inp"] / c["inn"] - 1) < 0.15, f"extracted, the two drains' wiring is alike ({c['outn']:.3f}, {c['outp']:.3f} fF) and the gates' near it ({c['inp']:.3f}, {c['inn']:.3f})")
+    m("layout_objects_delete", **lib, shapes=pins["inp"] + pins["inn"])
+    pin("inn", pair, "GA")
+    pin("inp", pair, "GB")
+    check(m("verify_lvs", **lib).get("matched") is False, "with the gates' pins traded, LVS does not match")
+    m("constraint_delete", **sch, instances=["M1"])
+    check(m("constraint_list", **sch) == [], "the constraint can be taken away")
+
+
 def step_resistors(m, a, work):
     """Three poly resistors in a chain, one of each kind: generated, joined by hand, checked by the decks, extracted and simulated."""
     print("Poly resistors: a chain drawn, checked, extracted and simulated", flush=True)
@@ -703,6 +762,7 @@ def main():
     lvs = step_inverter(m, a, work)
     step_extract(m, a, work, lvs)
     step_hierarchy(m, a, work)
+    step_pair(m, a, work)
     step_resistors(m, a, work)
     step_capacitor(m, a, work)
     m.p.stdin.close()

@@ -26,6 +26,11 @@ std::vector<oadb::LayoutShape> viaShapes(const Tech& t, int via, int64_t x, int6
 // ponytail: no dogbone, so fingers narrower than 300 nm are refused though the process allows 150 nm; the upgrade is a
 // contact landing outside the channel.
 Generated mosCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng);
+// Two such transistors of one size sharing their source, matched: one diffusion whose pairs of fingers belong to A B B A (repeated for more), so
+// both centroids are the cell's centre and each sees the same neighbours; a strip of field poly past each end, as another gate would etch.
+// Every source on one Metal1 strap (S); drains (DA, DB) and gates (GA, GB) on a Metal2 rail each. ng is each one's fingers, a multiple of 4.
+// ponytail: matched along x only (one row); a gradient along y cancels too with a second row, B A A B, above it.
+Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng);
 // SG13G2 poly resistors, one straight strip: rsil (silicided), rppd (p-doped, salicide blocked) or rhigh (both implants).
 // w across the current and l along it, in database units; terminals PLUS and MINUS on Metal1 at its ends. Drawn so that the
 // process's LVS deck measures exactly w and l: its PolyRes marker is the body.

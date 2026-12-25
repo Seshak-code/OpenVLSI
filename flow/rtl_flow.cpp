@@ -86,6 +86,27 @@ std::string platformFile(const Platform& p, const std::string& flowDir, const st
     return (fs::path(flowDir) / "platforms" / p.name / file).string();
 }
 
+std::string pinsByName(std::string deck) {
+    static const std::regex compare(R"(\n(compare\n|if ?! ?compare))");
+    std::smatch at;
+    if (!std::regex_search(deck, at, compare)) throw std::runtime_error("the LVS deck changed (no compare): update flow::pinsByName");
+    // no & or < in it: a .lylvs deck is XML. The nets themselves, not their names: same_nets! reads a name as a pattern, and buses have brackets
+    deck.insert((size_t)at.position(0) + 1, R"RUBY(lambda do
+  top = ($topcell || $top_cell).to_s
+  layout, circuit = [netlist, schematic].map { |nl| nl.each_circuit.find { |c| c.name.casecmp?(top) } }
+  next unless layout
+  next unless circuit
+  named = Hash.new { |h, k| h[k] = [] }
+  layout.each_net { |n| n.name.to_s.split(",").each { |x| named[x.downcase].push(n) } }
+  circuit.each_pin do |p|
+    net, same = circuit.net_for_pin(p.id), named[p.name.to_s.downcase]
+    same_nets!(layout, same[0], circuit, net) if net unless same.size != 1
+  end
+end.call
+)RUBY");
+    return deck;
+}
+
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir) {
     const std::string deck = platformFile(p, flowDir, p.drcDeck);
     if (p.drcEdits.empty()) return deck;
@@ -579,7 +600,11 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     deckText.replace(deckText.find(align), align.size(), "\n" + before + "align\n");
     std::string lvsLog;
     // IHP's deck reads input/topcell/schematic/report, SkyWater's in_gds/top_cell/cdl_file/report_file: each ignores the other's
-    std::ofstream(deck) << deckText;
+    try {
+        std::ofstream(deck) << flow::pinsByName(deckText);
+    } catch (const std::exception& e) {
+        return fail(std::string("RTL flow: ") + e.what());
+    }
     const std::string lvsdb = (results / "6_lvs.lvsdb").string();
     if (!runTool(tools.klayout, {"-b", "-rd", "input=" + res.gds, "-rd", "topcell=" + cfg.top, "-rd", "schematic=" + cdl.string(),
                                  "-rd", "report=" + lvsdb, "-rd", "in_gds=" + res.gds, "-rd", "top_cell=" + cfg.top, "-rd",

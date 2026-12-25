@@ -431,6 +431,20 @@ void addLayoutEditCommands(Registry& r) {
                l.change("generate " + type, [&] { name = ensureMaster(l, g, mosName(type == "pmos", w, len, ng), t); });
                return QJsonValue(q(name));
            }});
+    r.add({"layout_pcell_pair", "Generates the master of a matched pair (once per size) and returns its cell's name: two transistors of one size sharing their source in one diffusion, their fingers A B B A "
+                                "about one centre, poly strips past both ends; terminals S on Metal1, DA, DB, GA and GB on Metal2.",
+           object({{"library", kLib}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"nmos", "pmos"}}, {"description", "both transistors' kind"}}}, {"w", param("number", "each one's total width, database units")},
+                   {"l", param("number", "gate length, database units")}, {"ng", param("integer", "each one's fingers: 4, 8, ...")}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library& l = libOf(c, a);
+               const layout::Tech& t = needTech(l);
+               const bool pmos = a["type"] == "pmos";
+               const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
+               const layout::Generated g = layout::mosPairCell(t, pmos, w, len, a["ng"].toInt());
+               std::string name;
+               l.change("generate a matched pair", [&] { name = ensureMaster(l, g, "pair_" + mosName(pmos, w, len, a["ng"].toInt()), t); });
+               return QJsonValue(q(name));
+           }});
     r.add({"layout_pcell_res", "Generates a poly resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on Metal1 at its ends.",
            object({{"library", kLib}, {"type", param("string", "rsil, rppd or rhigh")}, {"w", param("number", "width across the current, database units")},
                    {"l", param("number", "length along it, database units")}}),
@@ -537,7 +551,7 @@ void addLayoutEditCommands(Registry& r) {
                const sch::Connectivity con = sch::extract(c.workspace, libName, cell, schematic);
                if (!con.ok()) throw std::invalid_argument("the schematic has errors: " + con.errors.front());
 
-               struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; };
+               struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; std::string partner = {}; std::map<std::string, std::string> partnerNets = {}; };
                std::vector<Device> devices;
                for (const auto& i : l.instances(cell, schematic)) {
                    const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
@@ -561,6 +575,24 @@ void addLayoutEditCommands(Registry& r) {
                    devices.push_back(std::move(d));
                }
                if (devices.empty()) throw std::invalid_argument(cell + "/" + schematic + " has no transistors or resistors to draw");
+               // A matched pair's two transistors are one cell, where the first of them was
+               for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, schematic, "constraints").value_or("[]"))).array()) {
+                   const QJsonArray names = v.toObject()["instances"].toArray();
+                   const auto find = [&](const QJsonValue& n) {
+                       const auto at = std::find_if(devices.begin(), devices.end(), [&](const Device& d) { return q(d.name) == n.toString(); });
+                       if (at == devices.end()) throw std::invalid_argument("the matched pair " + names[0].toString().toStdString() + ", " + names[1].toString().toStdString() + ": the schematic has no " + n.toString().toStdString() + " (constraint_delete)");
+                       return at;
+                   };
+                   const auto one = find(names[0]), two = find(names[1]);
+                   const std::string both = one->name + " and " + two->name;
+                   if (one->pmos != two->pmos || one->w != two->w || one->len != two->len || one->ng != two->ng) throw std::invalid_argument(both + " are a matched pair but differ in size");
+                   for (const char* shared : {"S", "B"})
+                       if (one->nets[shared] != two->nets[shared]) throw std::invalid_argument(both + " are a matched pair but do not share their " + (*shared == 'S' ? "source" : "body"));
+                   one->g = layout::mosPairCell(t, one->pmos, one->w, one->len, one->ng);
+                   one->partner = two->name;
+                   one->partnerNets = two->nets;
+                   devices.erase(two);
+               }
 
                QJsonObject placedNets;
                int pinCount = 0;
@@ -603,14 +635,16 @@ void addLayoutEditCommands(Registry& r) {
                            place(ensureMaster(l, d.g, d.resistor == "cap_cmim" ? capName(d.w, d.len) : resName(d.resistor, d.w, d.len), t), d.g, false, QJsonObject{{"instance", q(d.name)}, {"nets", nets}});
                            continue;
                        }
-                       const std::string master = ensureMaster(l, d.g, mosName(d.pmos, d.w, d.len, d.ng), t);
+                       const bool pair = !d.partner.empty();
+                       const std::string master = ensureMaster(l, d.g, (pair ? "pair_" : "") + mosName(d.pmos, d.w, d.len, d.ng), t);
                        QJsonObject nets;
                        for (const char* term : {"D", "G", "S"}) {
                            const auto n = d.nets.find(term);
                            if (n == d.nets.end()) throw std::invalid_argument(d.name + " has no net on " + term);
-                           nets[term] = q(n->second);
+                           nets[pair && *term != 'S' ? QString(term) + "A" : QString(term)] = q(n->second);
+                           if (pair && *term != 'S') nets[QString(term) + "B"] = q(d.partnerNets.at(term));
                        }
-                       place(master, d.g, d.pmos, QJsonObject{{"instance", q(d.name)}, {"nets", nets}});
+                       place(master, d.g, d.pmos, QJsonObject{{"instance", q(pair ? d.name + " " + d.partner : d.name)}, {"nets", nets}});
                        const auto body = d.nets.find("B");
                        if (body == d.nets.end()) throw std::invalid_argument(d.name + " has no net on B");
                        tied[{d.pmos, body->second}] = true;
