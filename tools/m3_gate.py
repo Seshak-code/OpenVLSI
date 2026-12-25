@@ -859,6 +859,27 @@ def step_resistors(m, a, work):
     by_hand = 50000 / 160 * ohms["Metal1"] + ohms["Via1"] + 29900 / 200 * ohms["Metal2"]
     wire = seen["rc"] - seen["extracted"]
     check(abs(wire / by_hand - 1) < 0.05, f"extracted with resistance, 50 um of Metal1, a via and 30 um of Metal2 add {wire:.2f} ohm to the chain; by hand, {by_hand:.2f}")
+    # Coupling: a's wire brought down beside c's Metal2, at the least spacing. OpenRCX's table for the process, from a field solver, has it per um
+    at = terminal("rsil", "PLUS")
+    ax, ay, top_y, bx = (at[0] + at[2]) // 2 // 5 * 5, (at[1] + at[3]) // 2 // 5 * 5, y + 32000, x1 + 100 + 210 + 100
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[ax - 80, ay], [ax + 80, top_y + 80]])
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[ax - 80, top_y - 80], [bx + 80, top_y + 80]])
+    m("layout_via_add", **lib, **{"from": "Metal1"}, at=[bx, top_y])
+    m("layout_shape_add", **lib, layer="Metal2", kind="rect", points=[[bx - 100, y + 1000], [bx + 100, top_y + 100]])
+    beside = m("verify_lvs", **lib)
+    check(beside.get("matched") is True, f"a second long wire beside it, LVS still matches {beside.get('error', '')}")
+    table = open(os.path.join(a.platform, "IHP_rcx_patterns.rules")).read()
+    row = next(l.split() for l in table[table.index("Metal 2 OVER 0\n"):].splitlines() if l.startswith("0.21 "))
+    alone = m("verify_extract", run=beside["run"], to="extracted")
+    got = m("verify_extract", run=beside["run"], to="cc", coupling=True)
+    ac = next(c["c_ff"] for c in got["couplings"] if {c["a"], c["b"]} == {"a", "c"})
+    hand = 29.0 * float(row[1]) * 1e3  # the facing length, um
+    check(abs(ac / hand - 1) < 0.05 and got["total_ff"] < alone["total_ff"] and not alone["couplings"],
+          f"extracted with coupling, 29 um side by side at 0.21 um: {ac:.3f} fF between a and c, {hand:.3f} by OpenRCX's table; to ground {got['total_ff']:.2f} fF, which was {alone['total_ff']:.2f} with all of it there")
+    both = m("verify_extract", run=beside["run"], to="cc", coupling=True, resistance=True)
+    m("config_set", library="design", cell="rtb", view="long_cc", top="design/rtb/schematic", viewList=["cc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="rtb", view="long_cc", cards=[".op"])
+    check(abs(both["coupling_ff"] - got["coupling_ff"]) < 1e-9 and both["resistors"] >= 4 and abs(run["plots"][0]["values"]["i(v1)"]) > 1e-7, f"and with resistance too, {both['resistors']} resistors: the same coupling, along the wires; it simulates")
 
 
 def step_capacitor(m, a, work):

@@ -2400,10 +2400,11 @@ The electrical rule check: gates that nothing drives, wells with no tap, bulks o
 
 ### `verify_extract`
 
-Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. No coupling between nets yet.
+Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `coupling` | boolean |  | the capacitance between nets as such, not all to ground (default false) |
 | `resistance` | boolean |  | the wires' resistance too (default false) |
 | `run` | string | yes | a verification run: <library>_<cell>/drc.N or lvs.N |
 | `to` | string |  | the view to write (default "extracted") |

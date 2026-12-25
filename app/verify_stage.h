@@ -25,7 +25,7 @@ public:
     QTreeWidget* runs() const { return tree_; }
     QString details() const;
     bool open(const QString& run);  // a DRC on its layout, an LVS's summary
-    bool extract(const QString& run, bool resistance = false);  // a matched LVS's layout into an extracted view; what it found, in words
+    bool extract(const QString& run, bool resistance = false, bool coupling = false);  // a matched LVS's layout into an extracted view; what it found, in words
 
 private:
     Session& session_;

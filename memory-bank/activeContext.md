@@ -20,6 +20,9 @@
     supply), as IHP's is: by the output alone it sat a picosecond from failing. Not explained: IHP's energy of an enable's edge is twice ours; its leakage is 11 % higher.
   - `verify_extract {resistance}` (the Verify panel's Extract menu): each net as a network by KLayout's `RNetExtractor`, contacts per transistor finger, a placed cell's pin one node. LVS names the shapes of a joined
     device's first finger only: the others come from its `each_combined_abstract`. Poly resistors' and MIMs' models have their contacts (IHP's `postsim` takes them out for an extraction that has them). m3_gate.
+  - `verify_extract {coupling}`: `layout/field` (method of moments, two dimensions, milliseconds a case) prices edges that face each other and metal over metal. The LEF's edge capacitances already hold usual neighbours (they do not fall
+    with height), so with coupling the ground part is solved for too. IHP's RCX table has zero coupling for Metal1: unusable. KLayout's `separation_check` finds nothing if the other region holds the first one's own shape, and its
+    `shielded` does not clip edges partly hidden.
   - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.
