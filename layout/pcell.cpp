@@ -81,8 +81,6 @@ Generated mosCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng) {
     const int64_t wf = w / ng;
     if (wf % t.grid || l % t.grid) throw std::invalid_argument("width per finger and length must be on the " + std::to_string(t.grid) + " nm grid");
     if (wf < kContSize + 2 * kActivOverCont) throw std::invalid_argument("a finger of " + std::to_string(wf) + " nm is narrower than its contact allows (300 nm)");
-    // Several fingers strap their sources below the channel, so a drain's strip must fit above that strap at its minimum area
-    if (ng > 1 && wf < 440) throw std::invalid_argument("several fingers need at least 440 nm each, for their source strap");
 
     Generated g;
     auto add = [&](const LayerKey& k, const Rect& r) { g.shapes.push_back(rectShape(k, r)); };
@@ -100,7 +98,7 @@ Generated mosCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng) {
     int64_t stripBottom = y0 - kMetalOverCont;
     if ((stripTop - stripBottom) * stripWidth < kMetalArea) stripBottom = stripTop - ceilToGrid(kMetalArea / stripWidth + 1, t.grid);
 
-    const int64_t strapTop = -kGateEndcap;  // the source strap, under the gates' ends
+    const int64_t strapTop = std::min(-kGateEndcap, stripBottom - kMetalSpace);  // the source strap, under the gates' ends and clear of the drains' strips
     const int64_t strapBottom = strapTop - kContSize;
     std::vector<int64_t> columns;
     for (int c = 0; c <= ng; ++c) columns.push_back(firstCont + c * pitch);

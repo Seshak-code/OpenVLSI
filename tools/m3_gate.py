@@ -962,7 +962,7 @@ def step_route(m, a, work):
     ext = m("verify_extract", run=lvs["run"], resistance=True, coupling=True)
     check(ext["unmeasured_um2"] > 1 and ext["resistors"] > 50, f"it is extracted, its two resistors in series as the one device LVS takes them for: the {ext['unmeasured_um2']:.1f} um2 of wire between them are named as not measured")
 
-    # IHP's cells from their netlists alone. (All 78 whose fingers the generator can draw pass; these are a sample, a scan flip-flop with a set and a reset among them)
+    # IHP's cells from their netlists alone. (All 79 made of transistors alone pass; these are a sample, a scan flip-flop with a set and a reset among them)
     m("library_create", library="anew", path=os.path.join(work, "anew.oalib"))
     m("layout_tech_set", library="anew", tech="sg13g2")
     cells = ["sg13g2_" + c for c in ("inv_1", "nand2_1", "a22oi_1", "xor2_1", "mux4_1", "or4_2", "ebufn_2", "dlhrq_1", "dfrbpq_1", "slgcp_1", "sdfbbp_1")]
