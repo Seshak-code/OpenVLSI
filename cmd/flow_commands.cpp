@@ -360,6 +360,7 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     if (a.contains("clock_port")) cfg.clockPort = s(a, "clock_port");
     if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
     cfg.scanChains = a["scan_chains"].toInt();
+    cfg.clockGating = a["clock_gating"].toBool();
     cfg.block = a["block"].toBool();
     for (const auto& v : a["blocks"].toArray()) {
         static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
@@ -398,7 +399,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     for (const auto& v : cfg.verilog) verilog.append(q(v));
     const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
                           {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
                           {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
                           {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
     if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
@@ -635,6 +636,7 @@ void addFlowCommands(Registry& r) {
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "percent of the core the cells fill, within (0, 100) (default 40)")},
                    {"scan_chains", param("integer", "above 0: scan registers in this many chains, for manufacturing test (dft_patterns)")},
+                   {"clock_gating", param("boolean", "true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes")},
                    {"block", param("boolean", "true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"settings", param("object", "more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings")},

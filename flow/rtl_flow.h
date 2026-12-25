@@ -59,6 +59,7 @@ struct Platform {
     // What a cell puts between its supplies, fF a um2 of its transistors' gates: an ordinary cell, and one made for it (decap). 0: not known
     double cellCapacitance = 0, decapCapacitance = 0;
     double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
+    std::string clockGate;                    // its clock gate and its ports, as Yosys's clockgate takes them: cell enable:clock:gated; "" none known
 };
 
 const std::vector<Platform>& platforms();
@@ -128,6 +129,7 @@ struct RtlFlowConfig {
     std::string workDir;             // ORFS WORK_HOME; must not contain spaces (make)
     bool block = false;              // to be placed inside another run: Platform::blockTop
     std::vector<flow::Block> blocks;  // the finished runs it places
+    bool clockGating = false;        // registers that share an enable get a gated clock instead of a multiplexer each
     int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
     int threads = 0;                 // for its tools; 0: all but two of the machine's
     std::optional<Eco> eco;          // changes to a finished run of the same design, not a run from the Verilog

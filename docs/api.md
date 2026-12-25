@@ -1965,6 +1965,7 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 |---|---|---|---|
 | `block` | boolean |  | true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept |
 | `blocks` | array |  | finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module |
+| `clock_gating` | boolean |  | true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes |
 | `clock_period_ns` | number | yes | the clock's period in ns, on every platform |
 | `clock_port` | string |  | the clock's port (default clk) |
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |
@@ -2135,6 +2136,7 @@ Proves that a netlist does what its RTL says, for every input and without a test
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `clock` | string |  | the clock input (default the run's, or one of a usual name) |
+| `clock_gate` | string |  | the clock gate the netlist has and its ports, as CG EN:CK:GCK (a run built with clock_gating: done by itself) |
 | `flow_run` | string |  | an implementation run: <design>/run.N |
 | `liberty` | array |  | the netlist's cells, without a run: Liberty files |
 | `macros` | array |  | black boxes both sides place, as memories: their Liberty files |

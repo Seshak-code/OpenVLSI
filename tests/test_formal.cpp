@@ -109,6 +109,21 @@ int main(int argc, char** argv) {
             a["netlist"] = file("gate" + std::to_string(++made) + ".v", netlist);
             return call("formal_equivalence", a);
         };
+        // registers behind clock gates, one of them with a reset; and gates with each other's enables, or a gated clock that is also data
+        {
+            const QString rtl = file("held.v", "module held(input clk, input rst_n, input a, input b, input d, output reg p, output reg q);\n  always @(posedge clk) if (a) p <= d;\n"
+                                               "  always @(posedge clk or negedge rst_n) if (!rst_n) q <= 0; else if (b) q <= !d;\nendmodule\n");
+            const auto gated = [&](const std::string& first, const std::string& second, const std::string& more, const char* gate) {
+                const QString netlist = file("held_gate.v", "module held(input clk, input rst_n, input a, input b, input d, output p, output q);\n  wire g1, g2, n;\n  CG c1 (.EN(" + first + "), .CK(clk), .GCK(g1));\n  CG c2 (.EN(" + second +
+                                                            "), .CK(clk), .GCK(g2));\n  " + more + "\n  DFF f1 (.CK(g1), .D(d), .Q(p));\n  DFFR f2 (.CK(g2), .D(n), .RN(rst_n), .Q(q));\nendmodule\n");
+                return call("formal_equivalence", {{"verilog", QJsonArray{rtl}}, {"top", "held"}, {"liberty", sides["liberty"]}, {"netlist", netlist}, {"clock_gate", gate}});
+            };
+            const char* cg = "CG EN:CK:GCK";
+            const cmd::Result good = gated("a", "b", "INV i (.A(d), .Y(n));", cg), crossed = gated("b", "a", "INV i (.A(d), .Y(n));", cg), leaks = gated("a", "b", "NAND2 i (.A(d), .B(g1), .Y(n));", cg);
+            check(good.ok && good.value.toObject()["equivalent"].toBool() && crossed.ok && !crossed.value.toObject()["equivalent"].toBool(),
+                  "registers behind clock gates are proven against their enables, and not against each other's: " + good.error.toStdString() + crossed.error.toStdString());
+            check(!leaks.ok && leaks.error.contains("a gated clock goes to") && !gated("a", "b", "INV i (.A(d), .Y(n));", "CG; exec").ok, "a gated clock that is also data is refused, not guessed at: " + leaks.error.toStdString());
+        }
         const cmd::Result same = against(kGate);
         const QJsonObject r = same.value.toObject();
         check(same.ok && r["equivalent"].toBool() && r["registers_matched"].toInt() == 2 && r["registers_followed"].toArray() == QJsonArray{"state"} && r["reset"] == "!rst_n" && r["clock"] == "clk",

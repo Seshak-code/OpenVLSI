@@ -200,6 +200,10 @@ chains, so that a tester can load and read them all. Then **Test Patterns** on t
 
 A memory hides what is around it, as the scan neither sets nor reads its contents: the report counts those faults apart.
 
+## Less power: stopping the clock
+
+Much of a chip's power goes into clocking registers that keep their value. Tick **Clock gating** in New run (`flow_run`'s `clock_gating`): registers that share an enable, four or more, then get their clock through a gate that the enable opens, instead of a multiplexer each. The run is checked as any other, the gate-level test shows the difference in **IR drop** (power with the test's activity), and **Check Equivalence** proves that every register still loads exactly when the RTL says. It is on IHP's process so far, and not together with scan chains.
+
 ## A design of blocks
 
 A large chip builds faster, and more surely, from blocks built on their own.

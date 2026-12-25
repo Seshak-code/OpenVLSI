@@ -292,6 +292,7 @@ def main():
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
     p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
     p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
+    p.add_argument("--gating", action="store_true", help="also build it with clock gates, and compare its power (about 2 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
     gcd = os.path.join(a.flowdir, "designs/src/gcd/gcd.v")
@@ -540,6 +541,23 @@ def main():
         except RuntimeError as e:
             why = str(e)
         check("no scan input" in why, "a run without scan is refused")
+    if a.gating:
+        print("Clock gating", flush=True)
+        try:
+            m("flow_run", design="gcd_gated", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True, scan_chains=1)
+            why = ""
+        except RuntimeError as e:
+            why = str(e)
+        check("not made together" in why, "with scan chains it is refused: the chains would stop at the gates")
+        held = m("flow_run", design="gcd_gated", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True)
+        rep = m("flow_report", run=held["run"])
+        gates = open(os.path.join(held["dir"], "results", a.platform, "gcd_gated", "base", "6_final.v")).read().count("sg13g2_lgcp_1 ")
+        check(rep["clean"] and gates >= 2, f"{held['run']}: {gates} clock gates, clean {rep['not_clean']} {held.get('error', '')}")
+        t = m("test_run", name="gated", testbench=[bench], top="tb", dut="tb.dut", level="gate", flow_run=held["run"], defines=["PERIOD=10", "FIRST=6"])
+        less, was = (m("power_analyze", run=r, test=x)["power"]["total"]["total_mw"] for r, x in ((held["run"], t["run"]), (run, gate["run"])))
+        check(t["passed"] and less < 0.92 * was, f"it gives the right answers, on {less:.3f} mW where {was:.3f} did {t.get('error', '')}")
+        e = m("formal_equivalence", flow_run=held["run"])
+        check(e["equivalent"], f"and is proven to do what the RTL says, its registers held as their enables say ({e['points']} points)")
     if a.settings_run:
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")

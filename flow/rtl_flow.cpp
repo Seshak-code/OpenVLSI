@@ -111,7 +111,7 @@ const std::vector<Platform>& platforms() {
          {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
          "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"},
          // its 84 standard cells' transistors in an AC run at 1.2 V, inputs at random: 3.6 to 10.9, the median 7.1; the two decap cells 12.5 and 12.6
-         7.1, 12.5, 80},
+         7.1, 12.5, 80, "sg13g2_lgcp_1 GATE:CLK:GCLK"},
         // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
         {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
          "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",
@@ -457,6 +457,10 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (!std::regex_match(key, settingName)) return "the flow setting '" + key + "' is not an ORFS variable's name";
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
+    }
+    if (cfg.clockGating) {
+        if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && p->clockGate.empty()) return "no clock gate is known on " + cfg.platform;
+        if (cfg.scanChains) return "clock gating and scan chains are not made together yet: a chain shifts only through clock gates that a test can hold open";
     }
     if (cfg.eco) {
         // braces and backslashes would end or escape a Tcl word; a newline another command
@@ -864,6 +868,10 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
         }
     } catch (const std::exception& e) {
         return fail(std::string("RTL flow: ") + e.what());
+    }
+    if (cfg.clockGating) {  // worth its cell from about four registers on
+        settings["INFER_CLKGATES"] = "1";
+        settings["POS_CLKGATE_AND_PORTS"] = pdk.clockGate + " -min_net_size 4";
     }
     if (cfg.eco) {
         std::ofstream(src / "eco.tcl") << ecoTcl(*cfg.eco);

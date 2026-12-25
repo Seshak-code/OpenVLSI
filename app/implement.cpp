@@ -479,6 +479,9 @@ public:
         scan_->setAccessibleName("Scan chains");
         scan_->setToolTip("Scan registers in this many chains, so that the finished chips can be tested (Test Patterns)");
         form->addRow("Scan chains", scan_);
+        gating_ = new QCheckBox("Stop the clock of registers while their enable is off", this);
+        gating_->setAccessibleName("Clock gating");
+        form->addRow("Clock gating", gating_);
         block_ = new QCheckBox("Build as a block, for other runs to place", this);
         block_->setAccessibleName("Build as a block");
         block_->setToolTip("Its wires, power grid and fill leave the top metals to the chip that places it");
@@ -539,6 +542,7 @@ private:
                          {"clock_port", port_->text()}, {"core_utilization", util_->value()}, {"wait", false}};
         if (!settings.isEmpty()) args["settings"] = settings;
         if (scan_->value()) args["scan_chains"] = scan_->value();
+        if (gating_->isChecked()) args["clock_gating"] = true;
         if (block_->isChecked()) args["block"] = true;
         if (const QStringList blocks = blocks_->text().split(' ', Qt::SkipEmptyParts); !blocks.isEmpty()) args["blocks"] = QJsonArray::fromStringList(blocks);
         QJsonObject sweep;
@@ -576,6 +580,7 @@ private:
     QDoubleSpinBox* clock_;
     QDoubleSpinBox* util_;
     QSpinBox* scan_;
+    QCheckBox* gating_;
     QCheckBox* block_;
     QLineEdit* blocks_;
     QListWidget* files_;
