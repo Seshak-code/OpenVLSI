@@ -1373,6 +1373,8 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     res.ran = true;
     std::string out;
     const bool ended = verilator ? run(tools, work, (built / "sim").string(), {}, cancel, why, &out, lines) : run(tools, work, tools.vvp, {"-n", (work / "sim.vvp").string()}, cancel, why, &out, lines);
+    std::smatch broken;  // a failed assertion stops Verilator's program
+    if (verilator && std::regex_search(out, broken, std::regex(R"(%Error: (\S+): Assertion failed in ([^:\s]+))"))) return finish("the assertion " + broken[2].str() + " failed (" + fs::path(broken[1].str()).filename().string() + ")");
     if (!ended) return finish((verilator ? "Verilator's simulation: " : "vvp: ") + why);
     res.output = out;
     res.vcd = (work / "dump.vcd").string();

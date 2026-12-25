@@ -239,6 +239,19 @@ int main(int argc, char** argv) {
             check(all["coverage"].toObject()["line"].toObject()["percent"].toDouble() == 100, "the two together run every line");
             check(!session.call("test_coverage", {{"runs", QJsonArray{"good/run.1"}}}).ok && !session.call("test_coverage", {{"runs", QJsonArray{"badly/run.1"}}}).ok, "a run that counted none is refused");
             check(!cover("no", {"LOAD=1", "EXPECT=3"}, {{"engine", "icarus"}, {"coverage", true}}).ok, "Icarus does not count");
+            // SystemVerilog: an assertion that breaks is why the test fails; a cover statement and a state machine are counted
+            const fs::path machine = dir / "machine.sv", drives = dir / "drives.sv";
+            std::ofstream(machine) << "module machine(input logic clk, input logic rst, input logic go, output logic [2:0] n);\n  typedef enum logic [1:0] {IDLE, RUN, DONE} st_t;\n  st_t st;\n"
+                                      "  always_ff @(posedge clk) if (rst) begin st <= IDLE; n <= 0; end else case (st)\n    IDLE: if (go) st <= RUN;\n    RUN: begin n <= n + 1; if (n == 5) st <= DONE; end\n    default: st <= DONE;\n  endcase\n"
+                                      "  never_over: assert property (@(posedge clk) disable iff (rst) n <= `MOST);\n  too_far: cover property (@(posedge clk) n == 7);\nendmodule\n";
+            std::ofstream(drives) << "module tb;\n  logic clk = 0, rst = 1, go = 1;\n  logic [2:0] n;\n  machine dut(.*);\n  always #5 clk = ~clk;\n  initial begin #12 rst = 0; #`LONG; $display(\"PASS\"); $finish; end\nendmodule\n";
+            const auto sv = [&](const QString& name, QJsonArray defines) {
+                return session.call("test_run", {{"name", name}, {"testbench", QJsonArray{QString::fromStdString(drives.string())}}, {"top", "tb"}, {"level", "rtl"}, {"verilog", QJsonArray{QString::fromStdString(machine.string())}}, {"defines", defines}, {"coverage", true}}).value.toObject();
+            };
+            check(sv("held", {"MOST=6", "LONG=40"})["passed"].toBool() && sv("broken_rule", {"MOST=3", "LONG=200"})["error"] == "the assertion tb.dut.never_over failed (machine.sv:9)", "an assertion holds, and one that does not is why the test fails: " + session.call("test_status", {{"run", "broken_rule/run.1"}}).value.toObject()["error"].toString().toStdString());
+            QStringList never;
+            for (const auto& m : session.call("test_coverage", {{"runs", QJsonArray{"held/run.1"}}}).value.toObject()["missed"].toArray()) never << m.toObject()["what"].toString();
+            check(never.contains("too_far never happens") && never.contains("tb.dut.st is never DONE") && !never.contains("tb.dut.st is never IDLE"), "what a short test never reaches: " + never.join("; ").toStdString());
             r = session.call("coverage_view", {{"runs", QJsonArray{"plain/run.1"}}});
             check(r.ok && r.value.toString().contains("Lines 75") && shell.tabTitles().contains("plain run.1 coverage"), "coverage_view opens a tab: " + r.value.toString().toStdString());
             r = session.call("coverage_view_show", {{"runs", QJsonArray{"plain/run.1"}}, {"file", file}, {"line", 5}});

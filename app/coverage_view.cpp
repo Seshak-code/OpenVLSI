@@ -22,7 +22,7 @@
 namespace app {
 
 namespace {
-const std::vector<std::pair<QString, QString>> kKinds{{"line", "Lines"}, {"branch", "Branches"}, {"expr", "Conditions"}, {"toggle", "Signal bits"}, {"fsm_state", "States"}, {"fsm_arc", "State changes"}};
+const std::vector<std::pair<QString, QString>> kKinds{{"line", "Lines"}, {"branch", "Branches"}, {"expr", "Conditions"}, {"toggle", "Signal bits"}, {"fsm_state", "States"}, {"fsm_arc", "State changes"}, {"user", "Cover statements"}};
 
 QString percent(const QJsonObject& coverage, const QString& kind) {
     const QJsonObject k = coverage[kind].toObject();

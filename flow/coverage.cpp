@@ -52,6 +52,19 @@ std::vector<CoverPoint> readCoverage(const std::vector<std::string>& files) {
     }
     std::vector<CoverPoint> out;
     for (auto& [key, p] : all) out.push_back(std::move(p));
+    // Verilator does not count a state that only the reset enters: one that a counted change goes to (st::ANY->IDLE[reset]) or leaves was reached
+    for (auto& state : out) {
+        if (state.kind != "fsm_state" || state.hits > 0) continue;
+        const size_t at = state.what.find("::");
+        if (at == std::string::npos) continue;
+        const std::string machine = state.what.substr(0, at + 2), name = state.what.substr(at + 2);
+        for (const auto& arc : out) {
+            if (arc.kind != "fsm_arc" || arc.hits <= 0 || arc.file != state.file || arc.what.rfind(machine, 0) != 0) continue;
+            const std::string change = arc.what.substr(at + 2, arc.what.find('[') - at - 2);
+            const size_t to = change.find("->");
+            if (to != std::string::npos && (change.substr(0, to) == name || change.substr(to + 2) == name)) state.hits += arc.hits;
+        }
+    }
     return out;
 }
 
@@ -63,6 +76,11 @@ std::vector<CoverMiss> coverMisses(const std::vector<CoverPoint>& points) {
         if (p.hits > 0) continue;
         const size_t colon = p.what.rfind(':');
         if (p.kind != "toggle" || colon == std::string::npos) {
+            const size_t states = p.what.find("::");  // tb.dut.st::RUN, tb.dut.st::RUN->DONE
+            if (p.kind == "user" || (p.kind.rfind("fsm", 0) == 0 && states != std::string::npos)) {
+                out.push_back({p.kind, p.file, p.module, p.kind == "user" ? p.what + " never happens" : p.what.substr(0, states) + (p.kind == "fsm_arc" ? " never goes " : " is never ") + p.what.substr(states + 2), p.line});
+                continue;
+            }
             // an if and its else are branches, those of a chain of else ifs lines (Verilator's choice)
             const std::string said = p.kind != "branch" && p.kind != "line" ? p.what : p.what == "if" || p.what == "elsif" ? "the condition is never true" : p.what == "else" ? "the condition is never false" : "never runs";
             out.push_back({p.kind, p.file, p.module, said, p.line});
