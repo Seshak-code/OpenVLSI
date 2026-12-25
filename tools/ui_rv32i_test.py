@@ -166,7 +166,7 @@ def run(ov, hands, work):
             if nets.get(p):
                 label(hands, nets[p], (x0 + at[0], y0 + at[1]))
     to = {"clk": "clk_core", "reset": "reset_core", "uart_valid": "valid_core", "halted": "halted_core", "VDD": "vdd", "VSS": "vss"}
-    to.update({"uart_data[%d]" % k: "ud%d" % k for k in range(8)})
+    to["uart_data[7:0]"] = ",".join("ud%d" % k for k in reversed(range(8)))
     bx, by = placed[len(PADS)]["at"]
     for p, at in block.items():
         zoom_on(hands, (bx + at[0], by + at[1]))

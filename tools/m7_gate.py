@@ -553,7 +553,7 @@ def step_rv32i(m, work, flowdir):
         place(m, "die", "rv32i_chip", "P_" + name, "sg13g2_io", cell, 1000 * k, 0, dict(sup, pad=name, p2c=core, c2p=core))
         m("pin_add", **top, view="schematic", name=name, direction="input" if name in ("clk", "reset") else "output" if core else "inputOutput", x=-3000, y=100 * k)
     nets = {"clk": "clk_core", "reset": "reset_core", "uart_valid": "valid_core", "halted": "halted_core", "VDD": "vdd", "VSS": "vss"}
-    nets.update({"uart_data[%d]" % k: "ud%d" % k for k in range(8)})
+    nets["uart_data[7:0]"] = ",".join("ud%d" % k for k in reversed(range(8)))  # one pin, its bits the pads' nets
     place(m, "die", "rv32i_chip", "U1", "rv", "soc_core", 0, 5000, nets)
     lvs = m("verify_lvs", **top)
     check(lvs.get("matched") is True and lvs.get("erc_violations") == 0 and lvs.get("devices_layout") == lvs.get("devices_schematic"),
@@ -613,7 +613,7 @@ def step_macro(m, work, flowdir):
     check(libs == {"sg13g2_stdcell"} and all(c.startswith("gcd__") for c in others) and not any(c.startswith("sg13g2_") for c in others),
           f"it places the standard cells of sg13g2_stdcell, and its own via and fill cells are named under it: {others[:3]}")
     pins = {p["name"]: p["direction"] for p in m("view_get", library="gcdlib", cell="gcd", view="symbol")["pins"]}
-    check(pins.get("req_msg[31]") == "input" and pins.get("resp_msg[0]") == "output" and pins.get("clk") == "input", "its symbol's pins take their directions from the routed Verilog")
+    check(pins.get("req_msg[31:0]") == "input" and pins.get("resp_msg[15:0]") == "output" and pins.get("clk") == "input" and len(pins) < 12, f"its symbol has each bus as one pin, directions from the routed Verilog: {sorted(pins)}")
     alone = m("verify_lvs", library="gcdlib", cell="gcd")
     check(alone.get("matched") is True and alone.get("schematic") == "cdl", f"IHP's LVS deck: the block matches its own netlist ({alone.get('devices_layout')} devices) {alone.get('error', '')}")
 
@@ -651,7 +651,7 @@ def step_macro(m, work, flowdir):
         if b and t["text"] not in named:
             named.add(t["text"])
             m("layout_pin_add", **top, name=t["text"], metal=metal[t["layer"]], box=list(b))
-    check(len(named) == len(sym), f"the top's pins over the block's: {len(named)} of {len(sym)}")
+    check(named == set(made["pins"]), f"the top's pins over the block's: {len(named)} of {len(made['pins'])}")
     at = (max(p[0] for s in block["shapes"] for p in s["points"]) + 20000, -30000)
     m("layout_instance_add", **top, master="sg13g2_inv_1", masterLibrary="sg13g2_stdcell", at=list(at))
     inv = m("layout_objects_get", library="sg13g2_stdcell", cell="sg13g2_inv_1")
@@ -673,7 +673,7 @@ def step_macro(m, work, flowdir):
     m("view_create", **tb, view="schematic", type="schematic")
     m("instance_add", **tb, view="schematic", master_library="gcdlib", master_cell="gcd", name="U1", x=0, y=0, params={})
     for p in sym:
-        net = {"VDD": "vdd", "VSS": "gnd!", "clk": "clk", "reset": "reset", "req_rdy": "req_rdy"}.get(p["name"], "gnd!" if p["direction"] == "input" else "out_" + p["name"].replace("[", "_").replace("]", ""))
+        net = {"VDD": "vdd", "VSS": "gnd!", "clk": "clk", "reset": "reset", "req_rdy": "req_rdy"}.get(p["name"], "<*32>gnd!" if p["name"] == "req_msg[31:0]" else "gnd!" if p["direction"] == "input" else p["name"].replace("resp_msg", "out"))
         m("label_add", **tb, view="schematic", name=net, x=p["at"][0], y=p["at"][1])
     place(m, "chip", "gcdtb", "VDD", "analogLib", "vdc", -3000, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"})
     place(m, "chip", "gcdtb", "VCLK", "analogLib", "vpulse", -4000, 0, {"PLUS": "clk", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "5n", "tr": "50p", "tf": "50p", "pw": "5n", "per": "10n"})

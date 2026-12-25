@@ -367,7 +367,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 
 | Domain (Cadence) | Here | Missing |
 |---|---|---|
-| Schematic, config views, ERC (Virtuoso) | Editors, buses, bundles, taps and arrays of instances (`sch::bits`; `m7_gate` step_bus: DRC, LVS, extraction, transistors, Verilog), hierarchy editor, ERC, CDL and Verilog netlists | A block's symbol with its buses as one pin each, CDF callbacks, behavioral (Verilog-A) views in a config, EDIF/CDL import |
+| Schematic, config views, ERC (Virtuoso) | Editors, buses, bundles, taps and arrays of instances (`sch::bits`; `m7_gate` step_bus: DRC, LVS, extraction, transistors, Verilog), hierarchy editor, ERC, CDL and Verilog netlists | CDF callbacks, behavioral (Verilog-A) views in a config, EDIF/CDL import |
 | ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB, sp (S, Y, Z and noise figures, a Smith chart); corners, temperature, accuracy presets, Monte Carlo (random or Latin hypercube), yield, Assembler, Verifier | High-sigma, aging (HCI, BTI), EM |
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
 | Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, matched pairs, current mirrors, resistors, MIM), layout from schematic (matched pairs, mirrors and symmetry by a constraint on it), flight lines, pad and seal rings, guard rings, chop, fill | Matched groups in two rows, analog router, multi-patterning, in-layout RC/EM |

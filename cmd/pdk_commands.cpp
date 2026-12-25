@@ -304,8 +304,30 @@ std::vector<CdlCell> readCdl(const fs::path& file) {
 }
 
 // A cell's symbol from its ports: inputs on the left, outputs on the right, its supplies (B ports named like one) on top and
-// below, other bidirectional ports on the right under the outputs
-Cell portSymbol(const CdlCell& cdl) {
+// below, other bidirectional ports on the right under the outputs. A bus's ports, d[0] to d[31], are one pin d[31:0]
+Cell portSymbol(const CdlCell& given) {
+    CdlCell cdl;
+    cdl.name = given.name;
+    struct Bus { int low, high; size_t bits = 0; char dir; bool alike = true; };
+    std::map<std::string, Bus> buses;
+    static const std::regex bit(R"((.+)\[(\d{1,5})\])");
+    const auto dirOf = [&](const std::string& p) { const auto d = given.dirs.find(p); return d == given.dirs.end() ? 'B' : d->second; };
+    std::smatch m;
+    for (const auto& p : given.ports)
+        if (std::regex_match(p, m, bit)) {
+            const int n = std::stoi(m[2]);
+            Bus& b = buses.try_emplace(m[1], Bus{n, n, 0, dirOf(p)}).first->second;
+            b.low = std::min(b.low, n), b.high = std::max(b.high, n), ++b.bits;
+            b.alike = b.alike && b.dir == dirOf(p);
+        }
+    for (const auto& p : given.ports) {
+        std::string name = p;
+        if (std::regex_match(p, m, bit))  // whole, and one way: else its bits stay pins of their own
+            if (const Bus& b = buses.at(m[1]); b.alike && b.bits > 1 && b.bits == size_t(b.high - b.low + 1)) name = m[1].str() + "[" + std::to_string(b.high) + ":" + std::to_string(b.low) + "]";
+        if (std::find(cdl.ports.begin(), cdl.ports.end(), name) != cdl.ports.end()) continue;
+        cdl.ports.push_back(name);
+        cdl.dirs[name] = dirOf(p);
+    }
     std::vector<std::string> left, right, top, bottom;
     for (const auto& p : cdl.ports) {
         std::string up = p;
