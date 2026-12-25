@@ -101,4 +101,18 @@ Run simulate(const std::string& simulator, const std::string& dir, const std::st
     return run;
 }
 
+std::vector<std::string> drawNames(const std::string& simulator, const std::string& dir, const std::string& netlist) {
+    const std::string file = (std::filesystem::path(dir) / "input.cir").string();
+    std::ofstream(file) << netlist;
+    acutesim::orchestration::Subprocess p(simulator, {"--draws", file});
+    p.setWorkingDirectory(dir);
+    p.setTimeout(std::chrono::seconds(600));
+    const auto r = p.run();
+    if (r.exit_code != 0) throw std::runtime_error("the simulator cannot read the netlist (" + dir + "): " + tail(r.stdout_output + r.stderr_output, 8));
+    std::vector<std::string> names;
+    std::istringstream in(r.stdout_output);
+    for (std::string line; std::getline(in, line);) if (!line.empty()) names.push_back(line);
+    return names;
+}
+
 }  // namespace sim

@@ -55,7 +55,9 @@ signals:
     void openLayoutRequested(const QString& run);
     void showMarkersRequested(const QString& run, const QString& check);  // drc or lvs
     void equivalenceRequested(const QString& run);
-    void patternsRequested(const QString& run);
+    void patternsRequested(const QString& run, const QString& faults);  // stuck or transition
+    void ecoRequested(const QString& run);
+    void floorplanRequested(const QString& run);
     void signoffRequested(const QString& run, bool timing);
     void stageRequested(const QString& run, const QString& stage);
 
@@ -75,6 +77,8 @@ private:
     QPushButton* lvs_;
     QPushButton* timing_;
     QPushButton* equivalence_;
+    QPushButton* eco_;
+    QPushButton* floorplan_;
     QPushButton* patterns_;
     QPushButton* power_;
     QPushButton* macro_;

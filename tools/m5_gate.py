@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 G_FAIL = []
 G_PASS = 0
@@ -200,6 +201,66 @@ def step_blocks(m, a, gcd, work):
     check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
 
 
+def step_variation(m, run):
+    """The run's timing with its cells' own mismatch at 3 sigma (lib_variation: some twenty minutes the first time), against the means and a flat derate"""
+    print("On-chip variation from the transistors' mismatch, in the design's timing", flush=True)
+    v = m("lib_variation", flow_run=run)
+    plain, three, flat = (m("timing_analyze", run=run, corners=["typ"], **k) for k in ({}, {"variation": 3}, {"ocv": {"typ": {"early": 0.95, "late": 1.05}}}))
+    slack = {n: (r["setup"][0]["slack_ns"], r["hold"][0]["slack_ns"], r["clocks"][0]["min_period_ns"]) for n, r in (("plain", plain), ("3 sigma", three), ("5 %", flat))}
+    first = three["setup"][0]
+    check(slack["plain"][0] > slack["3 sigma"][0] > slack["5 %"][0] and slack["plain"][1] > slack["3 sigma"][1] and slack["plain"][2] < slack["3 sigma"][2] < slack["5 %"][2],
+          f"{len(v['cells'])} cells; setup slack, hold slack and period, ns: {slack}: 3 sigma costs both checks something, and less than 5 % on every path does")
+    check(abs(first["mean_slack_ns"] - plain["setup"][0]["slack_ns"]) < 1e-3 and (first["slack_ns"] >= 0 or abs(three["wns_ns"] - first["slack_ns"]) < 1e-6) and all(p["slack_ns"] < p["mean_slack_ns"] for p in three["setup"] + three["hold"]),
+          f"each path has its mean and its slack at 3 sigma, and WNS is the worst of these: {three['wns_ns']:.4f} ns, TNS {three['tns_ns']:.4f}")
+
+
+def on_a_tester(m, p):
+    """The patterns' STIL, played on the routed netlist by a reader that knows only the file: on the good chip, and with an output held low"""
+    import stil_play
+    st = m("flow_status", run=p["flow_run"])
+    made = os.path.dirname(p["stil"])
+    sources = [os.path.join(st["dir"], "results", st["platform"], st["design"], "base", "6_final.v")] + [os.path.join(made, f) for f in ("cells.v", "boxes.v", "clock_gates.v")]
+    good, bad = (stil_play.play(p["stil"], "gcd", sources, force) for force in (None, ("req_rdy", 0)))
+    check(good[0] > 10 * p["patterns"] and good[1] == 0 and bad[1] > 0, f"as STIL, the {p['kind']} patterns pass on the netlist: {good[0]} outputs compared, {good[1]} differ; with req_rdy held low {bad[1]} do")
+
+
+def step_eco(m, a, run):
+    """Small changes to the finished layout: what was asked for changes and nothing else, the result is clean, proven, and timed as asked."""
+    print("Changes to the finished layout (ECO)", flush=True)
+    t = m("timing_analyze", run=run)
+    steps = t["setup"][0]["steps"]
+    cells = [s for s in steps if "/" in s["pin"] and s.get("net")]
+    outs, ins = cells[0::2], cells[1::2]  # a path's pins: out of a cell, into the next
+    choice = {s["pin"]: [x["cell"] for x in m("flow_cell_alternatives", run=run, cell=s["cell"])["alternatives"] if "dly" not in x["cell"]] for s in outs}
+    gate = next(s for s in outs[1:] if choice[s["pin"]])
+    name, other = gate["pin"].rsplit("/", 1)[0], choice[gate["pin"]][0]
+    hold = {c["corner"]: c["hold_slack_ns"] for c in t["corners"]}
+    margin = round(hold["typ"] + 0.1, 2)
+    asked = {"swapped": dict(swap=[{"instance": name, "cell": other}], buffer=[{"cell": "sg13g2_buf_2", "net": outs[2]["net"]}]),
+             "moved": dict(connect=[{"pin": ins[3]["pin"], "net": outs[0]["net"]}]), "held": dict(hold_margin_ns=margin), "none": dict(swap=[{"instance": "nobody", "cell": other}])}
+    runs = {k: m("flow_eco", run=run, wait=False, **v)["run"] for k, v in asked.items()}
+    while any(m("flow_status", run=r)["state"] == "running" for r in runs.values()):
+        time.sleep(1)
+    design = run.split("/")[0]
+    def netlist(r):
+        text = open(os.path.join(m("flow_status", run=r)["dir"], "results", a.platform, design, "base", "6_final.v")).read()
+        return {i: (c, " ".join(pins.split())) for c, i, pins in re.findall(r"^ (sg13g2_\w+) (\S+) \((.*?)\);", text, re.M | re.S) if "fill" not in c and "decap" not in c and "antenna" not in c}
+    was, now = netlist(run), netlist(runs["swapped"])
+    new, changed = [i for i in now if i not in was], {i: (was[i][0], now[i][0]) for i in was if i in now and was[i] != now[i]}
+    rep = m("flow_report", run=runs["swapped"])
+    check(rep["clean"] and len(now) == len(was) + 1 and new[0].startswith("eco_buffer") and changed.get(name) == (gate["cell"], other) and len(changed) <= 2,
+          f"{name} from {gate['cell']} to {other} and a buffer on {outs[2]['net']}: clean {rep['not_clean']}, and of {len(was)} cells only those differ: {changed}, {new}")
+    e = m("formal_equivalence", flow_run=runs["swapped"])
+    check(e["equivalent"], f"and it is proven to do what the RTL says ({e['points']} points)")
+    e = m("formal_equivalence", flow_run=runs["moved"])
+    check(not e["equivalent"] and e["differ"], f"an input moved to another net is not: {len(e['differ'])} points differ, {e['differ'][:2]}")
+    after = {c["corner"]: c["hold_slack_ns"] for c in m("timing_analyze", run=runs["held"])["corners"]}
+    rep = m("flow_report", run=runs["held"])
+    check(rep["clean"] and after["typ"] > margin - 0.02, f"hold repaired to {margin} ns to spare: {hold['typ']:.3f} ns becomes {after['typ']:.3f} at typ, clean {rep['not_clean']}")
+    failed = m("flow_status", run=runs["none"])
+    check(failed["state"] == "failed" and "no cell nobody" in failed["error"], "a cell the design does not have stops it, and says so")
+
+
 def step_crosstalk(m, a, run, work):
     """What neighbouring wires do, in the run's timing; with the PDK's models, its predictions against the cells' transistors on the extracted wires."""
     print("Crosstalk", flush=True)
@@ -254,6 +315,8 @@ def main():
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
     p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
     p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
+    p.add_argument("--variation", action="store_true", help="also statistical timing from the cells' mismatch: needs --pdk and --osdi")
+    p.add_argument("--gating", action="store_true", help="also build it with clock gates, and compare its power; and with a scan chain too (about 3 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
     gcd = os.path.join(a.flowdir, "designs/src/gcd/gcd.v")
@@ -299,6 +362,13 @@ def main():
     print("The chip under test", flush=True)
     rtl = test("rtl", "rtl", 10)
     check(rtl["passed"], f"the RTL passes at 10 ns: {rtl.get('error', '')}")
+    counted = m("test_run", name="rtl_coverage", testbench=[bench], top="tb", level="rtl", flow_run=run, defines=["PERIOD=10", "FIRST=6"], coverage=True)
+    check(counted["passed"], f"and in Verilator, its coverage counted ({counted['seconds']:.1f} s): {counted.get('error', '')}")
+    cover = m("test_coverage", runs=[counted["run"]])
+    # No b in this testbench is 512 or more, and the answer is always taken at once: what a person would add a test for
+    said = {x["what"] for x in cover["missed"]}
+    check(cover["coverage"]["line"]["percent"] == 100 and 80 < cover["coverage"]["toggle"]["percent"] < 100 and {"req_msg[15:9] never toggles", "resp_rdy never falls"} <= said,
+          f"test_coverage: every line runs, {cover['coverage']['toggle']['percent']:.0f} % of the signals' bits go both ways, and it names those that do not, as req_msg[15:9] (no b here has them)")
     gate = test("gate", "gate", 10)
     check(gate["passed"], f"the routed netlist with its layout's delays passes at 10 ns ({gate['seconds']:.1f} s): {gate.get('error', '')}")
     answer = m("test_value", run=gate["run"], signal="tb.resp_msg")
@@ -442,13 +512,18 @@ def main():
     fine = m("power_analyze", run=run, test=gate["run"], dynamic=True, step_ps=4)
     d, f_ = coarse.get("dynamic", {}), fine.get("dynamic", {})
     check(d and f_, f"power_analyze over time: {coarse.get('error', '')} {fine.get('error', '')}")
-    # the charge its cycles draw is the power OpenSTA reports, less the leakage, at the test's clock
+    # the charge its cycles draw is what its events spend; OpenSTA's average is higher: it takes a flip-flop's data and what it holds for unrelated, and an edge that
+    # finds them apart costs three times one that does not (tools/drop_check.py holds all this to the transistors)
     watts = sum(g["internal_mw"] + g["switching_mw"] for k, g in coarse["power"].items() if k == "total")
     drawn = d["average_cycle_pc"] * coarse["supply_v"] / coarse["clock_period_ns"]
-    check(abs(drawn / watts - 1) < 0.05, f"its cells draw {d['average_cycle_pc']:.2f} pC a cycle, {drawn:.3f} mW: the {watts:.3f} mW of the power report")
+    check(abs(drawn / d["power_mw"] - 1) < 0.05 and 0.4 < d["power_mw"] / watts < 1, f"its cells draw {d['average_cycle_pc']:.2f} pC a cycle, {drawn:.3f} mW: the {d['power_mw']:.3f} its events cost by state (the averages say {watts:.3f})")
     still = max(n["worst_drop_mv"] for n in coarse["nets"])
     check(d["cycle_pc"] > d["average_cycle_pc"] and d["worst_drop_mv"] > 5 * still and abs(d["worst_drop_mv"] / f_["worst_drop_mv"] - 1) < 0.08,
           f"in cycle {d['cycle']:.0f} of {d['cycles']:.0f}, the busiest, {d['worst_instance']} loses {d['worst_drop_mv']:.1f} mV for a moment ({f_['worst_drop_mv']:.1f} at a 4 ps step), where the average current costs {still:.2f}")
+    wired, cut = (m("power_analyze", run=run, test=gate["run"], dynamic=True, package={"r_mohm": 50, "l_nh": l})["dynamic"]["worst_drop_mv"] for l in (4, 1000))
+    alone = d["cycle_pc"] / d["capacitance_pf"] * 1e3
+    check(d["worst_drop_mv"] < wired < cut < alone and cut > 0.6 * alone, f"through 4 nH of bond wire it loses {wired:.1f} mV; through one that lets nothing in in time {cut:.1f}, near the {alone:.1f} of the cycle's charge from its own capacitance alone")
+    fine = m("power_analyze", run=run, test=gate["run"], dynamic=True, step_ps=4)
     around = m("power_map", run=run, net="dynamic")
     check(len(around["nodes"]) > 500 and abs(around["worst_mv"] - f_["worst_drop_mv"]) < 0.1, f"and each of {len(around['nodes'])} cells' worst moment is on the map")
     files = m("flow_artifacts", run=run)
@@ -467,6 +542,10 @@ def main():
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
     step_crosstalk(m, a, run, work)
+    if a.platform == "ihp-sg13g2":
+        step_eco(m, a, run)
+    if a.variation and a.pdk and a.osdi:
+        step_variation(m, run)
     if a.blocks:
         step_blocks(m, a, gcd, work)
     if a.scan:
@@ -476,17 +555,57 @@ def main():
         check(sr["clean"], f"{scan['run']} with scan registers is clean {sr['not_clean']} {scan.get('error', '')}")
         off = m("formal_equivalence", flow_run=scan["run"])
         check(off["equivalent"], f"with the scan enable off it is proven to do what the RTL says {off['differ'][:3]}")
+        chain = re.search(r"Scan chain at scan_in_0: (\d+) registers, (\d+) um of wire by name, (\d+) by place", open(os.path.join(scan["dir"], "flow.log")).read())
+        check(chain and int(chain[1]) == 35 and int(chain[3]) < 0.9 * int(chain[2]), f"the chain is ordered by where its registers are: {chain[2] if chain else '?'} um of wire becomes {chain[3] if chain else '?'}")
         p = m("dft_patterns", run=scan["run"], sample=200)
         check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.95 and p["undecided"] == 0,
               f"{p['patterns']} patterns show {p['detected']} of {p['faults']} faults, the chain {p['by_chain_test']} more; {p['untestable']} are proven to be beyond any pattern: {p['fault_coverage']:.1%} of all")
         check(p["checked"].get("faults_seen") == 200, "in Icarus, on the routed netlist, the patterns pass, and fail with each of 200 faults forced")
+        p = m("dft_patterns", run=scan["run"], faults="transition", sample=200)
+        check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.8 and p["undecided"] == 0 and p["checked"].get("faults_seen") == 200,
+              f"at speed, {p['patterns']} patterns, each launched and captured {p['period_ns']:g} ns apart, show {p['detected']} of {p['faults']} slow rises and falls ({p['fault_coverage']:.1%}), the rest proven beyond "
+              "two clocks; in Icarus the good chip passes and each of 200 nets held back over the second clock fails")
+        on_a_tester(m, p)
+        p = m("dft_patterns", run=scan["run"], faults="bridge", sample=200)
+        b = p["bridges"]
+        check(p["test_coverage"] == 1 and p["undecided"] == 0 and p["fault_coverage"] > 0.8 and p["checked"].get("faults_seen") == 200 and p["faults"] + b["loops"] + b["clock_or_scan"] == 4 * b["pairs"] and b["pairs_unknown"] == 0,
+              f"of the {b['pairs']:.0f} pairs of nets with the most coupling, {p['patterns']} patterns show {p['detected']} of {p['faults']} shorts, the rest proven beyond any pattern; in Icarus each of 200 neighbours shorted fails")
+        on_a_tester(m, p)
         try:
             m("dft_patterns", run=run)
             why = ""
         except RuntimeError as e:
             why = str(e)
         check("no scan input" in why, "a run without scan is refused")
+    if a.gating:
+        print("Clock gating", flush=True)
+        common = dict(verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True, wait=False)
+        both = m("flow_run", design="gcd_both", scan_chains=1, **common)["run"]
+        held = m("flow_run", design="gcd_gated", **common)["run"]
+        while any(m("flow_status", run=r)["state"] == "running" for r in (both, held)):
+            time.sleep(1)
+        held = m("flow_status", run=held)
+        rep = m("flow_report", run=held["run"])
+        gates = open(os.path.join(held["dir"], "results", a.platform, "gcd_gated", "base", "6_final.v")).read().count("sg13g2_lgcp_1 ")
+        check(rep["clean"] and gates >= 2, f"{held['run']}: {gates} clock gates, clean {rep['not_clean']} {held.get('error', '')}")
+        t = m("test_run", name="gated", testbench=[bench], top="tb", dut="tb.dut", level="gate", flow_run=held["run"], defines=["PERIOD=10", "FIRST=6"])
+        less, was = (m("power_analyze", run=r, test=x)["power"]["total"]["total_mw"] for r, x in ((held["run"], t["run"]), (run, gate["run"])))
+        check(t["passed"] and less < 0.92 * was, f"it gives the right answers, on {less:.3f} mW where {was:.3f} did {t.get('error', '')}")
+        e = m("formal_equivalence", flow_run=held["run"])
+        check(e["equivalent"], f"and is proven to do what the RTL says, its registers held as their enables say ({e['points']} points)")
+        # With scan chains too: gates that the scan enable opens
+        rep, e = m("flow_report", run=both), m("formal_equivalence", flow_run=both)
+        t = m("test_run", name="both", testbench=[bench], top="tb", dut="tb.dut", level="gate", flow_run=both, defines=["PERIOD=10", "FIRST=6"])
+        check(rep["clean"] and e["equivalent"] and t["passed"], f"{both}, with a scan chain too: clean {rep['not_clean']}, proven, and right under a testbench that knows nothing of the scan {t.get('error', '')}")
+        stuck, slow = (m("dft_patterns", run=both, faults=k, sample=100) for k in ("stuck", "transition"))
+        check(all(p["test_coverage"] == 1 and p["undecided"] == 0 and p["checked"]["faults_seen"] == 100 for p in (stuck, slow)) and stuck["fault_coverage"] > 0.95 and slow["fault_coverage"] > 0.8,
+              f"its patterns, through the clock gates, show {stuck['fault_coverage']:.1%} of the stuck nets and {slow['fault_coverage']:.1%} of the slow; Icarus agrees on 100 of each")
+        for p in (stuck, slow):
+            on_a_tester(m, p)
     if a.settings_run:
+        dense = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, power_grid={k: {"width_um": 4.4, "pitch_um": 37.8} for k in ("TopMetal1", "TopMetal2")})
+        drop = [max(n["worst_drop_mv"] for n in m("power_analyze", run=r)["nets"]) for r in (run, dense["run"])]
+        check(m("flow_report", run=dense["run"])["clean"] and drop[1] < 0.6 * drop[0], f"power straps twice as wide and as close: the worst drop {drop[0]:.2f} mV becomes {drop[1]:.2f}, and the chip is clean {dense.get('error', '')}")
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")
         box = m("layout_info", **where)["box"]
@@ -519,16 +638,26 @@ def main():
     if a.pdk and a.osdi:
         if "sg13g2" not in m("workspace_libraries"):  # a reused workspace may have it already
             m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
-        spice = m("test_spice", name="chip", flow_run=run, recording=gate["run"], dut="tb.dut", stop_ns=a.spice_ns)
+        # Independent simulations: side by side, a few threads each
+        asked = {"chip": dict(recording=gate["run"], stop_ns=a.spice_ns), "hurried": dict(recording=fast_rtl["run"], stop_ns=a.spice_fail_ns)}
+        asked.update({name: dict(recording=gate["run"], stop_ns=a.spice_corner_ns, corner=name) for name in ("slow", "typ", "fast")})
+        each = {k: m("test_spice", name="chip" if k == "chip" else "chip_" + k, flow_run=run, dut="tb.dut", threads=max(1, (os.cpu_count() or 5) // 5), wait=False, **v)["run"] for k, v in asked.items()}
+        ended = {}
+        while len(ended) < len(each):
+            time.sleep(1)
+            for k, r in each.items():
+                if k not in ended and (st := m("test_status", run=r))["state"] != "running":
+                    ended[k] = st
+        spice = ended["chip"]
         print(f"    {spice.get('transistors'):.0f} transistors, {spice.get('parasitic_pf', 0):.1f} pF on {spice.get('parasitic_nets', 0):.0f} nets, {spice.get('stop_ns')} ns of chip time in {spice.get('seconds', 0):.1f} s, {spice.get('steps', 0):.0f} steps", flush=True)
         check(spice.get("passed") is True, f"TreeSPICE, on the routed transistors, gives the recording's outputs: {spice.get('samples')} samples, {spice.get('mismatches')} differ {spice.get('error', '')}")
-        check(spice.get("wire_resistors", 0) > 1000 and spice.get("lumped_nets") == 0,
+        check(spice.get("wire_resistors", 0) > 1000 and spice.get("couplings", 0) > 500 and spice.get("lumped_nets") == 0,
               f"every net carries its own RC network from the SPEF: {spice.get('wire_resistors', 0):.0f} resistors, {spice.get('lumped_nets')} nets left as one capacitor")
         # At each corner of the timing analysis: its MOS models, supply and temperature. The first req_rdy edge after reset is
         # one clock-to-output path, from the same state everywhere, so its delay should follow STA's corners.
         delays = {}
         for name in ("slow", "typ", "fast"):
-            at = m("test_spice", name="chip_" + name, flow_run=run, recording=gate["run"], dut="tb.dut", stop_ns=a.spice_corner_ns, corner=name)
+            at = ended[name]
             check(at.get("passed") is True and at.get("corner") == name, f"at {name} ({at.get('supply_v')} V, {at.get('temperature_c')} C) the transistors give the recording's outputs: {at.get('samples')} samples {at.get('error', '')}")
             folder = os.path.dirname(at["raw"])
             half = at["supply_v"] / 2
@@ -539,7 +668,7 @@ def main():
             ratio, sta = delays[name] / delays["typ"], periods_by[name] / periods_by["typ"]
             check(abs(ratio / sta - 1) < 0.15, f"{name}'s delay over typ's, {ratio:.2f}, is STA's {sta:.2f} within 15 %")
         # It must be able to fail: the RTL's recording at 1 ns asks the chip for what its delays cannot give
-        hurried = m("test_spice", name="chip_hurried", flow_run=run, recording=fast_rtl["run"], dut="tb.dut", stop_ns=a.spice_fail_ns)
+        hurried = ended["hurried"]
         print(f"    {hurried.get('stop_ns')} ns of chip time in {hurried.get('seconds', 0):.1f} s: {hurried.get('error', '')}", flush=True)
         check(hurried.get("passed") is False and hurried.get("mismatches", 0) > 0 and "differ; first" in hurried.get("error", ""),
               f"replaying the RTL's 1 ns recording, the transistors do not keep up: {hurried.get('mismatches')} of {hurried.get('samples')} samples differ")

@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 G_FAIL = []
 G_PASS = 0
@@ -103,6 +104,8 @@ SWEEP = [
 
 
 PAIRS = [("nmos", 4000, 130, 4), ("nmos", 4000, 500, 4), ("pmos", 8000, 130, 4), ("pmos", 16000, 300, 8)]
+QUADS = [("nmos", 4000, 500, 4), ("pmos", 4000, 500, 4), ("nmos", 8000, 130, 8), ("pmos", 10000, 1000, 8), ("nmos", 32000, 350, 16)]  # in two rows
+MIRRORS = [("nmos", 300, 130, [2, 4]), ("nmos", 2000, 500, [2, 4, 4]), ("pmos", 1000, 130, [4, 4]), ("pmos", 1500, 2000, [2, 8, 4, 12])]
 RESISTORS = [(kind, w, l) for kind in ("rsil", "rppd", "rhigh") for w, l in ((500, 500), (500, 2000), (845, 505), (1000, 1000), (2000, 10000))]
 
 
@@ -131,10 +134,14 @@ def step_sweep(m, a, work):
         m("layout_guard_ring", library="sweep", cell="top", type=tie, instances=[i])
     for k, (t, w, l, ng) in enumerate(PAIRS):
         m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_pair", library="sweep", type=t, w=w, l=l, ng=ng), at=[k * 25000, 110000])
+    for k, (t, w, l, ng) in enumerate(QUADS):
+        m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_pair", library="sweep", type=t, w=w, l=l, ng=ng, rows=2), at=[k * 25000, 155000])
+    for k, (t, w, l, ng) in enumerate(MIRRORS):
+        m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_mirror", library="sweep", type=t, finger_w=w, l=l, ng=ng), at=[k * 25000, 130000])
     gds = os.path.join(work, "sweep.gds")
     m("layout_export_gds", library="sweep", cell="top", file=gds)
     total, rules, report = run_drc(a.klayout, a.platform, gds, work, latch_up=False)  # ties are placement's, in the inverter below
-    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors and {len(PAIRS)} matched pairs: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
+    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors, {len(PAIRS)} matched pairs, {len(QUADS)} in two rows and {len(MIRRORS)} current mirrors: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
     check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd or rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
           "a resistor narrower than 500 nm, or of no such kind, is refused")
     check("below the process" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1000, l=100), "a gate below 130 nm is refused")
@@ -456,6 +463,14 @@ def step_extract(m, a, work, lvs):
     print(f"    delay, in to out: schematic {delays['schematic']:.2f} ps, extracted {delays['post']:.2f} ps, with the stub {delays['post_stub']:.2f} ps", flush=True)
     check(delays["schematic"] < delays["post"] < delays["post_stub"] and delays["post_stub"] < 5 * delays["schematic"],
           "the layout is slower than its schematic, and slower again with the stub")
+    # With its wires' resistance: the same capacitance, spread along them
+    rc = m("verify_extract", run=lvs["run"], to="rc", resistance=True)
+    held = sum(float(x.split()[3].rstrip("f")) for x in rc["netlist"].splitlines() if x.startswith("Cpar"))
+    check(rc["resistors"] > 20 and abs(held - ext["total_ff"]) < 1e-6 and abs(rc["total_ff"] - ext["total_ff"]) < 1e-9, f"with resistance: {rc['resistors']} resistors, and the same {held:.4f} fF along the wires")
+    m("config_set", library="design", cell="tb", view="post_rc", top="design/tb/schematic", viewList=["rc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="tb", view="post_rc", cards=[".tran 1p 1n"])
+    slower = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
+    check(delays["post"] < slower < 1.1 * delays["post"], f"and a little slower for it: {slower:.3f} ps against {delays['post']:.3f}")
     m("layout_objects_delete", library="design", cell="inv", shapes=[added["id"] if isinstance(added, dict) else added])
     check(connectivity(m)["clean"], "the stub removed, the layout is as it was")
     refusals = [m.refused("verify_extract", run=lvs["run"], to="schematic"), m.refused("verify_extract", run="design_inv/drc.1")]
@@ -540,6 +555,11 @@ def step_hierarchy(m, a, work):
         delay[view] = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
     print(f"    buffer delay: schematic {delay['schematic']:.2f} ps, extracted {delay['post']:.2f} ps", flush=True)
     check(delay["schematic"] < delay["post"] < 2 * delay["schematic"], "the extracted buffer is slower than its schematic, by its wiring")
+    rc = m("verify_extract", run=lvs["run"], to="rc", resistance=True)
+    m("config_set", library="design", cell="btb", view="post_rc", top="design/btb/schematic", viewList=["rc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="btb", view="post_rc", cards=[".tran 1p 1n"])
+    slower = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
+    check(rc["resistors"] > 5 and delay["post"] < slower < 1.1 * delay["post"], f"with resistance at both levels, {rc['resistors']} of its own in the buffer: {slower:.3f} ps against {delay['post']:.3f}")
     # Across libraries: a top in a library of its own places the buffer from design, and one GDS file holds them all
     m("library_create", library="top", path=os.path.join(work, "top.oalib"))
     m("layout_tech_set", library="top", tech="sg13g2")
@@ -609,6 +629,142 @@ def step_pair(m, a, work):
     check(m("verify_lvs", **lib).get("matched") is False, "with the gates' pins traded, LVS does not match")
     m("constraint_delete", **sch, instances=["M1"])
     check(m("constraint_list", **sch) == [], "the constraint can be taken away")
+
+
+def step_quad(m, a, work):
+    """The same pair in two rows, A B over B A: both drawn about one point, each net as long as the other's, by the constraint's rows"""
+    print("A matched pair in two rows", flush=True)
+    lib = dict(library="design", cell="quad")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    for k, (name, d, g) in enumerate((("M1", "outn", "inp"), ("M2", "outp", "inn"))):
+        place(m, "design", "quad", name, "sg13g2", "sg13_lv_pmos", 1000 * k, 0, {"D": d, "G": g, "S": "tail", "B": "vdd"}, {"w": "4u", "l": "0.5u", "ng": "4"})
+    for k, pin in enumerate(["inp", "inn", "outn", "outp", "tail", "vdd"]):
+        m("pin_add", **sch, name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    check("rows is 1 or 2" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M1", "M2"], rows=3), "three rows are refused")
+    m("constraint_add", **sch, type="matched_pair", instances=["M1", "M2"], rows=2)
+    m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    quad = next(i for i in objects["instances"] if i["cell"].startswith("quad_pmos"))
+    tie = next(i for i in objects["instances"] if i["cell"] == "ntap")
+    shapes = m("layout_objects_get", library="design", cell=quad["cell"])["shapes"]
+    terms = lambda i: (lambda t: json.loads(t) if isinstance(t, str) else t)(m("prop_get", library="design", cell=i["cell"], view="layout", key="terminals"))  # noqa: E731
+    t = terms(quad)
+    cuts = [bounds(s["points"]) for s in shapes if s["layer"] == 19]
+    on = {n: [((v[0] + v[2]) / 2, (v[1] + v[3]) / 2) for v in cuts for r in t[n] if r[0] == 1 and r[1] <= v[0] and v[2] <= r[3] and r[2] <= v[1] and v[3] <= r[4]] for n in ("DA", "DB", "GA", "GB")}
+    middle = {n: (sum(p[0] for p in v) / len(v), sum(p[1] for p in v) / len(v)) for n, v in on.items()}
+    wire = {n: sum(r[3] - r[1] + r[4] - r[2] for r in t[n]) for n in on}
+    drawn = sum((b[2] - b[0]) * (b[3] - b[1]) for b in (bounds(x["points"]) for x in shapes if x["layer"] == 1))
+    check(drawn == 2 * 1000 * (4 * 880 + 300), f"two rows of diffusion are drawn: {drawn / 1e6:.2f} um2")
+    check(all(len(v) == 2 for v in on.values()) and abs(middle["DA"][0] - middle["DB"][0]) <= 5 and abs(middle["GA"][0] - middle["GB"][0]) <= 5 and wire["DA"] == wire["DB"] and wire["GA"] == wire["GB"],
+          f"crossed over: each drain at two corners, both about one point across ({middle['DA']}, {middle['DB']}), and wires as long for one as for the other: {wire}")
+    m("layout_objects_delete", **lib, shapes=[s["id"] for s in objects["shapes"] if s["layer"] != 31])  # but the well that joins them to their tie
+    def pin(name, inst, term):
+        layer, x0, y0, x1, y1 = terms(inst)[term][0]
+        x, y = inst["at"]
+        return m("layout_pin_add", **lib, name=name, metal=f"Metal{layer + 1}", box=[x + x0, y + y0, x + x1, y + y1])
+    pins = {name: pin(name, inst, term) for name, inst, term in (("outn", quad, "DA"), ("outp", quad, "DB"), ("inp", quad, "GA"), ("inn", quad, "GB"), ("tail", quad, "S"), ("vdd", tie, "B"))}
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    check(drc.get("clean") is True, f"IHP's DRC deck: clean {rules} {drc.get('error', '')}")
+    lvs = m("verify_lvs", **lib)
+    check(lvs.get("matched") is True and lvs["devices_layout"] == 2, f"IHP's LVS deck: matched, {lvs.get('devices_layout')} devices ({lvs.get('error', '')})")
+    c = {n["name"]: n["c_ff"] for n in m("verify_extract", run=lvs["run"])["nets"]}
+    check(abs(c["outn"] / c["outp"] - 1) < 0.01 and abs(c["inp"] / c["inn"] - 1) < 0.01, f"extracted, the drains' wiring is alike ({c['outn']:.3f}, {c['outp']:.3f} fF) and the gates' ({c['inp']:.3f}, {c['inn']:.3f})")
+    m("layout_objects_delete", **lib, shapes=pins["inp"] + pins["inn"])
+    pin("inn", quad, "GA")
+    pin("inp", quad, "GB")
+    check(m("verify_lvs", **lib).get("matched") is False, "with the gates' pins traded, LVS does not match")
+
+
+def step_mirror(m, a, work):
+    """A current mirror of 1 : 2 : 2, from a constraint on its schematic: one cell, each transistor's fingers about the same centre, checked by the decks."""
+    print("A current mirror, from a constraint on the schematic", flush=True)
+    lib = dict(library="design", cell="mirror")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    for k, (name, d, w, ng) in enumerate((("M1", "iref", "2u", "2"), ("M2", "out1", "4u", "4"), ("M3", "out2", "4u", "4"), ("M4", "x", "1u", "1"), ("M5", "x", "2u", "2"))):
+        place(m, "design", "mirror", name, "sg13g2", "sg13_lv_nmos", 1000 * k, 0, {"D": d, "G": "iref", "S": "vss", "B": "vss"}, {"w": w, "l": "1u", "ng": ng})
+    refused = lambda *names: m.refused("constraint_add", **sch, type="current_mirror", instances=list(names))  # noqa: E731
+    check("even number" in refused("M1", "M4") and "hold the middle" in refused("M1", "M5") and "more" in refused("M1") and "more" in refused("M1", "M1"),
+          "a transistor of one finger, two that both need the middle, or one alone, is no mirror")
+    for name, x in (("M4", 3000), ("M5", 4000)):
+        m("objects_delete", **sch, objects=[{"kind": "instance", "key": name}] + [{"kind": "label", "key": v["id"]} for v in m("view_get", **sch)["labels"] if v["at"][0] >= x - 300])
+    for k, pin in enumerate(["iref", "out1", "out2", "vss"]):
+        m("pin_add", **sch, name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    m("constraint_add", **sch, type="current_mirror", instances=["M1", "M2", "M3"])
+    check("already matched" in m.refused("constraint_add", **sch, type="symmetry", instances=["M2", "M3"]) and [i.get("matched") for i in m("view_get", **sch)["instances"]] == ["M2, M3", "M1, M3", "M1, M2"],
+          "each says whom it is matched with, and is in one constraint only")
+    made = m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    mirror = next(i for i in objects["instances"] if i["cell"].startswith("mirror_nmos"))
+    tie = next(i for i in objects["instances"] if i["cell"] == "ptap")
+    shapes = m("layout_objects_get", library="design", cell=mirror["cell"])["shapes"]
+    boxes = lambda layer: [bounds(s["points"]) for s in shapes if s["layer"] == layer]  # noqa: E731
+    terms = lambda i: (lambda t: json.loads(t) if isinstance(t, str) else t)(m("prop_get", library="design", cell=i["cell"], view="layout", key="terminals"))  # noqa: E731
+    where = {n: sorted((v[0] + v[2]) / 2 for v in boxes(19) if r[0][2] <= v[1] <= r[0][4]) for n, r in terms(mirror).items() if n[0] == "D"}
+    active = boxes(1)[0]
+    middle = (active[0] + active[2]) / 2
+    check(made["devices"] == 1 and [len(where[n]) for n in ("D1", "D2", "D3")] == [1, 2, 2] and all(abs(sum(x) / len(x) - middle) <= 5 for x in where.values()),
+          f"drawn as one cell, {mirror['cell']}: the three drains, one pair of fingers and two of two, each have their middle at the diffusion's, {middle:.0f} nm: {where}")
+    m("layout_objects_delete", **lib, shapes=[s["id"] for s in objects["shapes"]])
+    def pin(name, inst, term):
+        layer, x0, y0, x1, y1 = terms(inst)[term][0]
+        x, y = inst["at"]
+        m("layout_pin_add", **lib, name=name, metal=f"Metal{layer + 1}", box=[x + x0, y + y0, x + x1, y + y1])
+        return [x + x0, y + y0, x + x1, y + y1]
+    drain, gate = pin("iref", mirror, "D1"), terms(mirror)["G"][0]
+    for name, inst, term in (("out1", mirror, "D2"), ("out2", mirror, "D3"), ("vss", mirror, "S")):
+        pin(name, inst, term)
+    # The diode: the reference's drain rail to the gates' just below it, at its left end; and the sources to the tie
+    m("layout_shape_add", **lib, layer="Metal2", kind="polygon", points=[[drain[0], mirror["at"][1] + gate[2]], [drain[0] + 300, mirror["at"][1] + gate[2]], [drain[0] + 300, drain[3]], [drain[0], drain[3]]])
+    s, b = terms(mirror)["S"][0], terms(tie)["B"][0]
+    m("layout_shape_add", **lib, layer="Metal1", kind="polygon", points=[[x, y] for x, y in (
+        (mirror["at"][0] + s[3] - 300, mirror["at"][1] + s[2]), (tie["at"][0] + b[3], mirror["at"][1] + s[2]), (tie["at"][0] + b[3], tie["at"][1] + b[4]), (tie["at"][0] + b[1], tie["at"][1] + b[4]),
+        (tie["at"][0] + b[1], mirror["at"][1] + s[4]), (mirror["at"][0] + s[3] - 300, mirror["at"][1] + s[4]))])
+    wired = connectivity(m, "mirror")
+    check(wired["clean"], f"wired, connectivity is clean: {[n for n in wired['nets'] if n['groups'] > 1]} {wired['shorts']}")
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    lvs = m("verify_lvs", **lib)
+    check(drc.get("clean") is True and lvs.get("matched") is True and lvs["devices_layout"] == 3, f"IHP's decks: DRC clean {rules}, LVS matched, {lvs.get('devices_layout')} devices ({lvs.get('error', '')})")
+
+
+def step_symmetry(m, a, work):
+    """An amplifier with resistor loads: the input pair and the tail on one axis, what comes in twos mirrored about it, by constraints on the schematic."""
+    print("An amplifier drawn about one axis", flush=True)
+    lib = dict(library="design", cell="amp")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    n = {"w": "4u", "l": "0.5u", "ng": "4"}
+    for k, (name, cell, nets, params) in enumerate((
+            ("M1", "sg13_lv_nmos", {"D": "x", "G": "inp", "S": "tail", "B": "vss"}, n), ("M2", "sg13_lv_nmos", {"D": "y", "G": "inn", "S": "tail", "B": "vss"}, n),
+            ("M3", "sg13_lv_pmos", {"D": "x", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "3u", "l": "0.5u", "ng": "1"}), ("M4", "sg13_lv_pmos", {"D": "y", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "3u", "l": "0.5u", "ng": "1"}),
+            ("M6", "sg13_lv_pmos", {"D": "o1", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "6u", "l": "0.5u", "ng": "2"}), ("M7", "sg13_lv_pmos", {"D": "o2", "G": "y", "S": "vdd", "B": "vdd"}, {"w": "6u", "l": "0.5u", "ng": "2"}),
+            ("R1", "rppd", {"PLUS": "o1", "MINUS": "vss", "B": "vss"}, {"w": "0.5u", "l": "5u"}), ("R2", "rppd", {"PLUS": "o2", "MINUS": "vss", "B": "vss"}, {"w": "0.5u", "l": "5u"}))):
+        place(m, "design", "amp", name, "sg13g2", cell, 1000 * k, 0, nets, params)
+    check("differ in kind or size" in m.refused("constraint_add", **sch, type="symmetry", instances=["M3", "M6"]), "two devices of unlike size cannot be symmetric")
+    m("constraint_add", **sch, type="matched_pair", instances=["M1", "M2"])
+    for two in (["M3", "M4"], ["M6", "M7"], ["R1", "R2"]):
+        m("constraint_add", **sch, type="symmetry", instances=two)
+    m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    nets = m("prop_get", library="design", cell="amp", view="layout", key="connectivity")
+    names = {k: v["instance"] for k, v in (json.loads(nets) if isinstance(nets, str) else nets)["instances"].items()}
+    def middle(i):  # of its own shapes, as drawn
+        xs = [p[0] for s in m("layout_objects_get", library="design", cell=i["cell"])["shapes"] for p in s["points"]]
+        return i["at"][0] + (-1 if i.get("mirrorX") else 1) * (min(xs) + max(xs)) / 2
+    at = {names[str(int(i["id"]))]: middle(i) for i in objects["instances"]}
+    axis = at["M1 M2"]
+    off = {f"{x}, {y}": (at[x] + at[y]) / 2 - axis for x, y in (("M3", "M4"), ("M6", "M7"), ("R1", "R2"))}
+    flipped = sorted(names[str(int(i["id"]))] for i in objects["instances"] if i.get("mirrorX"))
+    check(all(abs(v) <= 5 for v in off.values()) and flipped == ["M4", "M7", "R2"] and at["M6"] < at["M3"] < axis, f"the input pair at {axis:.0f} nm, and every two as far from it on either side: off by {off} nm, {flipped} mirrored")
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    check(set(rules) <= {"LU.a", "LU.b"}, f"IHP's DRC deck, before any wire: nothing but what a tie nearby will settle {rules} {drc.get('error', '')}")
 
 
 def step_resistors(m, a, work):
@@ -681,6 +837,160 @@ def step_resistors(m, a, work):
         current[view] = abs(values["i(v1)"])
     print(f"    supply current through the chain: schematic {current['schematic'] * 1e6:.3f} uA, extracted {current['post'] * 1e6:.3f} uA", flush=True)
     check(current["schematic"] > 1e-7 and abs(current["post"] / current["schematic"] - 1) < 1e-6, "simulated, the extracted chain draws the schematic's current: the same three resistors")
+    # Resistance by hand: c's pin moved to the end of 50 um of Metal1, a via and 30 um of Metal2
+    lef = open(os.path.join(a.platform, "lef", "sg13g2_tech.lef")).read()
+    ohms = {k: float(re.search(r"\n\s*RESISTANCE\s+(?:RPERSQ\s+)?(\S+)", lef[lef.index("LAYER " + k + "\n"):lef.index("END " + k)]).group(1)) for k in ("Metal1", "Via1", "Metal2")}
+    end = terminal("rhigh", "MINUS")
+    x0, x1, y = end[2], end[2] + 50000, (end[1] + end[3]) // 2 // 5 * 5
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[x0 - 100, y - 80], [x1 + 80, y + 80]])
+    m("layout_via_add", **lib, **{"from": "Metal1"}, at=[x1, y])
+    m("layout_shape_add", **lib, layer="Metal2", kind="rect", points=[[x1 - 100, y - 100], [x1 + 100, y + 30000]])
+    objects = m("layout_objects_get", **lib)
+    text = next(s for s in objects["shapes"] if s["kind"] == "text" and s["text"] == "c")
+    m("layout_objects_delete", **lib, shapes=[text["id"]])
+    m("layout_pin_add", **lib, name="c", metal="Metal2", box=[x1 - 100, y + 29800, x1 + 100, y + 30000])
+    long = m("verify_lvs", **lib)
+    check(long.get("matched") is True, f"with c's pin at the end of a long wire, LVS still matches {long.get('error', '')}")
+    seen = {}
+    for view, resistance in (("extracted", False), ("rc", True)):
+        got = m("verify_extract", run=long["run"], to=view, resistance=resistance)
+        m("config_set", library="design", cell="rtb", view="long_" + view, top="design/rtb/schematic", viewList=[view, "schematic", "spice"])
+        run = m("simulate", library="design", cell="rtb", view="long_" + view, cards=[".op"])
+        seen[view] = 1.2 / abs(run["plots"][0]["values"]["i(v1)"])
+    by_hand = 50000 / 160 * ohms["Metal1"] + ohms["Via1"] + 29900 / 200 * ohms["Metal2"]
+    wire = seen["rc"] - seen["extracted"]
+    check(abs(wire / by_hand - 1) < 0.05, f"extracted with resistance, 50 um of Metal1, a via and 30 um of Metal2 add {wire:.2f} ohm to the chain; by hand, {by_hand:.2f}")
+    # Coupling: a's wire brought down beside c's Metal2, at the least spacing. OpenRCX's table for the process, from a field solver, has it per um
+    at = terminal("rsil", "PLUS")
+    ax, ay, top_y, bx = (at[0] + at[2]) // 2 // 5 * 5, (at[1] + at[3]) // 2 // 5 * 5, y + 32000, x1 + 100 + 210 + 100
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[ax - 80, ay], [ax + 80, top_y + 80]])
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[ax - 80, top_y - 80], [bx + 80, top_y + 80]])
+    m("layout_via_add", **lib, **{"from": "Metal1"}, at=[bx, top_y])
+    m("layout_shape_add", **lib, layer="Metal2", kind="rect", points=[[bx - 100, y + 1000], [bx + 100, top_y + 100]])
+    beside = m("verify_lvs", **lib)
+    check(beside.get("matched") is True, f"a second long wire beside it, LVS still matches {beside.get('error', '')}")
+    table = open(os.path.join(a.platform, "IHP_rcx_patterns.rules")).read()
+    row = next(l.split() for l in table[table.index("Metal 2 OVER 0\n"):].splitlines() if l.startswith("0.21 "))
+    alone = m("verify_extract", run=beside["run"], to="extracted")
+    got = m("verify_extract", run=beside["run"], to="cc", coupling=True)
+    ac = next(c["c_ff"] for c in got["couplings"] if {c["a"], c["b"]} == {"a", "c"})
+    hand = 29.0 * float(row[1]) * 1e3  # the facing length, um
+    check(abs(ac / hand - 1) < 0.05 and got["total_ff"] < alone["total_ff"] and not alone["couplings"],
+          f"extracted with coupling, 29 um side by side at 0.21 um: {ac:.3f} fF between a and c, {hand:.3f} by OpenRCX's table; to ground {got['total_ff']:.2f} fF, which was {alone['total_ff']:.2f} with all of it there")
+    both = m("verify_extract", run=beside["run"], to="cc", coupling=True, resistance=True)
+    m("config_set", library="design", cell="rtb", view="long_cc", top="design/rtb/schematic", viewList=["cc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="rtb", view="long_cc", cards=[".op"])
+    check(abs(both["coupling_ff"] - got["coupling_ff"]) < 1e-9 and both["resistors"] >= 4 and abs(run["plots"][0]["values"]["i(v1)"]) > 1e-7, f"and with resistance too, {both['resistors']} resistors: the same coupling, along the wires; it simulates")
+
+
+def step_route(m, a, work):
+    """The router: schematics to checked layouts with no wire drawn by hand. A two-stage op-amp, simulated from its layout, and IHP's own cells laid out anew from their netlists."""
+    print("Routing: from schematic to checked layout, no wire by hand", flush=True)
+    amp = dict(library="design", cell="miller")
+    m("cell_create", **amp)
+    m("view_create", **amp, view="schematic", type="schematic")
+    for k, (pin, way) in enumerate([("inp", "input"), ("inn", "input"), ("ibias", "input"), ("out", "output"), ("vdd", "inputOutput"), ("vss", "inputOutput")]):
+        m("pin_add", **amp, view="schematic", name=pin, direction=way, x=-2000, y=1000 - 300 * k)
+    mos = [("M1", "sg13_lv_nmos", "x", "inn", "tail", "vss", "4u", 4), ("M2", "sg13_lv_nmos", "y", "inp", "tail", "vss", "4u", 4), ("M3", "sg13_lv_pmos", "x", "x", "vdd", "vdd", "8u", 4), ("M4", "sg13_lv_pmos", "y", "x", "vdd", "vdd", "8u", 4),
+           ("M5", "sg13_lv_nmos", "tail", "ibias", "vss", "vss", "8u", 4), ("M8", "sg13_lv_nmos", "ibias", "ibias", "vss", "vss", "4u", 2), ("M6", "sg13_lv_pmos", "out", "y", "vdd", "vdd", "32u", 8), ("M7", "sg13_lv_nmos", "out", "ibias", "vss", "vss", "16u", 8)]
+    for k, (name, master, d, g, s, b, w, ng) in enumerate(mos):
+        place(m, "design", "miller", name, "sg13g2", master, 600 * (k % 4), -600 * (k // 4), {"D": d, "G": g, "S": s, "B": b}, {"w": w, "l": "0.5u", "ng": str(ng)})
+    place(m, "design", "miller", "CC", "sg13g2", "cap_cmim", 2600, 0, {"PLUS": "y", "MINUS": "out"}, {"w": "18u", "l": "18u"})
+    m("constraint_add", **amp, view="schematic", type="matched_pair", instances=["M1", "M2"])
+    m("layout_generate", **amp)
+    r = m("layout_route", **amp, widths_um={"vdd": 0.8, "vss": 0.8})
+    drc, lvs = m("verify_drc", **amp), m("verify_lvs", **amp)
+    check(r["clean"] and not r["failed"] and drc.get("clean") is True and lvs.get("matched") is True and lvs.get("erc_violations") == 0,
+          f"a two-stage op-amp with its compensation capacitor: {len(r['routed'])} nets, {sum(n['length_um'] for n in r['routed']):.0f} um of wire and {sum(n['vias'] for n in r['routed'])} vias; IHP's DRC deck clean, LVS matched {r['failed']} {drc.get('error', '')} {lvs.get('error', '')}")
+    m("edit_undo", library="design")
+    check(not m("layout_connectivity", **amp)["clean"], "one undo takes the wires up")
+    m("edit_redo", library="design")
+    refused = m.refused("layout_route", **amp, nets=["nowhere"])
+    check("no net nowhere" in refused and m("layout_route", **amp)["routed"] == [], f"a net it does not have is refused, and what is joined is left alone: {refused}")
+    m("verify_extract", run=lvs["run"], to="post", resistance=True, coupling=True)
+    m("symbol_generate", **amp)
+    tb = dict(library="design", cell="millertb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    place(m, "design", "millertb", "I0", "design", "miller", 0, 0, {"inp": "inp", "inn": "inn", "ibias": "nb", "out": "out", "vdd": "vdd", "vss": "gnd!"})
+    for name, master, x, y, nets, params in [("VDD", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"}), ("IB", "idc", -2000, 0, {"PLUS": "vdd", "MINUS": "nb"}, {"idc": "10u"}), ("VIN", "vsin", -2600, 0, {"PLUS": "inp", "MINUS": "gnd!"}, {"vdc": "0.6", "acm": "1"}),
+                                             ("CL", "cap", 1500, 0, {"PLUS": "out", "MINUS": "gnd!"}, {"c": "1p"}), ("RF", "res", 1500, -900, {"PLUS": "out", "MINUS": "inn"}, {"r": "1G"}), ("CF", "cap", 2300, -900, {"PLUS": "inn", "MINUS": "gnd!"}, {"c": "1"})]:
+        place(m, "design", "millertb", name, "analogLib", master, x, y, nets, params)
+    m("config_set", **tb, view="laidout", top="design/millertb/schematic", viewList=["post", "schematic", "spice"])
+    seen = {}
+    for view in ("schematic", "laidout"):
+        run = m("simulate", **tb, view=view, cards=[".ac dec 20 1 10G"])["run"]
+        seen[view] = [m("wave_eval", run=run, expression=e) for e in ("dB20(value(VF(out), 10))", "ugf(VF(out))/1e6", "phaseMargin(VF(out))")]
+    (g0, u0, p0), (g1, u1, p1) = seen["schematic"], seen["laidout"]
+    check(g0 > 40 and abs(g1 - g0) < 3 and 0.85 < u1 / u0 < 1 and p0 - 10 < p1 < p0, f"as laid out it still amplifies: {g1:.1f} dB, {u1:.1f} MHz and {p1:.0f} degrees of margin, where the schematic has {g0:.1f}, {u0:.1f} and {p0:.0f}")
+
+    # Its bias line between grounded wires: the output beside it is then out of its sight
+    far = {}
+    for view, more in (("bare", {}), ("shielded", {"shields": {"ibias": "vss"}})):
+        v = dict(**amp, view=view)
+        m("layout_generate", **v)
+        r = m("layout_route", **v, **more)
+        drc, lvs = m("verify_drc", **v), m("verify_lvs", **v)
+        x = m("verify_extract", run=lvs["run"], to="seen", coupling=True) if lvs.get("matched") else {"couplings": []}
+        far[view] = (r["clean"] and drc.get("clean") is True and lvs.get("matched") is True, next((n.get("shielded_um", 0) for n in r["routed"] if n["net"] == "ibias"), 0),
+                     sum(q["c_ff"] for q in x["couplings"] if {q["a"], q["b"]} == {"ibias", "out"}))
+    check(far["bare"][0] and far["shielded"][0] and far["shielded"][1] > 15 and far["shielded"][2] < 0.35 * far["bare"][2],
+          f"its bias line with a ground beside {far['shielded'][1]:.0f} um of its sides: the output couples {far['shielded'][2]:.2f} fF into it, {far['bare'][2]:.2f} without; DRC clean, LVS matched")
+
+    # A cell of cells: the op-amp twice, one after the other, and their bias resistors
+    top = dict(library="design", cell="cascade")
+    m("cell_create", **top)
+    m("view_create", **top, view="schematic", type="schematic")
+    for k, pin in enumerate(("vin", "vout", "vdd", "vss")):
+        m("pin_add", **top, view="schematic", name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    for k, (first, last) in enumerate((("vin", "mid"), ("mid", "vout"))):
+        place(m, "design", "cascade", f"I{k + 1}", "design", "miller", 2000 * k, 0, {"inp": first, "inn": last, "ibias": f"b{k + 1}", "out": last, "vdd": "vdd", "vss": "vss"})
+        place(m, "design", "cascade", f"R{k + 1}", "sg13g2", "rhigh", 1000 * k, -1500, {"PLUS": "vdd", "MINUS": f"b{k + 1}", "B": "vss"}, {"w": "0.5u", "l": "20u"})
+    made = m("layout_generate", **top)
+    r = m("layout_route", **top, widths_um={"vdd": 1, "vss": 1})
+    drc, lvs = m("verify_drc", **top), m("verify_lvs", **top)
+    check(made["cells"] == 2 and made["devices"] == 2 and r["clean"] and drc.get("clean") is True and lvs.get("matched") is True,
+          f"two of that op-amp and their bias, placed by their layouts and joined at their pins: DRC clean, LVS matched level by level {r['failed']} {drc.get('error', '')} {lvs.get('error', '')}")
+
+    # A differential amplifier about one axis: its two inputs' wires mirror each other's, and its two outputs', pins and all
+    two = dict(library="design", cell="diffamp")
+    m("cell_create", **two)
+    m("view_create", **two, view="schematic", type="schematic")
+    for k, pin in enumerate(("inp", "inn", "vb", "ib", "op", "on", "vdd", "vss")):
+        m("pin_add", **two, view="schematic", name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    for k, (name, master, d, g, s, b, w) in enumerate([("M1", "sg13_lv_nmos", "on", "inp", "tail", "vss", "4u"), ("M2", "sg13_lv_nmos", "op", "inn", "tail", "vss", "4u"), ("M3", "sg13_lv_pmos", "on", "vb", "vdd", "vdd", "8u"),
+                                                       ("M4", "sg13_lv_pmos", "op", "vb", "vdd", "vdd", "8u"), ("M5", "sg13_lv_nmos", "tail", "ib", "vss", "vss", "8u")]):
+        place(m, "design", "diffamp", name, "sg13g2", master, 900 * k, 0, {"D": d, "G": g, "S": s, "B": b}, {"w": w, "l": "0.5u", "ng": "4"})
+    for k, (name, net) in enumerate((("R1", "on"), ("R2", "op"))):
+        place(m, "design", "diffamp", name, "sg13g2", "rhigh", 900 * k, -900, {"PLUS": net, "MINUS": "cm", "B": "vss"}, {"w": "0.5u", "l": "8u"})
+    for pair in (["M1", "M2"], ["M3", "M4"], ["R1", "R2"]):
+        m("constraint_add", **two, view="schematic", type="symmetry", instances=pair)
+    m("layout_generate", **two)
+    r = m("layout_route", **two)
+    drc, lvs = m("verify_drc", **two), m("verify_lvs", **two)
+    n = {x["net"]: x for x in r["routed"]}
+    alike = all(n[x].get("mirrors") == y and (n[x]["length_um"], n[x]["vias"]) == (n[y]["length_um"], n[y]["vias"]) for x, y in (("inp", "inn"), ("inn", "inp"), ("on", "op"), ("op", "on")))
+    check(r["clean"] and alike and drc.get("clean") is True and lvs.get("matched") is True,
+          f"a differential amplifier: inp and inn each {n['inp']['length_um']:.2f} um, on and op each {n['on']['length_um']:.2f} um with {n['on']['vias']:.0f} vias, one the mirror image of the other; DRC clean, LVS matched {drc.get('error', '')} {lvs.get('error', '')}")
+    ext = m("verify_extract", run=lvs["run"], resistance=True, coupling=True)
+    check(ext["unmeasured_um2"] > 1 and ext["resistors"] > 50, f"it is extracted, its two resistors in series as the one device LVS takes them for: the {ext['unmeasured_um2']:.1f} um2 of wire between them are named as not measured")
+
+    # IHP's cells from their netlists alone. (All 79 made of transistors alone pass; these are a sample, a scan flip-flop with a set and a reset among them)
+    m("library_create", library="anew", path=os.path.join(work, "anew.oalib"))
+    m("layout_tech_set", library="anew", tech="sg13g2")
+    cells = ["sg13g2_" + c for c in ("inv_1", "nand2_1", "a22oi_1", "xor2_1", "mux4_1", "or4_2", "ebufn_2", "dlhrq_1", "dfrbpq_1", "slgcp_1", "sdfbbp_1")]
+    m("netlist_import", library="anew", file=os.path.join(a.platform, "cdl", "sg13g2_stdcell.cdl"), cells=cells)
+    good, seconds = [], 0
+    for cell in cells:
+        one = dict(library="anew", cell=cell)
+        m("layout_generate", **one)
+        t = time.time()
+        r = m("layout_route", **one)
+        seconds += time.time() - t
+        drc, lvs = m("verify_drc", **one), m("verify_lvs", **one)
+        if r["clean"] and drc.get("clean") is True and lvs.get("matched") is True:
+            good.append(cell)
+    check(good == cells, f"{len(good)} of {len(cells)} of IHP's cells, drawn anew from their netlists and routed in {seconds:.0f} s, are clean and match, {[c for c in cells if c not in good]} not")
 
 
 def step_capacitor(m, a, work):
@@ -763,8 +1073,12 @@ def main():
     step_extract(m, a, work, lvs)
     step_hierarchy(m, a, work)
     step_pair(m, a, work)
+    step_quad(m, a, work)
+    step_mirror(m, a, work)
+    step_symmetry(m, a, work)
     step_resistors(m, a, work)
     step_capacitor(m, a, work)
+    step_route(m, a, work)
     m.p.stdin.close()
     m.p.wait()
     print(("PASSED" if not G_FAIL else "FAILED") + f": {G_PASS} of {G_PASS + len(G_FAIL)} checks")

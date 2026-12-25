@@ -1,5 +1,68 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-25 — the suite, continued, on `rebuild/suite2` (after #70, merged): one PR, #71 (draft); TreeSPICE's is #40, to merge first**
+
+- **Done, each with its check:**
+  - Gate-level tests read all of their delays: Icarus stops at an SDF's first bus bit and at a memory's conditional checks, so every cell after a memory had run with none
+    (`sdfForIcarus`; a run whose delays were not all read fails). The PDK's macro models come with the test, their delayed pins driven. `tools/rv32i/tb_core.v` in m7_gate.
+  - Coverage: `test_run {coverage, engine}` in Verilator, `test_coverage`, `coverage_view` (a tab). `flow/coverage`.
+  - The voltage drop over time held to the transistors (`tools/drop_check.py`, about 20 minutes, by hand): it was 2.7 times too high. Events priced by Liberty in the recording's state
+    (`readEnergies`), pulses 2.5 slews long, a register's after its edge. Now 1.32 on average, 1.06 to 1.66 for nine cells in ten.
+  - TreeSPICE: `.options minbreak`, the energy check no longer walks every capacitor per source (RV32I's grid: 568 s to 50), an unknown `.save` name refused before the run.
+  - `flow_eco` (swap, buffer, connect, repair margins, on the finished placement), `flow_cell_alternatives`, the timing tab's right click. m5_gate step_eco.
+  - `constraint_add {type: current_mirror}`, `layout_pcell_mirror` (`commonCentroid`); m3_gate step_mirror. ADE accuracy presets.
+  - `flow_run {clock_gating}`: RV32I 1.82 mW to 1.07, peak current 186 mA to 23, proven (`withoutClockGates`); m5_gate `--gating`; with scan chains too (`scanClockGate`, `dft::Circuit::clockGates`). `flow_explore {runs}`: a Gaussian process chooses
+    (`flow/search.h`). `constraint_add {type: symmetry}`. Monte Carlo by Latin hypercube (`sampling: lhs`; TreeSPICE's `.options lhs= sample=`). Assertions, cover statements, states.
+  - `flow_floorplan`, `flow_run {die_um, macros}`, a run's Floorplan tab (`floorplan_view`, `floorplan_view_change`). `power_analyze {package}`: the bond wires' R and L.
+  - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
+    characterization step (its scan-enable check restated).
+  - Clock gates in `lib_characterize` and `lib_variation` (timed as a flip-flop of their enables whose output follows the clock); m7_gate's characterization step. Hold is judged at the latch's own node (15 % of the
+    supply), as IHP's is: by the output alone it sat a picosecond from failing. Not explained: IHP's energy of an enable's edge is twice ours; its leakage is 11 % higher.
+  - `verify_extract {resistance}` (the Verify panel's Extract menu): each net as a network by KLayout's `RNetExtractor`, contacts per transistor finger, a placed cell's pin one node. LVS names the shapes of a joined
+    device's first finger only: the others come from its `each_combined_abstract`. Poly resistors' and MIMs' models have their contacts (IHP's `postsim` takes them out for an extraction that has them). m3_gate.
+  - `verify_extract {coupling}`: `layout/field` (method of moments, two dimensions, milliseconds a case) prices edges that face each other and metal over metal. The LEF's edge capacitances already hold usual neighbours (they do not fall
+    with height), so with coupling the ground part is solved for too. IHP's RCX table has zero coupling for Metal1: unusable. KLayout's `separation_check` finds nothing if the other region holds the first one's own shape, and its
+    `shielded` does not clip edges partly hidden.
+  - `test_spice {coupling}` (default true): the SPEF's coupling between nets, one capacitor a pair. gcd: 1,144, the same speed, edges move by up to 5 ps.
+  - `dft_patterns {faults: bridge}` (`dft::bridges`): shorts between the nets with the most coupling in the SPEF, as stuck-at faults of a rewritten circuit, in rounds where sites together would loop. test_dft by brute force.
+  - `layout_route` (`layout/route`, Route > All Nets): a maze router on a 50 nm grid, all metals, rip-up and reroute, then its own shapes mended (gaps filled, small pieces lengthened), then wires widened where there is room.
+    Judged on IHP's cells imported by `netlist_import`: 79 of 79 DRC clean and LVS matched; that sweep (all cells, not only m3_gate's eleven) is the way to check a change to it. `layout_generate` puts ties along a long row (LU.a, LU.b).
+    `layout_connectivity` counts the metal inside placed cells now. Nets that mirror each other about `connectivity.twice_axis` are routed once and imaged. `shields`: pieces of the ground beside a quiet net, optional one by one (`Router::needed`). LVS joins devices alike in series and drops the net between them: an
+    extraction says so (`unmeasured_um2`).
+  - `layout_generate` places a schematic's other cells by their own layouts (their pins are the terminals), so a hierarchy is laid out block by block: two op-amps and a bias, IHP's standard cells into a ring.
+  - Config views bind one instance by its path (`config_set {instances}`, the hierarchy editor's Instances field): a cell that differs somewhere gets a subcircuit of its own, named by where it is.
+  - Gates, 2026-12-25: m7_gate whole 77/77 and m1_gate whole (with `OPENVAF`) 29/29, both on `8b8337b`; m3_gate 123/123 on `9aa2246`; m5_gate `--blocks --scan --gating` without transistors 100/100 on `a3d9ebc`.
+  - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
+  - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
+  - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.
+  - `netlist_import` (CDL, SPICE); m7_gate step_import.
+  - `veriloga` views (`sim/veriloga`, `veriloga_set`, `veriloga_get`; the netlist view edits them). Needs OpenVAF: on this Mac it is `Coding Projects/tools/OpenVAF/target/release/openvaf-r`, not on the PATH: set
+    `OPENVAF`, or link it into `~/eda/bin` (the owner's to do). A tab with unsaved text asks before it closes, and so does quitting.
+  - Matched pairs in two rows (`constraint_add {rows: 2}`, `layout_pcell_pair {rows}`); m3_gate step_quad.
+  - `cell_copy`, `view_copy`; `cell_rename` carries the instances, configs and ADE setups that name the cell, in every library.
+  - `lib_variation` and `timing_analyze {variation: 3}`: POCV from the PDK's mismatch, by one-sigma moves of each named draw (no random samples). m7_gate step_variation. `pdk_install` writes the slow and fast
+    mismatch sections (a workspace made before has only typ's: install the PDK again). verify_drc and LVS may take four hours, not ten minutes: a chip's DRC had been killed at 600 s, as "exit -1".
+  - `ade_high_sigma` (`sim/high_sigma`, ADE's High Sigma): importance sampling. TreeSPICE's `.options draws=FILE` (each draw a normal variable's value) and `treespice --draws` (their names). A small PDK run is 2.4 times
+    faster (OSDI parameters by a map, words split without streams); ADE writes a history a few times a second, not at every point.
+  - `patterns.stil` (`dft::stil`), played on the netlist by `tools/stil_play.py` in m5_gate. m7_gate cells, chip, rv32i 32/32.
+  - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
+- **Learned:**
+  - Scaled-sigma sampling (fit failure rates at widened spreads) is off by a decade at 5,000 runs; do not go back to it. A normal tail stretched from 200 samples was 10 times too hopeful on the op-amp.
+  - A generator's DRC says nothing when its shapes have no area: a layout's rectangles are closed five-point outlines, and two corners alone draw nothing. LVS caught it.
+  - OpenROAD bfac054 with `sta_pocv_mode`: `report_wns` and `report_worst_slack` add the spread instead of taking it away, and the JSON paths' slacks are means; `report_checks -format end` is right. Its Liberty
+    reader wants `ocv_sigma_*_constraiint` (sic). `o["a"] = o["b"]` on one QJsonObject may copy another key's value: take the value out first.
+  - A gate piped into `tail` or `grep` returns their exit code: judge it by its summary line.
+  - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
+  - OpenSTA's average power is 65 % over what a gate-level test's events cost on gcd: it takes a flip-flop's data and what it holds for unrelated.
+  - ORFS's step hooks (`PRE_GLOBAL_ROUTE_TCL`, ...) run inside a proc: their variables are not global. Copied stages of one age make `make finish` start where a stage is missing.
+  - Verilator cannot build under a path with a space; an `if` / `else if` chain is `line` coverage to it, an `if` / `else` `branch`.
+  - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
+  - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
+- **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core lost 161 mV for a moment at a clock buffer by the model; 110 with clock gates, 56 with straps 5 um wide every 37.8 too (clean, its firmware runs). Whether that is enough is the owner's.
+- **Next:** docs/rebuild.md, "Order"; m5_gate with `--scan` on the final code (its bridge step ran alone).
+
+---
+
 **Last session: Claude Code (dev), 2026-12-24 — the suite, continued, on `rebuild/suite` (after #68, #69, merged): one PR, #70, kept growing**
 
 - **Owner (2026-12-24):** away; loop until the credits run out, everything in one PR for them to merge.

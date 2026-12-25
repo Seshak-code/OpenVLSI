@@ -7,6 +7,9 @@
 #include "app/view_editor.h"
 
 #include <QApplication>
+#include <QAbstractButton>
+#include <QMessageBox>
+#include <QTimer>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QLineEdit>
@@ -109,6 +112,25 @@ int main(int argc, char** argv) {
         const qsizetype logged = shell.ciw()->logText().size();
         check(shell.ciw()->runLine("ui_theme {\"mode\":\"dark\"}") && !shell.ciw()->logText().mid(logged).contains("cell_list"), "a command's own reads are not echoed");
 
+        // A Verilog-A view: text to edit, saved whether it compiles or not, and never lost with its tab
+        {
+            check(call("view_create", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}, {"type", "veriloga"}}).ok && call("editor_open", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}}).value == "veriloga", "a veriloga view opens");
+            auto* va = shell.ciw()->netlistView("analog", "amp", "veriloga");
+            check(va && va->text().contains("module amp(in, out)") && !va->modified(), "a new one holds an example");
+            va->setText("module amp(a, b); input a; output b; oops");
+            const int open = shell.tabs()->count(), at = shell.tabs()->indexOf(va);
+            check(!call("ui_tab_close").ok && shell.tabs()->count() == open, "a script cannot close it unsaved");
+            const auto answer = [&](QMessageBox::StandardButton with) {
+                QTimer::singleShot(0, [with] { if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->button(with)->click(); });
+                emit shell.tabs()->tabCloseRequested(at);
+            };
+            answer(QMessageBox::Cancel);
+            check(shell.tabs()->count() == open && va->modified(), "closing it asks, and Cancel stays");
+            answer(QMessageBox::Save);
+            check(shell.tabs()->count() == open - 1 && call("veriloga_get", {{"library", "analog"}, {"cell", "amp"}}).value.toString().endsWith("oops"), "Save keeps what was typed, though it does not compile");
+            check(call("view_delete", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}}).ok, "and it can be deleted");
+        }
+
         // Closing a tab frees the tool; opening it again makes a new one
         const int n = shell.tabs()->count();
         emit shell.tabs()->tabCloseRequested(shell.tabs()->indexOf(amp));
@@ -175,6 +197,13 @@ int main(int argc, char** argv) {
               "a cell bound to a view it lacks shows as having none, and the netlist fails with why");
         check(hier && hier->bind(rowOf("analog/div"), "") && hier->table()->item(rowOf("analog/div"), 2)->text() == "schematic" && hier->table()->rowCount() == 2, "unbound, the view list decides again");
         check(call("edit_undo", {{"library", "analog"}}).ok && hier->table()->item(rowOf("analog/div"), 2)->text() == "none", "each change is an undo step");
+        const QString placed = call("view_get", {{"library", "analog"}, {"cell", "bench"}, {"view", "schematic"}}).value.toObject()["instances"].toArray()[0].toObject()["name"].toString();
+        if (hier) hier->bind(rowOf("analog/div"), ""), hier->instances()->setText(placed + "=extracted");  // (the undo brought the wrong binding back)
+        const bool one = hier && hier->apply() && hier->instances()->text() == placed + "=extracted" && hier->showNetlist() && hier->text().contains("Rlayout a b 2.2k") && hier->table()->item(rowOf("analog/div"), 2)->text() == "schematic";
+        if (hier) hier->instances()->setText(placed);
+        const bool refused = hier && !hier->apply() && hier->status().contains("is not");
+        if (hier) hier->instances()->clear();
+        check(one && refused && hier->apply() && hier->showNetlist() && !hier->text().contains("Rlayout"), "Instances binds one instance by its name, refuses one with no view, and cleared, lets it go (" + placed.toStdString() + ")");
         call("edit_redo", {{"library", "analog"}});
         check(call("editor_open", {{"library", "analog"}, {"cell", "div"}, {"view", "extracted"}}).value == "extracted", "editor_open on an extracted view");
         auto* ext = shell.ciw()->netlistView("analog", "div", "extracted");

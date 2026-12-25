@@ -120,7 +120,7 @@ ChipDeck buildChipDeck(const ChipDeckConfig& cfg, const flow::Vcd& recording, co
 
     // Parasitics, from the SPEF. A net's own RC network where it can stand in for the net: its pins are the netlist's, and its resistors
     // join every node of it. Any other net keeps its total capacitance at one node, to ground.
-    // ponytail: coupling capacitance is grounded at its own net (no crosstalk); a resistor of 0 ohm becomes 1 milliohm.
+    // What the SPEF has between two nets with their networks lies between them, once: each net lists it. ponytail: a resistor of 0 ohm becomes 1 milliohm.
     std::ostringstream parasitics;
     std::map<std::string, std::string> pinNode;  // instance:pin -> its own node, on a net with its RC network
     if (!cfg.spef.empty()) {
@@ -184,6 +184,8 @@ ChipDeck buildChipDeck(const ChipDeckConfig& cfg, const flow::Vcd& recording, co
             }
         }
         long index = 0;
+        std::vector<const Net*> networks;
+        std::map<std::string, const Net*> ownerOf;  // a node of a net with its network
         for (const Net& net : nets) {
             if (lower(net.node) == "vdd" || lower(net.node) == "vss") continue;
             // Its network stands in for the net when its pins are exactly the netlist's and its resistors leave no node apart
@@ -208,17 +210,12 @@ ChipDeck buildChipDeck(const ChipDeckConfig& cfg, const flow::Vcd& recording, co
                 if (net.port) whole = whole && find(net.node) == root;
             }
             if (whole) {
-                std::set<std::string> own;
+                networks.push_back(&net);
                 for (const auto& [a, b, ohms] : net.res) {
-                    own.insert(a);
-                    own.insert(b);
+                    ownerOf[a] = ownerOf[b] = &net;
                     parasitics << "Rw" << ++index << " " << a << " " << b << " " << ohms << "\n";
                 }
                 for (const auto& [pin, node] : net.pins) pinNode[pin] = node;
-                for (const auto& [node, other, farads] : net.caps) {
-                    parasitics << "Cw" << ++index << " " << (own.count(node) ? node : other) << " 0 " << farads << "\n";
-                    deck.capacitanceFarads += farads;
-                }
                 deck.resistors += (long)net.res.size();
                 ++deck.nets;
             } else if (net.total > 0) {
@@ -229,6 +226,20 @@ ChipDeck buildChipDeck(const ChipDeckConfig& cfg, const flow::Vcd& recording, co
                 ++deck.lumpedNets;
             }
         }
+        for (const Net* net : networks)
+            for (const auto& [node, other, farads] : net->caps) {
+                const auto at = ownerOf.find(node);
+                const bool first = at != ownerOf.end() && at->second == net;
+                const std::string &here = first ? node : other, &there = first ? other : node;
+                const auto beyond = cfg.coupling && !there.empty() ? ownerOf.find(there) : ownerOf.end();
+                deck.capacitanceFarads += farads;
+                if (beyond == ownerOf.end() || beyond->second == net) {
+                    parasitics << "Cw" << ++index << " " << here << " 0 " << farads << "\n";
+                } else if (net < beyond->second) {
+                    parasitics << "Cc" << ++index << " " << here << " " << there << " " << farads << "\n";
+                    ++deck.couplings;
+                }
+            }
     }
 
     std::ostringstream out;

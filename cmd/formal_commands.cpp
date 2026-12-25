@@ -200,6 +200,60 @@ Reached reach(const Provers& p, const std::string& file, const std::string& witn
     return {code == 1 ? Reached::proven : code == 0 ? Reached::reached : Reached::unknown, frames};
 }
 
+// A netlist (RTLIL, flat) with its clock gates taken out: a register clocked through one is a register on the clock itself that loads while the gate's enable is on, as the
+// RTL has it. gate: its cell and ports, as flow::Platform::clockGate names them. Throws when a gated clock goes to anything else.
+std::string withoutClockGates(const std::string& rtlil, const std::string& gate) {
+    static const std::regex named("(\\w+) (\\w+):(\\w+):(\\w+)(?: (\\w+))?");
+    std::smatch ports;
+    if (!std::regex_match(gate, ports, named)) throw std::logic_error("a clock gate is cell enable:clock:gated and perhaps a test pin, not " + gate);
+    struct Block { std::string kind; std::vector<std::string> lines; };
+    const auto signal = [](const Block& b, const std::string& port) {
+        const std::string start = "    connect \\" + port + " ";
+        for (const auto& l : b.lines) if (l.rfind(start, 0) == 0) return l.substr(start.size());
+        return std::string();
+    };
+    std::vector<Block> all;  // a cell each, and what is between
+    std::istringstream in(rtlil);
+    bool cell = false;
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("  cell ", 0) == 0) all.push_back({line.substr(7, line.find(' ', 7) - 7), {}}), cell = true;
+        else if (!cell && (all.empty() || !all.back().kind.empty())) all.push_back({"", {}});
+        all.back().lines.push_back(line);
+        if (cell && line == "  end") cell = false, all.push_back({"", {}});
+    }
+    std::map<std::string, std::pair<std::string, std::string>> gated;  // a gated clock -> (enable, clock)
+    for (const Block& b : all)
+        if (b.kind == "\\" + ports[1].str() && ports[5].matched && signal(b, ports[5]) != "1'0") throw std::runtime_error("a clock gate's test pin is not at 0 in the mission mode: " + signal(b, ports[5]));
+        else if (b.kind == "\\" + ports[1].str()) gated[signal(b, ports[4])] = {signal(b, ports[2]), signal(b, ports[3])};
+    if (gated.empty()) return rtlil;
+    std::string out;
+    for (Block& b : all) {
+        if (b.kind == "\\" + ports[1].str()) continue;
+        if (!b.kind.empty())
+            for (const auto& l : b.lines) {
+                const size_t at = l.rfind(' ');
+                if (l.rfind("    connect ", 0) != 0 || at == std::string::npos || !gated.count(l.substr(at + 1))) continue;
+                const auto [enable, clock] = gated.at(l.substr(at + 1));
+                static const std::regex plain("\\$_DFF_P_"), reset("\\$_DFF_P([NP][01])_");
+                std::smatch m;
+                std::string kind;
+                if (l.rfind("    connect \\C ", 0) == 0 && std::regex_match(b.kind, plain)) kind = "$_DFFE_PP_";
+                else if (l.rfind("    connect \\C ", 0) == 0 && std::regex_match(b.kind, m, reset)) kind = "$_DFFE_P" + m[1].str() + "P_";
+                else throw std::runtime_error("a gated clock goes to a " + b.kind + ", not only to registers on its rising edge: not compared yet");
+                std::vector<std::string> lines;
+                for (const auto& x : b.lines) {
+                    if (x.rfind("  cell ", 0) == 0) lines.push_back("  cell " + kind + x.substr(7 + b.kind.size()));
+                    else if (x == l) lines.push_back("    connect \\C " + clock), lines.push_back("    connect \\E " + enable);
+                    else lines.push_back(x);
+                }
+                b.lines = lines;
+                break;
+            }
+        for (const auto& l : b.lines) out += l + "\n";
+    }
+    return out;
+}
+
 // ── Equivalence ──
 QJsonObject equivalence(const QJsonObject& a, RunRecord& job) {
     const Provers p = provers(job, a["timeout_s"].toInt(30));
@@ -218,6 +272,16 @@ QJsonObject equivalence(const QJsonObject& a, RunRecord& job) {
             if (boxes.insert((*it)[1]).second) gold += "delete =" + (*it)[1].str() + "\n";  // the RTL's own, whole or empty, gives way to the box the netlist has: the same pins on both sides
         gold += "read_liberty -lib " + quoted(file) + "\n";
     }
+    const std::string clockGate = s(a, "clock_gate");
+    static const std::regex gateAndPorts("[A-Za-z_]\\w* [A-Za-z_]\\w*:[A-Za-z_]\\w*:[A-Za-z_]\\w*( [A-Za-z_]\\w*)?");
+    if (!clockGate.empty() && !std::regex_match(clockGate, gateAndPorts)) throw std::invalid_argument("clock_gate is a cell and its ports, as CG EN:CK:GCK");
+    if (!clockGate.empty()) {  // a box: its Liberty gives it no function
+        const size_t space = clockGate.find(' ');
+        const size_t test = clockGate.find(' ', space + 1);
+        const std::string ports = clockGate.substr(space + 1, test == std::string::npos ? test : test - space - 1), in = ports.substr(0, ports.rfind(':')) + (test == std::string::npos ? "" : ":" + clockGate.substr(test + 1));
+        std::ofstream(job.dir / "clock_gate.v") << "module " << clockGate.substr(0, space) << "(input " << std::regex_replace(in, std::regex(":"), ", input ") << ", output " << ports.substr(ports.rfind(':') + 1) << "); endmodule\n";
+        gate += "read_verilog -lib clock_gate.v\n";
+    }
     const std::string netlist = s(a, "netlist");
     if (!fs::is_regular_file(netlist)) throw std::invalid_argument("no netlist " + netlist);
     gate += "read_verilog -sv " + quoted(netlist) + "\n";
@@ -235,6 +299,10 @@ QJsonObject equivalence(const QJsonObject& a, RunRecord& job) {
         tied += "delete -input w:" + it.key().toStdString() + "\nconnect -nounset -set " + it.key().toStdString() + " 1'" + std::to_string(it.value().toInt()) + "\n";
     }
     p.script("gate", gate + "hierarchy -check -top " + top + "\nflatten\n" + tied + "opt_expr; opt_dff -nodffe -nosdff; opt_expr; opt_clean\nsplitnets -ports; opt_clean\nwrite_rtlil gate.il\n");
+    if (!clockGate.empty()) {
+        const std::string plain = withoutClockGates(slurp(job.dir / "gate.il"), clockGate);
+        std::ofstream(job.dir / "gate.il") << plain;
+    }
 
     const std::string tail = "\nhierarchy -top miter\nopt_clean\n";
     const auto toAig = [&](const std::string& name) {
@@ -513,6 +581,7 @@ void addFormalCommands(Registry& r) {
                        {"verilog", files}, {"top", param("string", "the top module, without a run")}, {"liberty", described("the netlist's cells, without a run: Liberty files")},
                        {"macros", described("black boxes both sides place, as memories: their Liberty files")}, {"clock", param("string", "the clock input (default the run's, or one of a usual name)")}, {"reset", reset},
                        {"recoded", described("registers synthesis encoded anew, as ctrl.state (found by themselves when small)")},
+                       {"clock_gate", param("string", "the clock gate the netlist has and its ports, as CG EN:CK:GCK, and a test pin after a space where it has one (a run built with clock_gating: done by itself)")},
                        {"tie", QJsonObject{{"type", "object"}, {"description", "inputs only the netlist has, and the value each is held at, as {\"scan_enable_0\": 0} (a run with scan chains: done by itself)"}}},
                        {"timeout_s", param("integer", "per point that needs following through time (default 30)")}, {"wait", wait}}),
            [](Context& c, const QJsonObject& given) {
@@ -539,6 +608,7 @@ void addFormalCommands(Registry& r) {
                    // its memories and its blocks
                    for (const auto& f : flow::macrosOf(*pdk, (dir / "results" / s(rec, "platform") / design / "base").string()).liberty) macros.append(q(f));
                    a["liberty"] = liberty;
+                   if (rec["clock_gating"].toBool()) a["clock_gate"] = q(rec["scan_chains"].toInt() > 0 ? pdk->scanClockGate : pdk->clockGate);
                    a["macros"] = macros;
                    a["top"] = rec["top"];
                    a["verilog"] = rec["verilog"];

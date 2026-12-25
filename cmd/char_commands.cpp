@@ -21,7 +21,12 @@
 // An arc's energy is all the cell takes in that edge. (IHP's latches have the clock pin's own energy taken out of theirs, its flip-flops do not:
 // a tool that adds pin and arc counts it twice there.)
 //
-// ponytail: gates, flip-flops and latches; no clock gates, no flip-flop with an enable (next_state naming its state), no clear-to-preset
+// A clock gate (a latch open while the clock is low, and its output that value AND the clock) is a flip-flop here, of its enables, whose output
+// follows the clock both ways: a gate held off must give no glitch (a tenth of the supply), and a high pulse must come out whole. Its output says
+// nothing of a hold time until the latch has flipped, a picosecond from working to not, so the latch's own node (the Liberty names it) must stay
+// within 15 % of the supply of its value: IHP's hold times are that, within some 6 ps.
+//
+// ponytail: gates, flip-flops, latches and clock gates that rest low; no flip-flop with an enable (next_state naming its state), no clear-to-preset
 // limits; NLDM only (no CCS, no LVF); a function written as a sum of minterms (correct, not minimal).
 #include "cmd/registry.h"
 #include "cmd/run_record.h"
@@ -45,8 +50,10 @@
 #include <future>
 #include <regex>
 #include <set>
+#include <numeric>
 #include <optional>
 #include <sstream>
+#include <tuple>
 
 namespace cmd {
 
@@ -300,10 +307,26 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     std::optional<LibGroup> ref;
     if (!reference.empty()) ref = libertyCell(reference, cell);
     const LibGroup* flop = nullptr;
-    if (ref)
+    LibGroup gating;  // a clock gate, as the flip-flop it is timed as
+    if (ref && ref->attrs.count("clock_gating_integrated_cell")) {
+        const std::string kind = ref->attrs.at("clock_gating_integrated_cell");
+        if (kind != "latch_posedge" && kind != "latch_posedge_precontrol") throw std::invalid_argument(cell + " is a clock gate of the kind " + kind + ": latch_posedge ones are characterized (with a test pin before the latch too)");
+        const auto marked = [&](const char* mark) {
+            for (const auto& g : ref->groups)
+                if (g.type == "pin" && g.attrs.count(mark) && g.attrs.at(mark) == "true") return g.arg;
+            return std::string();
+        };
+        const std::string clk = marked("clock_gate_clock_pin"), enable = marked("clock_gate_enable_pin"), test = marked("clock_gate_test_pin");
+        if (clk.empty() || enable.empty() || outputs.size() != 1 || marked("clock_gate_out_pin") != outputs.front()) throw std::invalid_argument(cell + "'s Liberty does not say which pins are its clock gate's clock, enable and output");
+        gating.type = "ff";
+        gating.attrs = {{"clocked_on", clk}, {"next_state", test.empty() ? enable : enable + "|" + test}};
+        flop = &gating;
+    }
+    const bool gate = flop;
+    if (ref && !gate)
         for (const auto& g : ref->groups) {
             if (g.type == "ff" || g.type == "latch") flop = &g;
-            if (g.type == "statetable") throw std::invalid_argument(cell + " has a statetable in its Liberty: gates, flip-flops and latches are characterized yet, not clock gates");
+            if (g.type == "statetable") throw std::invalid_argument(cell + " has a statetable in its Liberty: gates, flip-flops, latches and clock gates are characterized");
         }
     std::vector<double> slews, loads;
     for (const auto& v : a["slews"].toArray()) slews.push_back(v.toDouble());
@@ -321,6 +344,15 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     if (slews.empty())
         throw std::invalid_argument("no indices: " + (reference.empty() ? std::string("no reference Liberty") : reference + " has no timing table for " + cell) +
                                     "; give slews and loads");
+    if (a["variation"].toBool()) {  // spreads change slowly over the tables: their ends and what lies between, three transitions by four loads
+        const auto few = [](std::vector<double>& v, size_t n) {
+            if (v.size() <= n) return;
+            std::vector<double> some;
+            for (size_t k = 0; k < n; ++k) some.push_back(v[k * (v.size() - 1) / (n - 1)]);
+            v = some;
+        };
+        few(slews, 3), few(loads, 4);
+    }
     for (double v : slews)
         if (!(v > 0)) throw std::invalid_argument("slews must be > 0 ns");
     for (double v : loads)
@@ -460,6 +492,120 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         std::vector<sim::Run> runs;
         for (auto& r : pending) runs.push_back(r.get());
         return runs;
+    };
+
+    // On-chip variation (lib_variation): each value's standard deviation from the mismatch of the cell's own transistors. Every random number the models draw for a copy of the
+    // cell (four a transistor) moves by one sigma in a run of its own, in all of the deck's copies at once, the predrivers' none; the values' moves add as squares.
+    // ponytail: the linear part, which holds while a sigma of mismatch moves a delay by a few percent; at very low supplies a delay's distribution leans, and wants its skew too
+    struct Varied {
+        std::string name, deck;
+        std::function<std::vector<double>(const sim::Run&)> values;
+        size_t like;  // the deck of the same arc whose draws say which count: all are tried there, and here those alone that made up a five-thousandth of some value's variance
+    };
+    const auto spreads = [&](const std::vector<Varied>& decks) {  // per deck: its values, then their standard deviations
+        struct Shift {
+            size_t deck;
+            int draw;  // which of a copy's draws moves; -1 none
+        };
+        std::vector<std::vector<std::pair<bool, int>>> draws;  // per deck, each draw: a copy's own, and which of that copy's
+        std::vector<std::string> texts;
+        std::vector<Shift> shifts;
+        for (size_t k = 0; k < decks.size(); ++k) {
+            std::string text = decks[k].deck;
+            const auto change = [&](const std::string& from, const std::string& to) {
+                size_t n = 0;
+                for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size(), ++n) text.replace(at, from.size(), to);
+                if (!n) throw std::runtime_error("the cell's models have no mismatch to turn on (" + from + ")");
+            };
+            change(" " + corner->mosSection + "\n", " " + corner->mosSection + "_mismatch\n");
+            change(".param mc_mismatch=0\n", ".param mc_mismatch=1\n");
+            fs::create_directories(dir / decks[k].name);
+            std::map<std::string, int> seen;
+            draws.emplace_back();
+            int most = 0;
+            for (const auto& name : sim::drawNames(c.simulator, (dir / decks[k].name).string(), text)) {
+                const std::string copy = name.substr(0, name.find('.'));
+                const bool own = copy.rfind("XC", 0) == 0;
+                draws.back().push_back({own, own ? seen[copy]++ : -1});
+                if (own) most = std::max(most, seen[copy]);
+            }
+            if (!most) throw std::runtime_error(cell + "'s models draw no mismatch");
+            for (int r = -1; r < most; ++r) shifts.push_back({k, r});
+            texts.push_back(text.substr(0, text.rfind(".end\n")) + ".options draws=draws.txt\n.end\n");
+        }
+        std::vector<std::vector<double>> found(shifts.size());
+        const auto one = [&](size_t n) {
+            if (job.stopped()) throw std::runtime_error("stopped");
+            const Shift& x = shifts[n];
+            const fs::path at = dir / decks[x.deck].name / ("draw" + std::to_string(x.draw));
+            fs::create_directories(at);
+            std::ofstream file(at / "draws.txt");
+            for (const auto& [own, which] : draws[x.deck]) file << (own && which == x.draw ? 1 : 0) << "\n";
+            file.close();
+            found[n] = decks[x.deck].values(sim::simulate(c.simulator, at.string(), texts[x.deck], timeout, job.cancel, 1));
+            std::error_code ec;
+            fs::remove_all(at, ec);
+        };
+        const auto all = [&](const std::string& what, const std::vector<size_t>& which) {
+            job.stage(what + ": " + std::to_string(which.size()) + " simulations");
+            inParallel(which.size(), [&](size_t k) { one(which[k]); });
+            simulations += int(which.size());
+        };
+        std::vector<size_t> now, later;
+        for (size_t n = 0; n < shifts.size(); ++n) if (decks[shifts[n].deck].like == shifts[n].deck) now.push_back(n);
+        all("variation", now);
+        std::map<std::pair<size_t, int>, double> part;  // (deck, draw): the largest part it has in a value's variance
+        for (const size_t n : now) {
+            const Shift& x = shifts[n];
+            if (x.draw >= 0) continue;
+            const std::vector<double>& mean = found[n];
+            for (size_t v = 0; v < mean.size(); ++v) {
+                double sum = 0;
+                for (const size_t k : now) if (shifts[k].deck == x.deck) sum += (found[k][v] - mean[v]) * (found[k][v] - mean[v]);
+                for (const size_t k : now) if (shifts[k].deck == x.deck && sum > 0) part[{x.deck, shifts[k].draw}] = std::max(part[{x.deck, shifts[k].draw}], (found[k][v] - mean[v]) * (found[k][v] - mean[v]) / sum);
+            }
+        }
+        for (size_t n = 0; n < shifts.size(); ++n)
+            if (const size_t of = decks[shifts[n].deck].like; of != shifts[n].deck && (shifts[n].draw < 0 || part[{of, shifts[n].draw}] > 2e-4)) later.push_back(n);
+        if (!later.empty()) all("variation at the other transitions", later);
+        std::vector<std::pair<std::vector<double>, std::vector<double>>> out(decks.size());
+        for (size_t n = 0; n < shifts.size(); ++n) {
+            auto& [mean, square] = out[shifts[n].deck];
+            if (found[n].empty()) continue;  // counts for nothing
+            if (std::any_of(found[n].begin(), found[n].end(), [](double v) { return !std::isfinite(v); })) throw std::runtime_error(cell + ": an output did not switch and settle in " + decks[shifts[n].deck].name);
+            if (shifts[n].draw < 0) {
+                mean = found[n];
+                square.assign(mean.size(), 0);
+                continue;
+            }
+            for (size_t v = 0; v < mean.size(); ++v) square[v] += (found[n][v] - mean[v]) * (found[n][v] - mean[v]);
+        }
+        for (auto& [mean, square] : out) for (double& v : square) v = std::sqrt(v);
+        return out;
+    };
+    const double kEasy = 0.06;  // ns: for tran, steps of 10 ps at the most: what is wanted is how values move from one run to the next, on one another's steps
+    // and how long an output may take after its input: half as much again as the reference's own slowest delay and transition
+    double slowest = 15 * *std::max_element(loads.begin(), loads.end());  // 15 ns a pF: ten time constants of a unit cell
+    if (ref)
+        for (const auto& pin : ref->groups)
+            for (const auto& t : pin.groups) {
+                double delay = 0, transition = 0;
+                for (const auto& table : t.groups) {
+                    if (t.type != "timing" || !table.complex.count("values")) continue;
+                    for (const double v : numbers(table.complex.at("values")))
+                        if (table.type == "cell_rise" || table.type == "cell_fall") delay = std::max(delay, v);
+                        else if (table.type == "rise_transition" || table.type == "fall_transition") transition = std::max(transition, v);
+                }
+                slowest = std::max(slowest, 1.5 * (delay + transition));
+            }
+    std::vector<size_t> variedSlews(slews.size());
+    std::iota(variedSlews.begin(), variedSlews.end(), size_t(0));
+    const auto variationJson = [&](QJsonArray arcsOut) {
+        QJsonArray ys, xs;
+        for (const size_t si : variedSlews) xs.append(slews[si]);
+        for (const double v : loads) ys.append(v);
+        return QJsonObject{{"cell", q(cell)}, {"corner", q(cornerName)}, {"index_1", xs}, {"index_2", ys}, {"arcs", arcsOut}, {"simulations", simulations},
+                           {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()}};
     };
 
     const auto row = [](const std::vector<double>& v) {
@@ -627,6 +773,10 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         std::map<std::string, bool> inverted;  // output -> it shows the inverse of the state
         const std::string stateNames = flop->arg;
         for (const auto& o : outputs) {
+            if (gate) {
+                inverted[o] = false;
+                continue;
+            }
             std::string f;
             for (const auto& g : ref->groups)
                 if (g.type == "pin" && g.arg == o && g.attrs.count("function")) f = g.attrs.at("function");
@@ -677,12 +827,16 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             bool through = false;                    // an open latch's data
         };
         std::vector<FlopArc> flopArcs;
-        const auto edgeUpOf = [&](const FlopArc& arc, bool up) { return arc.through ? (up != inverted[arc.output]) == data.high : arc.force ? arc.force->high : clock.high; };  // the input's way for the output's
+        const auto edgeUpOf = [&](const FlopArc& arc, bool up) { return gate ? up : arc.through ? (up != inverted[arc.output]) == data.high : arc.force ? arc.force->high : clock.high; };  // the input's way for the output's
         for (const auto& o : outputs) {
+            if (gate) {
+                flopArcs.push_back({o, clock.name, "combinational", "positive_unate", {true, true}, {}, {}});
+                continue;
+            }
             flopArcs.push_back({o, clock.name, clock.high ? "rising_edge" : "falling_edge", "non_unate", {true, true}, {}, {}});
             if (latch) flopArcs.push_back({o, data.name, "combinational", data.high != inverted[o] ? "positive_unate" : "negative_unate", {true, true}, {}, {}, nullptr, false, true});
             for (const auto& [pin, state] : {std::pair{&clear, false}, {&preset, true}}) {
-                if (pin->name.empty()) continue;
+                if (pin->name.empty() || a["variation"].toBool()) continue;  // ponytail: no spread for clear and preset: few paths go through them
                 const bool up = state != inverted[o];  // the output's way
                 flopArcs.push_back({o, pin->name, up ? "preset" : "clear", up == pin->high ? "positive_unate" : "negative_unate", {!up, up}, {}, {}, pin, state});
             }
@@ -713,6 +867,9 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                             nets[arc.force->name] = "a" + id;
                         } else if (arc.through) {
                             d += clockDrive(id, "", true) + "ED" + id + " d" + id + " 0 p" + e + " 0 1\n";
+                        } else if (gate) {  // on throughout: the clock comes, or it goes
+                            d += clockDrive(id, e, false, !up);
+                            nets[data.name] = tie(data.high, id);
                         } else {
                             d += clockDrive(id, e) + "VDATA" + id + " d" + id + " 0 " + pwl({{0, to ? 0 : on}, {tReady, to ? 0 : on}, {tReady + ramp, to ? on : 0}}) + "\n";
                         }
@@ -720,8 +877,52 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                         save += " v(y" + id + "_" + lower(arc.output) + ") i(vd" + id + ") i(vg" + id + ")";
                     }
                 }
-                decks.push_back({"flop" + std::to_string(k + 1) + "_" + std::to_string(si + 1), d + save + tran(tEdge + 3 * slews[si] / 0.6 + 6.0, slews[si])});
+                decks.push_back({"flop" + std::to_string(k + 1) + "_" + std::to_string(si + 1), d + save + (a["variation"].toBool() ? tran(tEdge + 3 * slews[si] / 0.6 + slowest + 0.5, kEasy) : tran(tEdge + 3 * slews[si] / 0.6 + 6.0, slews[si]))});
             }
+        if (a["variation"].toBool()) {
+            std::vector<Varied> varied;
+            for (size_t k = 0; k < flopArcs.size(); ++k)
+                for (const size_t si : variedSlews) {
+                    const FlopArc& arc = flopArcs[k];
+                    const auto& [name, text] = decks[k * slews.size() + si];
+                    varied.push_back({"varied_" + name, text, [&, arc](const sim::Run& run) {
+                                          const sim::Plot& tr = plotNamed(run, "Transient");
+                                          const auto& time = vec(tr, "time");
+                                          const double from = tEdge * 1e-9;
+                                          std::vector<double> out;
+                                          for (const bool up : {false, true}) {
+                                              if (!arc.rises[up]) continue;
+                                              const double tin = Wave{&time, &vec(tr, edgeUpOf(arc, up) ? "v(pu)" : "v(pd)")}.cross(vdd / 2, edgeUpOf(arc, up), from);
+                                              for (size_t li = 0; li < loads.size(); ++li) {
+                                                  const Wave y{&time, &vec(tr, "v(y" + std::string(up ? "r" : "f") + std::to_string(li) + "_" + lower(arc.output) + ")")};
+                                                  out.push_back((y.cross(vdd / 2, up, from) - tin) * 1e9);
+                                                  out.push_back((y.cross((up ? 0.8 : 0.2) * vdd, up, from) - y.cross((up ? 0.2 : 0.8) * vdd, up, from)) * 1e9);
+                                              }
+                                          }
+                                          return out;
+                                      }, k * slews.size() + slews.size() / 2});
+                }
+            const auto found = spreads(varied);
+            QJsonArray arcsOut;
+            for (size_t k = 0; k < flopArcs.size(); ++k) {
+                const FlopArc& arc = flopArcs[k];
+                Tables mean, sigma;
+                for (size_t x = 0; x < variedSlews.size(); ++x) {
+                    const auto& [m, s_] = found[k * variedSlews.size() + x];
+                    size_t at = 0;
+                    for (const bool up : {false, true}) {
+                        if (!arc.rises[up]) continue;
+                        for (size_t li = 0; li < loads.size(); ++li)
+                            for (const char* t : {up ? "cell_rise" : "cell_fall", up ? "rise_transition" : "fall_transition"}) {
+                                for (auto* all : {&mean, &sigma}) (*all)[t].resize(variedSlews.size(), std::vector<double>(loads.size(), 0));
+                                mean[t][x][li] = m[at], sigma[t][x][li] = s_[at], ++at;
+                            }
+                    }
+                }
+                arcsOut.append(QJsonObject{{"output", q(arc.output)}, {"input", q(arc.input)}, {"type", q(arc.type)}, {"sense", q(arc.sense)}, {"side", QJsonObject()}, {"tables", jsonOf(mean)}, {"sigma", jsonOf(sigma)}});
+            }
+            return variationJson(arcsOut);
+        }
         const std::vector<sim::Run> runs = runAll("arcs", decks);
         double worst = 0;
         QJsonArray arcsOut;
@@ -777,6 +978,21 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         // same way, and is never shorter than its two edges need to reach the rail. A comb of offsets, narrowed between the last failing and the
         // first passing.
         const bool captures = latch != clock.high;  // the capturing edge's way
+        std::string latchNode;  // a clock gate's, where the netlist has a node of the name its Liberty gives
+        if (gate) {
+            std::string text = extracted.empty() ? "" : cards;
+            const std::string own = ".subckt " + lower(extracted.empty() ? cell : extracted) + " ";
+            if (extracted.empty())
+                for (const auto& m : models) {
+                    std::ifstream in(m.toObject()["file"].toString().toStdString());
+                    text += std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) + "\n";
+                }
+            text = lower(text);
+            const size_t at = text.find(own);
+            if (at != std::string::npos) text = text.substr(at, text.find("\n.ends", at) - at);
+            for (const auto& g : ref->groups)
+                if (at != std::string::npos && g.type == "pin" && g.attrs.count("internal_node") && std::regex_search(text, std::regex("[ \t]" + lower(g.arg) + "[ \t]"))) latchNode = lower(g.arg);
+        }
         struct Search {
             enum Kind { ahead, after, pulse } kind;
             std::string pin, type;   // timing_type
@@ -807,7 +1023,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             }
             const double full = constraintSlews[i] / 0.6;
             for (const bool to : {false, true}) {  // the clock's active pulse, and a flip-flop's idle one, whichever value they capture
-                searches.push_back({Search::pulse, clock.name, "min_pulse_width", clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
+                if (to || !gate) searches.push_back({Search::pulse, clock.name, "min_pulse_width", clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
                 if (!latch) searches.push_back({Search::pulse, clock.name, "min_pulse_width", !clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
             }
             for (const auto& [pin, state] : {std::pair{&clear, false}, {&preset, true}})
@@ -842,6 +1058,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                 }
                 d += cellAt(id, nets, watched, loads.front(), f.toggled);
                 save += " v(p" + id + ") v(y" + id + "_" + lower(watched) + ")";
+                if (!latchNode.empty() && f.kind == Search::after) save += " v(xc" + id + "." + latchNode + ")";
             }
             return d + save + tran(tClock + cs / 0.6 + 1.5 + (f.kind == Search::ahead ? 0 : 0.5 * ds), std::min(ds, cs));
         };
@@ -895,6 +1112,10 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                 const auto delay = [&](size_t k) {  // NaN: the wrong state
                     const std::string id = "o" + std::to_string(k);
                     const Wave out{&time, &vec(tr, "v(y" + id + "_" + lower(watched) + ")")};
+                    if (gate && f.kind == Search::pulse && f.up == clock.high) {  // the pulse itself comes out, up to the rail
+                        const double at = Wave{&time, &vec(tr, "v(k" + id + ")")}.cross(vdd / 2, f.up, tReady * 1e-9);
+                        return std::isnan(out.cross(0.9 * vdd, true, at)) || out.v->back().real() > 0.1 * vdd ? std::nan("") : out.cross(vdd / 2, true, at) - at;
+                    }
                     if (std::abs(out.v->back().real() - (shown ? vdd : 0)) > 0.1 * vdd) return std::nan("");
                     double from;
                     if (f.kind == Search::pulse) {
@@ -902,9 +1123,16 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                         from = pin.cross(vdd / 2, f.up, tReady * 1e-9);
                         if (!f.force && f.up != clock.high) from = pin.cross(vdd / 2, !f.up, from);  // an idle pulse ends at the edge that captures
                         if (std::isnan(from)) return std::nan("");
+                        if (gate && !shown) return std::isnan(out.cross(vdd / 2, true, from)) ? 0.0 : std::nan("");
                         return out.cross(vdd / 2, shown, from - 0.05e-9) - from;
                     }
                     from = Wave{&time, &vec(tr, "v(pck)")}.cross(vdd / 2, captures, tReady * 1e-9);
+                    if (!latchNode.empty() && f.kind == Search::after) {
+                        const auto& node = vec(tr, "v(xc" + id + "." + latchNode + ")");
+                        for (size_t n = 0; n < node.size(); ++n)
+                            if (time[n].real() > (tReady + 0.4) * 1e-9 && std::abs(node[n].real() - (f.state ? vdd : 0)) > 0.15 * vdd) return std::nan("");
+                    }
+                    if (gate && !shown) return std::isnan(out.cross(0.1 * vdd, true, tReady * 1e-9)) ? 0.0 : std::nan("");  // held off: no glitch
                     if (f.kind == Search::after && (f.force || latch)) return std::isnan(out.cross(vdd / 2, !shown, from)) ? 0.0 : std::nan("");  // it never leaves
                     if (latch) from = Wave{&time, &vec(tr, "v(p" + id + ")")}.cross(vdd / 2, f.up, tReady * 1e-9);  // open: from the pin itself
                     return out.cross(vdd / 2, shown, from - 1e-9) - from;
@@ -1077,9 +1305,24 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         out << head();
         if (ref->attrs.count("area")) out << "    area : " << ref->attrs.at("area") << ";\n";
         for (const auto& [when, pw] : leakage) out << "    leakage_power () {\n      when : \"" << when << "\";\n      value : " << num(pw) << ";\n    }\n";
-        out << "    cell_leakage_power : " << num(leaks) << ";\n    " << flop->type << " (" << stateNames << ") {\n";
-        for (const auto& [k, v] : flop->attrs) out << "      " << k << " : \"" << v << "\";\n";
-        out << "    }\n";
+        out << "    cell_leakage_power : " << num(leaks) << ";\n";
+        const auto marks = [&](const std::string& pin) {  // what a clock gate's Liberty says of a pin
+            for (const auto& g : ref->groups)
+                if (gate && g.type == "pin" && g.arg == pin)
+                    for (const auto& [k, v] : g.attrs)
+                        if (k.rfind("clock_gate_", 0) == 0) out << "      " << k << " : " << v << ";\n";
+        };
+        if (gate) {  // its latch: the reference's own words
+            out << "    clock_gating_integrated_cell : \"" << ref->attrs.at("clock_gating_integrated_cell") << "\";\n";
+            for (const auto& g : ref->groups) {
+                if (g.type == "statetable") out << "    statetable (\"" << g.arg << "\") {\n      table : \"" << std::regex_replace(g.attrs.at("table"), std::regex("\\s+"), " ") << "\";\n    }\n";  // (the reader took the outer quotes)
+                if (g.type == "pin" && g.attrs.count("internal_node")) out << "    pin (" << g.arg << ") {\n      direction : internal;\n      internal_node : \"" << g.attrs.at("internal_node") << "\";\n    }\n";
+            }
+        } else {
+            out << "    " << flop->type << " (" << stateNames << ") {\n";
+            for (const auto& [k, v] : flop->attrs) out << "      " << k << " : \"" << v << "\";\n";
+            out << "    }\n";
+        }
         QJsonObject pinsOut;
         for (const auto& in : inputs) {
             auto [rise, fall] = capacitance[in];
@@ -1087,6 +1330,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             for (const auto& g : ref->groups)
                 if (g.type == "pin" && g.arg == in) theirs = &g;
             out << "    pin (" << in << ") {\n      direction : input;\n" << (in == clock.name ? "      clock : true;\n" : "");
+            marks(in);
             if (theirs && theirs->attrs.count("nextstate_type")) out << "      nextstate_type : " << theirs->attrs.at("nextstate_type") << ";\n";  // which pin is the scan chain's
             out << capacitanceText(in, rise, fall);
             for (const Constraint& k : constraints) {
@@ -1105,9 +1349,12 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         QJsonObject functions;
         for (const auto& o : outputs) {
             const size_t comma = stateNames.find(',');
-            const std::string f = LibReader::unquote(inverted[o] ? stateNames.substr(comma + 1) : stateNames.substr(0, comma));
+            std::string f = LibReader::unquote(inverted[o] ? stateNames.substr(comma + 1) : stateNames.substr(0, comma));
+            for (const auto& g : ref->groups)
+                if (gate && g.type == "pin" && g.arg == o && g.attrs.count("state_function")) f = g.attrs.at("state_function");
             functions[q(o)] = q(f);
-            out << "    pin (" << o << ") {\n      direction : output;\n      function : \"" << f << "\";\n      max_capacitance : " << num(*std::max_element(loads.begin(), loads.end())) << ";\n";
+            out << "    pin (" << o << ") {\n      direction : output;\n      " << (gate ? "state_function" : "function") << " : \"" << f << "\";\n      max_capacitance : " << num(*std::max_element(loads.begin(), loads.end())) << ";\n";
+            marks(o);
             for (const FlopArc& arc : flopArcs) {
                 if (arc.output != o) continue;
                 out << "      timing () {\n        related_pin : \"" << arc.input << "\";\n        timing_sense : " << arc.sense << ";\n        timing_type : " << arc.type << ";\n";
@@ -1125,7 +1372,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         const fs::path libFile = dir / (cell + ".lib");
         std::ofstream(libFile) << out.str();
         const QJsonObject result{{"run", job.rec["run"]}, {"liberty", q(libFile.string())}, {"function", functions}, {"arcs", arcsOut}, {"constraints", constraintsOut},
-                                 {"constraint_worst_ns", constraintWorst}, {"pins", pinsOut}, {"netlist", extracted.empty() ? QString("spice") : q(s(a, "view"))}, {"corner", q(cornerName)}, {"supply_v", vdd},
+                                 {"constraint_worst_ns", constraintWorst}, {"latch_node", latchNode.empty() ? QJsonValue() : q(latchNode)}, {"pins", pinsOut}, {"netlist", extracted.empty() ? QString("spice") : q(s(a, "view"))}, {"corner", q(cornerName)}, {"supply_v", vdd},
                                  {"temperature_c", corner->celsius}, {"points", double(slews.size() * loads.size())}, {"simulations", simulations}, {"predriver", predriver.empty() ? QString("ramp") : q(predriver)},
                                  {"reference", q(reference)}, {"worst_relative", worst}, {"leakage_pw", leaks}, {"leakage", leakageOut}, {"reference_leakage_pw", ref->attrs.count("cell_leakage_power") ? std::stod(ref->attrs.at("cell_leakage_power")) : QJsonValue()}, {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()}};
         std::ofstream(dir / "result.json") << QJsonDocument(result).toJson().toStdString();
@@ -1208,10 +1455,11 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         bool up;
         std::string id;
     };
-    const auto copyDeck = [&](const Arc& arc, const std::vector<Copy>& copies) {
+    const auto copyDeck = [&](const Arc& arc, const std::vector<Copy>& copies, const double* only = nullptr) {  // only: the one transition the copies have, whose own time it takes
         std::string d = "* " + cell + ": " + arc.input + " to " + arc.output + "\nVVDD vdd 0 " + num(vdd) + "\n" + cards, save = ".save";
         for (size_t si = 0; si < slews.size(); ++si)
-            for (const bool up : {true, false}) d += source(std::string(up ? "r" : "f") + std::to_string(si), si, up, loadOf[{si, up}], t1);
+            for (const bool up : {true, false})
+                if (!only || slews[si] == *only) d += source(std::string(up ? "r" : "f") + std::to_string(si), si, up, loadOf[{si, up}], t1);
         for (const Copy& k : copies) {
             // the edge, buffered; the cell's input behind a 0 V source, whose current gives its capacitance
             d += "EB" + k.id + " b" + k.id + " 0 p" + (k.up ? "r" : "f") + std::to_string(k.si) + " 0 1\nVIN" + k.id + " b" + k.id + " a" + k.id + " 0\n";
@@ -1222,7 +1470,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             d += instance(k.id, nets) + "CL" + k.id + " y" + k.id + " 0 " + num(loads[k.li]) + "p\n";
             save += " v(a" + k.id + ") v(y" + k.id + ") i(vin" + k.id + ") i(vd" + k.id + ") i(vg" + k.id + ")";
         }
-        return d + save + tran(stop, minSlew);
+        return d + save + (only ? tran(t1 + 3 * *only / 0.6 + slowest + 0.5, kEasy) : tran(stop, minSlew));
     };
     QJsonArray arcsOut;
     std::map<std::string, std::pair<double, double>> capacitance;  // input -> (rise, fall), pF, summed over the arcs' states
@@ -1233,6 +1481,72 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     for (const bool up : {true, false})
         for (size_t si = 0; si < slews.size(); ++si)
             for (size_t li = 0; li < loads.size(); ++li) copies.push_back({si, li, up, std::string(up ? "r" : "f") + std::to_string(si) + "_" + std::to_string(li)});
+    if (a["variation"].toBool()) {
+        std::vector<Varied> varied;  // a deck an arc and transition
+        const auto at = [&](size_t si) {
+            std::vector<Copy> some;
+            for (const Copy& k : copies) if (k.si == si) some.push_back(k);
+            return some;
+        };
+        // One state of the other inputs stands for all: the slowest, which a table for any state holds
+        {
+            const size_t si = slews.size() / 2, li = loads.size() / 2;
+            std::vector<Copy> pair;
+            for (const Copy& k : copies) if (k.si == si && k.li == li) pair.push_back(k);
+            std::vector<std::pair<std::string, std::string>> each;
+            for (size_t k = 0; k < arcs.size(); ++k) each.push_back({"state" + std::to_string(k + 1), copyDeck(arcs[k], pair, &slews[si])});
+            const std::vector<sim::Run> runs = runAll("the slowest state", each);
+            std::map<std::tuple<std::string, std::string, std::string>, std::pair<double, size_t>> slowest;
+            for (size_t k = 0; k < arcs.size(); ++k) {
+                const sim::Plot& tr = plotNamed(runs[k], "Transient");
+                double sum = 0;
+                for (const Copy& x : pair) sum += Wave{&vec(tr, "time"), &vec(tr, "v(y" + x.id + ")")}.cross(vdd / 2, x.up == (arcs[k].sense == "positive_unate"), t1 * 1e-9);
+                const auto [it, fresh] = slowest.try_emplace({arcs[k].output, arcs[k].input, arcs[k].sense}, sum, k);
+                if (!fresh && sum > it->second.first) it->second = {sum, k};
+            }
+            std::vector<Arc> kept;
+            for (size_t k = 0; k < arcs.size(); ++k)
+                if (std::any_of(slowest.begin(), slowest.end(), [&](const auto& x) { return x.second.second == k; })) kept.push_back(arcs[k]);
+            arcs = kept;
+        }
+        for (size_t k = 0; k < arcs.size(); ++k)
+            for (const size_t si : variedSlews)
+                varied.push_back({"varied" + std::to_string(k + 1) + "_" + std::to_string(si + 1), copyDeck(arcs[k], at(si), &slews[si]), [&, some = at(si), positive = arcs[k].sense == "positive_unate"](const sim::Run& run) {
+                                      const sim::Plot& tr = plotNamed(run, "Transient");
+                                      const auto& time = vec(tr, "time");
+                                      const double from = t1 * 1e-9;
+                                      std::vector<double> out;
+                                      for (const Copy& x : some) {
+                                          const Wave in{&time, &vec(tr, "v(a" + x.id + ")")}, y{&time, &vec(tr, "v(y" + x.id + ")")};
+                                          const bool up = x.up == positive;
+                                          out.push_back((y.cross(vdd / 2, up, from) - in.cross(vdd / 2, x.up, from)) * 1e9);
+                                          out.push_back((y.cross((up ? 0.8 : 0.2) * vdd, up, from) - y.cross((up ? 0.2 : 0.8) * vdd, up, from)) * 1e9);
+                                      }
+                                      return out;
+                                  }, k * slews.size() + slews.size() / 2});
+        const auto found = spreads(varied);
+        QJsonArray list;
+        for (size_t k = 0; k < arcs.size(); ++k) {
+            const Arc& arc = arcs[k];
+            Tables mean, sigma;
+            for (size_t x = 0; x < variedSlews.size(); ++x) {
+                const auto& [m, spread] = found[k * variedSlews.size() + x];
+                const std::vector<Copy> some = at(variedSlews[x]);
+                for (size_t n = 0; n < some.size(); ++n) {
+                    const bool up = some[n].up == (arc.sense == "positive_unate");
+                    size_t v = 2 * n;
+                    for (const char* t : {up ? "cell_rise" : "cell_fall", up ? "rise_transition" : "fall_transition"}) {
+                        for (auto* all : {&mean, &sigma}) (*all)[t].resize(variedSlews.size(), std::vector<double>(loads.size(), 0));
+                        mean[t][x][some[n].li] = m[v], sigma[t][x][some[n].li] = spread[v], ++v;
+                    }
+                }
+            }
+            QJsonObject side;
+            for (const auto& [pin, v] : arc.side) side[q(pin)] = v;
+            list.append(QJsonObject{{"output", q(arc.output)}, {"input", q(arc.input)}, {"type", "combinational"}, {"sense", q(arc.sense)}, {"side", side}, {"tables", jsonOf(mean)}, {"sigma", jsonOf(sigma)}});
+        }
+        return variationJson(list);
+    }
     std::vector<std::pair<std::string, std::string>> decks;
     for (size_t k = 0; k < arcs.size(); ++k) decks.push_back({"arc" + std::to_string(k + 1), copyDeck(arcs[k], copies)});
     const std::vector<sim::Run> runs = runAll("arcs", decks);
@@ -1443,16 +1757,223 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     return result;
 }
 
+// A library's text with each cell's sigma tables put into its timing groups (ocv_sigma_*, what a statistical timer reads). A cell has one table an input and sense, which all of its states take
+std::string withVariation(const std::string& text, const std::map<std::string, QJsonObject>& cells) {
+    std::map<size_t, std::string> inserts;  // before the character there
+    const auto list = [](const QJsonValue& v) {
+        std::string out;
+        for (const auto& x : v.toArray()) out += (out.empty() ? "" : ", ") + num(x.toDouble());
+        return "\"" + out + "\"";
+    };
+    for (size_t at = 0; (at = text.find("cell", at)) != std::string::npos;) {
+        static const std::regex head("^cell\\s*\\(\\s*\"?([A-Za-z0-9_]+)\"?\\s*\\)\\s*\\{");
+        std::match_results<std::string::const_iterator> m;
+        const bool word = !at || (!std::isalnum((unsigned char)text[at - 1]) && text[at - 1] != '_');
+        if (!word || !std::regex_search(text.begin() + long(at), text.begin() + long(std::min(text.size(), at + 200)), m, head)) {
+            at += 4;
+            continue;
+        }
+        const auto of = cells.find(m[1]);
+        LibReader r{text, at};
+        const LibGroup cell = r.group();
+        at = r.i;
+        if (of == cells.end()) continue;
+        for (const auto& pin : cell.groups)
+            for (const auto& t : pin.groups) {
+                if (pin.type != "pin" || t.type != "timing" || !t.attrs.count("related_pin")) continue;
+                const auto is = [&](const char* k) { return t.attrs.count(k) ? t.attrs.at(k) : std::string(); };
+                for (const auto& nominal : t.groups) {
+                    static const std::map<std::string, std::string> names{{"cell_rise", "ocv_sigma_cell_rise"}, {"cell_fall", "ocv_sigma_cell_fall"}, {"rise_transition", "ocv_sigma_rise_transition"}, {"fall_transition", "ocv_sigma_fall_transition"}};
+                    const auto name = names.find(nominal.type);
+                    if (name == names.end()) continue;
+                    Table most;
+                    for (const auto& v : of->second["arcs"].toArray()) {
+                        const QJsonObject arc = v.toObject();
+                        const std::string type = is("timing_type"), sense = is("timing_sense"), ours = s(arc, "sense");
+                        if (s(arc, "output") != pin.arg || s(arc, "input") != is("related_pin") || s(arc, "type") != (type.empty() ? "combinational" : type)) continue;
+                        if (type.empty() || type == "combinational") {
+                            if (!sense.empty() && sense != "non_unate" && ours != "non_unate" && sense != ours) continue;
+                        }
+                        const QJsonArray table = arc["sigma"].toObject()[q(nominal.type)].toArray();
+                        if (table.isEmpty()) continue;
+                        most.resize(size_t(table.size()));
+                        for (int i = 0; i < table.size(); ++i) {
+                            const QJsonArray row = table[i].toArray();
+                            most[size_t(i)].resize(size_t(row.size()), 0);
+                            for (int j = 0; j < row.size(); ++j) most[size_t(i)][size_t(j)] = std::max(most[size_t(i)][size_t(j)], row[j].toDouble());
+                        }
+                    }
+                    if (most.empty()) continue;
+                    std::string values;
+                    for (const auto& row : most) {
+                        std::string line;
+                        for (const double v : row) line += (line.empty() ? "" : ", ") + num(v);
+                        values += (values.empty() ? "" : ", ") + ("\"" + line + "\"");
+                    }
+                    inserts[t.end] += "  " + name->second + " (" + nominal.arg + ") {\n          sigma_type : \"early_and_late\";\n          index_1 (" + list(of->second["index_1"]) + ");\n          index_2 (" + list(of->second["index_2"]) +
+                                      ");\n          values (" + values + ");\n        }\n      ";
+                }
+            }
+    }
+    std::string out;
+    size_t from = 0;
+    for (const auto& [at, more] : inserts) out += text.substr(from, at - from) + more, from = at;
+    return out + text.substr(from);
+}
+
+// The cells of a routed netlist that have delays in a library, by name
+std::set<std::string> timedCells(const fs::path& netlist, const std::map<std::string, LibGroup>& library) {
+    std::ifstream in(netlist);
+    if (!in) throw std::invalid_argument("no routed netlist " + netlist.string());
+    std::set<std::string> out;
+    std::string word;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line);
+        if (!(words >> word)) continue;
+        const auto it = library.find(word);
+        if (it == library.end()) continue;
+        for (const auto& pin : it->second.groups)
+            for (const auto& t : pin.groups)
+                for (const auto& table : t.groups)
+                    if (t.type == "timing" && (table.type == "cell_rise" || table.type == "cell_fall")) out.insert(word);
+    }
+    return out;
+}
+
+// Each cell's variation at a corner, kept beside the workspace: made once
+QJsonObject varyLibrary(Context& c, const QJsonObject& a, RunRecord& job) {
+    const fs::path base = fs::absolute(fs::path(c.workspace.file()).parent_path());
+    const std::string lib = s(a, "library"), corner = s(a, "corner");
+    const flow::Platform& pdk = platformOf(c.workspace.library(lib));
+    const fs::path kept = base / "characterization" / "variation" / (pdk.name + "_" + corner);
+    fs::create_directories(kept);
+    const auto read = [](const fs::path& f) {
+        std::ifstream in(f);
+        return QJsonDocument::fromJson(QByteArray::fromStdString(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()))).object();
+    };
+    QJsonArray made, without;
+    const QJsonArray wanted = a["cells"].toArray();
+    int simulations = 0;
+    for (int k = 0; k < wanted.size(); ++k) {
+        const std::string cell = wanted[k].toString().toStdString();
+        if (fs::exists(kept / (cell + ".json")) && !read(kept / (cell + ".json")).contains("without")) continue;  // one refused before may be known now
+        job.stage(cell + " (" + std::to_string(k + 1) + " of " + std::to_string(wanted.size()) + ")");
+        RunRecord one = job;
+        one.dir = job.dir / cell;
+        fs::create_directories(one.dir);
+        QJsonObject found;
+        try {
+            found = characterize(c, QJsonObject{{"library", q(lib)}, {"cell", q(cell)}, {"corner", q(corner)}, {"variation", true}}, one);
+        } catch (const std::invalid_argument& e) {  // a kind of cell this does not know
+            found = {{"cell", q(cell)}, {"without", e.what()}};
+        }
+        simulations += found["simulations"].toInt();
+        std::ofstream(kept / (cell + ".json.tmp")) << QJsonDocument(found).toJson(QJsonDocument::Compact).toStdString();
+        fs::rename(kept / (cell + ".json.tmp"), kept / (cell + ".json"));
+        std::error_code ec;
+        fs::remove_all(one.dir, ec);
+        made.append(q(cell));
+    }
+    // the platform's library with all that is known of it
+    std::map<std::string, QJsonObject> cells;
+    for (const auto& e : fs::directory_iterator(kept)) {
+        if (e.path().extension() != ".json") continue;
+        const QJsonObject one = read(e.path());
+        if (one.contains("without")) without.append(QJsonObject{{"cell", one["cell"]}, {"why", one["without"]}});
+        else cells[s(one, "cell")] = one;
+    }
+    const RtlFlowTools tools = RtlFlowTools::detect();
+    const std::string file = flow::platformFile(pdk, tools.flowDir, flow::libertyFor(pdk, corner).front());
+    std::ofstream(kept / "cells.lib") << withVariation(flow::libertyText(file), cells);
+    QJsonArray names;
+    for (const auto& [name, one] : cells) names.append(q(name));
+    return {{"library", q((kept / "cells.lib").string())}, {"platform", q(pdk.name)}, {"corner", q(corner)}, {"made", made}, {"cells", names}, {"without", without}, {"simulations", simulations}};
+}
+
 }  // namespace
 
+std::pair<std::string, QJsonArray> variedLibrary(Context& c, const flow::Platform& pdk, const std::string& corner, const std::string& netlist) {
+    const fs::path kept = fs::absolute(fs::path(c.workspace.file()).parent_path()) / "characterization" / "variation" / (pdk.name + "_" + corner);
+    const RtlFlowTools tools = RtlFlowTools::detect();
+    std::string missing;
+    QJsonArray without;
+    for (const auto& cell : timedCells(netlist, flow::libertyCells({flow::platformFile(pdk, tools.flowDir, flow::libertyFor(pdk, corner).front())}))) {
+        std::ifstream in(kept / (cell + ".json"));
+        const QJsonObject one = QJsonDocument::fromJson(QByteArray::fromStdString(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()))).object();
+        if (one.isEmpty()) missing += " " + cell;
+        else if (one.contains("without")) without.append(q(cell));
+    }
+    if (!missing.empty() || !fs::exists(kept / "cells.lib")) throw std::invalid_argument("the variation of these cells is not known at " + corner + ":" + missing.substr(0, 300) + ". Run lib_variation on this run first");
+    return {(kept / "cells.lib").string(), without};
+}
+
 void addCharCommands(Registry& r) {
+    r.add({"lib_variation",
+           "On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the "
+           "process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as "
+           "ocv_sigma tables. For the cells a run uses, or those named.",
+           object({}, {{"flow_run", param("string", "an implementation run, <design>/run.N: every cell in it that has a delay")}, {"cells", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "or these cells"}}},
+                       {"library", param("string", "the cells' library (default sg13g2_stdcell; pdk_install_cells)")}, {"corner", param("string", "slow, typ (the default) or fast")},
+                       {"wait", param("boolean", "wait for the result (default true); false starts it in the background (jobs_list, job_stop)")}}),
+           [](Context& c, const QJsonObject& given) {
+               QJsonObject a = given;
+               if (!a.contains("library")) a["library"] = "sg13g2_stdcell";
+               if (!a.contains("corner")) a["corner"] = "typ";
+               if (a.contains("flow_run") == a.contains("cells")) throw std::invalid_argument("give flow_run, or cells");
+               const fs::path base = fs::absolute(fs::path(c.workspace.file()).parent_path());
+               const flow::Platform& pdk = platformOf(c.workspace.library(s(a, "library")));
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               if (tools.flowDir.empty()) throw std::runtime_error("the platform's Liberty is needed: " + tools.missing());
+               const auto known = flow::libertyCells({flow::platformFile(pdk, tools.flowDir, flow::libertyFor(pdk, s(a, "corner")).front())});
+               if (a.contains("flow_run")) {
+                   static const std::regex name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+                   if (!std::regex_match(s(a, "flow_run"), name)) throw std::invalid_argument("an implementation run is named <design>/run.N");
+                   const fs::path results = base / "implementation" / s(a, "flow_run") / "results" / pdk.name;
+                   const std::string design = s(a, "flow_run").substr(0, s(a, "flow_run").find('/'));
+                   QJsonArray cells;
+                   for (const auto& cell : timedCells(results / design / "base" / "6_final.v", known)) cells.append(q(cell));
+                   a["cells"] = cells;
+               }
+               for (const auto& v : a["cells"].toArray())
+                   if (!known.count(v.toString().toStdString())) throw std::invalid_argument(pdk.name + "'s Liberty has no cell " + v.toString().toStdString());
+               if (a["cells"].toArray().isEmpty()) throw std::invalid_argument("no cell to do");
+               const auto [dir, n] = numberedDirectory(base / "characterization" / "variation", "run.");
+               RunRecord job{dir, "characterize.log", QJsonObject{{"run", "variation/run." + QString::number(n)}, {"kind", "variation"}, {"library", a["library"]}, {"cell", a.contains("flow_run") ? "the cells of " + a["flow_run"].toString() : QString::number(a["cells"].toArray().size()) + " cells"},
+                                                                  {"state", "running"}, {"stage", "starting"}, {"pid", QCoreApplication::applicationPid()}, {"started", RunRecord::now()}}};
+               job.write();
+               const auto work = [](Context& c, const QJsonObject& a, RunRecord& job) {
+                   try {
+                       const QJsonObject result = varyLibrary(c, a, job);
+                       for (auto it = result.begin(); it != result.end(); ++it) if (it.key() != "library") job.rec[it.key()] = it.value();
+                       job.finish("done");
+                       return result;
+                   } catch (const std::exception& e) {
+                       job.finish(job.stopped() ? "stopped" : "failed", job.stopped() ? "" : e.what());
+                       throw;
+                   }
+               };
+               if (a["wait"].toBool(true)) return QJsonValue(work(c, a, job));
+               if (!c.jobs) c.jobs = std::make_shared<sim::Jobs>();
+               c.jobs->start(job.dir.string(), [work, a, job, file = c.workspace.file(), simulator = c.simulator](const std::atomic<bool>& cancel) mutable {
+                   job.cancel = &cancel;
+                   try {
+                       oadb::Workspace own = oadb::Workspace::load(file);
+                       Context mine{own, simulator};
+                       work(mine, a, job);
+                   } catch (const std::exception& e) {
+                       if (job.rec["state"] == "running") job.finish("failed", e.what());
+                   }
+               });
+               return QJsonValue(job.rec);
+           },
+           true});
     r.add({"lib_characterize",
-           "Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; "
+           "Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's, latch's or clock gate's setup, hold, recovery, removal and shortest pulses; "
            "then its power and each timing arc's "
            "delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference "
            "Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the "
            "function, the arcs with their tables and their differences from the reference, and the pins' capacitance.",
-           object({{"library", param("string", "the cell's library (pdk_install_cells)")}, {"cell", param("string", "a gate, flip-flop (scan too) or latch with a spice property")}},
+           object({{"library", param("string", "the cell's library (pdk_install_cells)")}, {"cell", param("string", "a gate, flip-flop (scan too), latch or clock gate with a spice property")}},
                   {{"view", param("string", "an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, "
                                              "which counts every transistor's diffusions whole")},
                    {"wiring", param("boolean", "with view: its wiring capacitance too (default true)")},

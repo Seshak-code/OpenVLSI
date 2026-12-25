@@ -76,7 +76,7 @@ QString apiReference(Session& session) {
         {"editor_", "Editors (*app*)"}, {"netlist", "Simulation"}, {"simulate", "Simulation"}, {"results_", "Simulation"}, {"wave_", "Simulation"}, {"waveform_", "Waveform viewer (*app*)"},
         {"ade_view_", "ADE Explorer (*app*)"}, {"ade_", "ADE"}, {"verifier_view_", "ADE Verifier's window (*app*)"}, {"verifier_", "ADE Verifier"}, {"pdk_", "PDKs"},
         {"layout_view_", "Layout viewer (*app*)"}, {"layout_", "Layout"}, {"flow_view", "Implement (*app*)"}, {"flow_open_", "Implement (*app*)"}, {"flow_explore_view", "Implement (*app*)"}, {"flow_", "Implement"},
-        {"dft_view", "Test (*app*)"}, {"dft_", "Manufacturing test"}, {"formal_view", "Verify (*app*)"}, {"formal_", "Formal verification"}, {"lib_", "Characterization"}, {"job", "Jobs"}, {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
+        {"dft_view", "Test (*app*)"}, {"dft_", "Manufacturing test"}, {"formal_view", "Verify (*app*)"}, {"formal_", "Formal verification"}, {"lib_", "Characterization"}, {"job", "Jobs"}, {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"coverage_view", "Test (*app*)"}, {"floorplan_view", "Implement (*app*)"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
     std::map<QString, std::vector<const cmd::Command*>> grouped;
     std::vector<QString> order;
     for (const auto& [name, c] : byName) {
@@ -178,16 +178,21 @@ void addUiCommands(Session& session, Shell& shell) {
              sh->tabs()->setCurrentIndex(at);
              return QJsonValue(at);
          }});
-    add({"ui_tab_close", "Closes a tab, by its title, or the active one.", cmd::object({}, {{"title", cmd::param("string", "its title")}}),
+    const QJsonObject kDiscard = cmd::param("boolean", "let text go that was typed and not saved (default false: it is refused)");
+    add({"ui_tab_close", "Closes a tab, by its title, or the active one.", cmd::object({}, {{"title", cmd::param("string", "its title")}, {"discard", kDiscard}}),
          [sh](cmd::Context&, const QJsonObject& a) {
              int at = sh->tabs()->currentIndex();
              if (a.contains("title")) at = (int)sh->tabTitles().indexOf(a["title"].toString());
              if (at <= 0 || at >= sh->tabs()->count()) refuse("no such tab, or it is the start page");
-             sh->closeTabAt(at);
+             if (Shell::unsaved(sh->tabs()->widget(at)) && !a["discard"].toBool()) refuse("it holds text that is not saved: save it, or give discard");
+             sh->closeTabAt(at, a["discard"].toBool());
              return QJsonValue(true);
          }});
-    add({"ui_quit", "Quits the app, closing its windows as the menu does.", cmd::object({}),
-         [](cmd::Context&, const QJsonObject&) {
+    add({"ui_quit", "Quits the app, closing its windows as the menu does.", cmd::object({}, {{"discard", kDiscard}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             for (int k = 0; k < sh->tabs()->count(); ++k)
+                 if (Shell::unsaved(sh->tabs()->widget(k)) && !a["discard"].toBool()) refuse(sh->tabTitles()[k] + " holds text that is not saved: save it, or give discard");
+             sh->letGo(a["discard"].toBool());
              QMetaObject::invokeMethod(qApp, &QApplication::quit, Qt::QueuedConnection);
              return QJsonValue(true);
          }});
@@ -542,6 +547,12 @@ void addUiCommands(Session& session, Shell& shell) {
     add({"ade_view_run_plan", "Runs corners, then Monte Carlo when the setup has it, from an ADE Explorer.", viewParams(),
          [explorer](cmd::Context&, const QJsonObject& a) {
              explorer(a)->runPlan();
+             return QJsonValue(true);
+         }});
+    add({"ade_view_high_sigma", "Runs ade_high_sigma on an output from an ADE Explorer, in the background; the answer comes up in its Derivation pane.", viewParams({{"output", cmd::param("string", "the output's name")}}),
+         [explorer](cmd::Context&, const QJsonObject& a) {
+             AdeExplorer* e = explorer(a);
+             if (!e->highSigma(a["output"].toString())) throw std::runtime_error(e->status().toStdString());
              return QJsonValue(true);
          }});
     add({"ade_view_stop", "Stops an ADE Explorer's run.", viewParams(),

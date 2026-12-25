@@ -53,6 +53,9 @@ struct Library {
 };
 
 struct Trace { int net; bool inverted; };
+// The pins by which a register's data side reads its clock gate, and itself: neither is a pin of the cell, so neither has faults of its own
+const char *const kClockOn = "clock on", *const kKept = "what it holds";
+bool ownPin(const std::string& pin) { return pin != kClockOn && pin != kKept; }
 
 }  // namespace
 
@@ -97,7 +100,9 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
     static std::map<std::string, std::unique_ptr<Function>> functions;
     const auto function = [&](const std::string& key, const std::vector<std::string>& names, const std::function<bool(const std::map<std::string, bool>&)>& value) {
         std::lock_guard<std::mutex> lock(compiled);
-        auto& slot = functions[key];
+        std::string whole = key;  // and the pins it is of: one left open is not among them
+        for (const auto& n : names) whole += " " + n;
+        auto& slot = functions[whole];
         if (!slot) {
             if (names.size() > 10) throw std::runtime_error(key + " has " + std::to_string(names.size()) + " inputs: at most 10");
             slot = std::make_unique<Function>(compile(int(names.size()), [&](unsigned bits) {
@@ -113,6 +118,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
     std::map<int, int> netOf;  // Yosys's bit -> net
     const auto fresh = [&](const std::string& name) {
         c.nets.push_back(name);
+        if (!name.empty()) c.internal.insert(int(c.nets.size()) - 1);  // the netlist's have their names given later
         return int(c.nets.size()) - 1;
     };
     int constant[2] = {-1, -1};
@@ -156,6 +162,53 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
         }
     }
 
+    // The clock gates, and the buffers a gated clock goes through to its registers
+    struct Gated { int clock, on; };
+    std::map<int, Gated> gatedBy;                 // a gated clock's net
+    std::map<int, std::pair<int, bool>> through;  // a buffer's or an inverter's output net -> its input's, and whether it inverts
+    {
+        const QJsonObject all = module["cells"].toObject();
+        for (auto it = all.begin(); it != all.end(); ++it) {
+            const QJsonObject cell = it.value().toObject(), joined = cell["connections"].toObject();
+            const std::string type = str(cell["type"].toString()), instance = str(it.key());
+            const flow::LibGroup* k = kind(type);
+            if (!k) continue;
+            const auto at = [&](const std::string& pin) -> int {
+                const QJsonArray bits = joined[QString::fromStdString(pin)].toArray();
+                return bits.isEmpty() ? -1 : net(bits[0]);
+            };
+            Circuit::ClockGate g{type, "", "", "", ""};
+            std::string in, out, does;
+            int ins = 0, outs = 0;
+            for (const auto& p : k->groups) {
+                if (p.type != "pin") continue;
+                const auto is = [&](const char* attr) { return p.attrs.count(attr) && p.attrs.at(attr) == "true"; };
+                if (is("clock_gate_clock_pin")) g.clock = p.arg;
+                if (is("clock_gate_enable_pin")) g.enable = p.arg;
+                if (is("clock_gate_test_pin")) g.test = p.arg;
+                if (is("clock_gate_out_pin")) g.out = p.arg;
+                const std::string direction = p.attrs.count("direction") ? p.attrs.at("direction") : "";
+                if (direction == "input") ++ins, in = p.arg;
+                if (direction == "output") ++outs, out = p.arg, does = p.attrs.count("function") ? p.attrs.at("function") : "";
+            }
+            if (k->attrs.count("clock_gating_integrated_cell")) {
+                if (k->attrs.at("clock_gating_integrated_cell").rfind("latch_posedge", 0) != 0 || g.clock.empty() || g.enable.empty() || g.out.empty()) throw std::invalid_argument(instance + " (" + type + ") is a clock gate of a kind not tested yet");
+                if (at(g.out) < 0) continue;
+                Gate on;
+                on.instance = instance, on.cell = type, on.pin = g.out;
+                on.in = {at(g.enable)}, on.pins = {g.enable};
+                if (!g.test.empty() && at(g.test) >= 0) on.in.push_back(at(g.test)), on.pins.push_back(g.test);
+                on.function = function(on.in.size() == 2 ? "or" : "same", on.in.size() == 2 ? std::vector<std::string>{"A", "B"} : std::vector<std::string>{"A"}, [](const auto& of) { return std::any_of(of.begin(), of.end(), [](const auto& x) { return x.second; }); });
+                on.out = fresh(instance + ".on");
+                c.gates.push_back(on);
+                gatedBy[at(g.out)] = {at(g.clock), on.out};
+                if (std::none_of(c.clockGates.begin(), c.clockGates.end(), [&](const auto& x) { return x.cell == type; })) c.clockGates.push_back(g);
+            } else if (ins == 1 && outs == 1 && !does.empty() && at(in) >= 0 && at(out) >= 0) {
+                through[at(out)] = {at(in), flow::logic(does, {{in, false}})};
+            }
+        }
+    }
+
     struct Clocked { int clock; bool rises; int enable; bool enableHigh; struct Reset { int net; bool acts, sets; }; std::vector<Reset> asynchronous; };  // a reset: its net, the level that acts, what it leaves
     std::vector<Clocked> clocked;
     std::string unscanned;
@@ -183,6 +236,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
         for (const auto& g : k->groups) {
             if (g.type == "ff") ff = &g;
             if (g.type == "test_cell") scan = &g;
+            if (g.type == "statetable" && k->attrs.count("clock_gating_integrated_cell")) continue;
             if (g.type == "latch" || g.type == "statetable") throw std::invalid_argument(instance + " (" + type + ") is a latch or a clock gate: patterns are for scan registers and gates yet");
             wide = wide || g.type == "bus" || g.type == "bundle";
             if (g.type != "pin") continue;
@@ -193,6 +247,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
                 if (g.attrs.count("function")) functionOf[g.arg] = g.attrs.at("function");
             }
         }
+        if (k->attrs.count("clock_gating_integrated_cell")) continue;  // read above
         if (ff) {
             const auto literal = [&](const char* attr) -> std::pair<std::string, bool> {  // the pin, and the level at which it acts
                 if (!ff->attrs.count(attr)) return {"", true};
@@ -242,9 +297,19 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
                 }
             const std::string nextState = ff->attrs.at("next_state");
             if (std::regex_search(nextState, std::regex("\\b" + state + "\\b"))) next.in.push_back(r.q), pins.push_back(state);
-            next.function = function(type + " next", pins, [&](const std::map<std::string, bool>& of) {
+            // behind a clock gate, perhaps through buffers: it takes its data while the gate is on, and else what it has
+            int source = at(clock.first);
+            bool turned = false;
+            for (auto b = through.find(source); b != through.end() && !gatedBy.count(source); b = through.find(source)) source = b->second.first, turned = turned != b->second.second;
+            const auto gate = gatedBy.find(source);
+            if (gate != gatedBy.end()) {
+                next.in.push_back(gate->second.on), pins.push_back(kClockOn);
+                next.in.push_back(r.q), pins.push_back(kKept);
+            }
+            next.function = function(type + (gate == gatedBy.end() ? " next" : " next, gated"), pins, [&](const std::map<std::string, bool>& of) {
                 if (!clear.first.empty() && of.count(clear.first) && of.at(clear.first) == clear.second) return false;
                 if (!preset.first.empty() && of.count(preset.first) && of.at(preset.first) == preset.second) return true;
+                if (of.count(kClockOn) && !of.at(kClockOn)) return of.at(kKept);
                 return flow::logic(nextState, of);
             });
             next.pins = pins;
@@ -252,7 +317,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
             c.gates.push_back(next);
             r.scanIn = at(scanIn);
             r.clockRises = clock.second;
-            Clocked w{at(clock.first), clock.second, at(scanEnable), true, {}};
+            Clocked w{gate == gatedBy.end() ? at(clock.first) : gate->second.clock, gate == gatedBy.end() ? clock.second : clock.second != turned, at(scanEnable), true, {}};
             if (!preset.first.empty() && at(preset.first) >= 0) w.asynchronous.push_back({at(preset.first), preset.second, true});
             if (!clear.first.empty() && at(clear.first) >= 0) w.asynchronous.push_back({at(clear.first), clear.second, false});  // the clear wins, so it is last
             c.registers.push_back(r);
@@ -448,13 +513,224 @@ std::vector<Fault> faultsOf(const Circuit& c) {
         if (readers > 1)
             for (const int r : std::set<int>(c.readers[n].begin(), c.readers[n].end()))
                 for (size_t k = 0; k < c.gates[size_t(r)].in.size(); ++k)
-                    if (c.gates[size_t(r)].in[k] == int(n)) both(int(n), r, int(k));
+                    if (c.gates[size_t(r)].in[k] == int(n) && ownPin(c.gates[size_t(r)].pins[k])) both(int(n), r, int(k));
     }
     for (const auto& r : c.registers) both(c.clock, c.driver[size_t(r.next)], -2, Fault::chain);  // each clock pin
     return out;
 }
 
+namespace {
+
+const Function& siteFunction() {  // of (now, before, 1, 0): now; with the 1 at 0, now AND before; with the 0 at 1, now OR before
+    static const Function f = compile(4, [](unsigned b) { const bool now = b & 1, before = b & 2, rises = b & 4, falls = b & 8; return (now && (before || rises)) || (before && falls); });
+    return f;
+}
+
+void inOrder(Circuit& two) {  // its gates by level, and who drives and reads each net
+    std::vector<int> level(two.nets.size(), 0);
+    for (Gate& g : two.gates) {
+        g.level = 0;
+        for (const int n : g.in) g.level = std::max(g.level, level[(size_t)n] + 1);
+        level[(size_t)g.out] = g.level;
+    }
+    std::stable_sort(two.gates.begin(), two.gates.end(), [](const Gate& a, const Gate& b) { return a.level < b.level; });
+    two.driver.assign(two.nets.size(), -1);
+    two.readers.assign(two.nets.size(), {});
+    two.shiftPath.assign(two.gates.size(), false);
+    for (size_t k = 0; k < two.gates.size(); ++k) {
+        two.driver[(size_t)two.gates[k].out] = (int)k;
+        for (const int n : two.gates[k].in)
+            if (auto& to = two.readers[(size_t)n]; to.empty() || to.back() != (int)k) to.push_back((int)k);
+    }
+}
+
+}  // namespace
+
+Bridged bridges(const Circuit& c, const std::vector<std::pair<int, int>>& pairs) {
+    std::vector<std::pair<int, int>> pulls;
+    for (const auto& [a, b] : pairs) pulls.push_back({a, b}), pulls.push_back({b, a});
+    return bridgesOneWay(c, pulls);
+}
+
+Bridged bridgesOneWay(const Circuit& c, const std::vector<std::pair<int, int>>& pulls) {
+    Bridged out;
+    Circuit& two = out.circuit;
+    two = c;
+    const auto fresh = [&](const std::string& name) { two.nets.push_back(name); return (int)two.nets.size() - 1; };
+    const int one = fresh("(1)"), zero = fresh("(0)");
+    for (const auto& [n, level] : {std::pair{one, true}, {zero, false}}) two.inputs.push_back(n), two.inputName[n] = two.nets[(size_t)n], two.held[n] = level;
+
+    // what a net leads to, through the gates and the sites added so far
+    std::vector<std::vector<int>> to(c.nets.size());
+    for (const Gate& g : c.gates)
+        for (const int n : g.in) to[(size_t)n].push_back(g.out);
+    const auto original = to;
+    const auto leads = [](const std::vector<std::vector<int>>& graph, int from, int target) {
+        std::vector<char> seen(graph.size(), 0);
+        std::vector<int> at{from};
+        while (!at.empty()) {
+            const int n = at.back();
+            at.pop_back();
+            if (n == target) return true;
+            if (seen[(size_t)n]) continue;
+            seen[(size_t)n] = 1;
+            at.insert(at.end(), graph[(size_t)n].begin(), graph[(size_t)n].end());
+        }
+        return false;
+    };
+    std::vector<char> dark(c.nets.size(), 0);  // nothing of what a pattern sets reaches it: the clock behind a gate
+    for (size_t n = 0; n < c.nets.size(); ++n)
+        dark[n] = c.driver[n] < 0 && std::find(c.inputs.begin(), c.inputs.end(), int(n)) == c.inputs.end() && std::none_of(c.registers.begin(), c.registers.end(), [&](const Register& r) { return r.q == int(n); });
+    for (const Gate& g : c.gates) dark[(size_t)g.out] = !g.in.empty() && std::all_of(g.in.begin(), g.in.end(), [&](int n) { return dark[(size_t)n]; });
+    const auto carried = [&](int n) {  // by the chain test, or nothing a pattern sets
+        if (dark[(size_t)n]) return true;
+        const int d = c.driver[(size_t)n];
+        return n == c.clock || c.held.count(n) || c.internal.count(n) || (d >= 0 && c.shiftPath[(size_t)d]);
+    };
+    std::vector<int> after(c.nets.size());  // a net as its readers see it, behind its sites
+    std::iota(after.begin(), after.end(), 0);
+    struct Site { int out; Fault at; };
+    std::vector<Site> sites;
+    for (const auto& [net, other] : pulls) {
+        if (net == other || carried(net) || carried(other)) {
+            out.carriers += 2;
+        } else if (leads(original, net, other)) {
+            out.loops += 2;
+        } else if (leads(to, net, other)) {
+            out.later.push_back({net, other});
+        } else {
+            to[(size_t)other].push_back(net);
+            Gate g;
+            g.instance = c.nets[(size_t)net] + "|" + c.nets[(size_t)other], g.pin = "bridge", g.function = &siteFunction();
+            g.in = {after[(size_t)net], other, one, zero}, g.pins = {"now", "other", "low", "high"};
+            g.out = after[(size_t)net] = fresh(c.nets[(size_t)net]);
+            two.gates.push_back(g);
+            Fault f;
+            f.net = net, f.other = other;
+            sites.push_back({g.out, f});
+        }
+    }
+    for (size_t k = 0; k < c.gates.size(); ++k)
+        if (!c.shiftPath[k])
+            for (size_t i = 0; i < two.gates[k].in.size(); ++i)
+                if (ownPin(two.gates[k].pins[i])) two.gates[k].in[i] = after[(size_t)two.gates[k].in[i]];  // what a register holds inside is not its wire
+    for (int& n : two.outputs) n = after[(size_t)n];
+    for (int& n : two.swallowed) n = after[(size_t)n];
+    // drivers first: a site reads what is made before and after it
+    std::vector<std::vector<size_t>> reads(two.nets.size());
+    std::vector<int> waits(two.gates.size(), 0);
+    std::vector<char> made(two.nets.size(), 1);
+    for (const Gate& g : two.gates) made[(size_t)g.out] = 0;
+    std::vector<size_t> ready;
+    for (size_t k = 0; k < two.gates.size(); ++k) {
+        for (const int n : two.gates[k].in)
+            if (!made[(size_t)n]) ++waits[k], reads[(size_t)n].push_back(k);
+        if (!waits[k]) ready.push_back(k);
+    }
+    std::vector<Gate> ordered;
+    for (size_t at = 0; at < ready.size(); ++at) {
+        ordered.push_back(two.gates[ready[at]]);
+        for (const size_t r : reads[(size_t)two.gates[ready[at]].out])
+            if (!--waits[r]) ready.push_back(r);
+    }
+    if (ordered.size() != two.gates.size()) throw std::logic_error("the bridges make a loop");
+    two.gates = std::move(ordered);
+    inOrder(two);
+    for (const Site& s : sites)
+        for (const bool high : {false, true}) {
+            Fault f;
+            f.net = high ? zero : one, f.gate = two.driver[(size_t)s.out], f.input = high ? 3 : 2, f.stuck = high;
+            out.faults.push_back(f);
+            out.sites.push_back(s.at);
+            out.sites.back().stuck = high;
+        }
+    return out;
+}
+
+AtSpeed atSpeed(const Circuit& c) {
+    AtSpeed out;
+    Circuit& two = out.circuit;
+    const int N = (int)c.nets.size();
+    two.nets = c.nets;  // the first clock's, then the second's as their gates give them; behind a site, a net of its own
+    for (const auto& n : c.nets) two.nets.push_back(n);
+    const auto fresh = [&](const std::string& name) { two.nets.push_back(name); return (int)two.nets.size() - 1; };
+    two.inputs = c.inputs, two.inputName = c.inputName, two.held = c.held;
+    two.clock = c.clock, two.scanEnable = c.scanEnable, two.scanEnableHigh = c.scanEnableHigh;
+    const int one = fresh("(1)"), zero = fresh("(0)");
+    for (const auto& [n, level] : {std::pair{one, true}, {zero, false}}) two.inputs.push_back(n), two.inputName[n] = two.nets[(size_t)n], two.held[n] = level;
+    static const Function same = compile(1, [](unsigned b) { return b & 1; });
+
+    struct Site { int out; Fault at; };
+    std::vector<Site> sites;
+    const auto site = [&](int now, int before, const std::string& name, Fault at) {  // the net that is read from there on
+        Gate g;
+        g.instance = name, g.pin = "slow", g.function = &siteFunction();
+        g.in = {now, before, one, zero}, g.pins = {"now", "before", "rises", "falls"};
+        g.out = fresh(name);
+        two.gates.push_back(g);
+        sites.push_back({g.out, at});
+        return g.out;
+    };
+    const auto place = [&](int net, int gate, int input) { Fault f; f.net = net, f.gate = gate, f.input = input; return nameOf(c, f).substr(0, nameOf(c, f).find(" stuck")); };
+    std::vector<int> ports((size_t)N, 0), after((size_t)N);  // after: a net at the second clock, behind its site
+    for (const int o : c.outputs) ++ports[(size_t)o];
+    for (int n = 0; n < N; ++n) after[(size_t)n] = N + n;
+    for (const int n : c.inputs) after[(size_t)n] = n;  // the tester holds them
+    for (Gate g : c.gates) two.gates.push_back(g);  // the first clock
+    const auto stem = [&](int n) {
+        const int d = c.driver[(size_t)n];
+        const bool shifts = d >= 0 && c.shiftPath[(size_t)d], constant = d >= 0 && c.gates[(size_t)d].in.empty();  // a tie: it never moves
+        if (shifts || constant || c.readers[(size_t)n].empty()) return;
+        Fault f;
+        f.net = n;
+        after[(size_t)n] = site(N + n, n, place(n, -1, -1), f);
+    };
+    for (const auto& r : c.registers) {
+        Gate g;
+        g.instance = r.instance, g.pin = "held", g.function = &same, g.in = {r.next}, g.pins = {"D"}, g.out = N + r.q;
+        two.gates.push_back(g);
+        stem(r.q);
+    }
+    for (size_t k = 0; k < c.gates.size(); ++k) {
+        Gate g = c.gates[k];
+        const bool data = g.pin == "next";
+        const auto r = data ? std::find_if(c.registers.begin(), c.registers.end(), [&](const Register& x) { return x.next == g.out; }) : c.registers.end();
+        for (size_t i = 0; i < g.in.size(); ++i) {
+            const int n = g.in[i], d = c.driver[(size_t)n];
+            g.in[i] = after[(size_t)n];
+            const bool register_ = std::any_of(c.registers.begin(), c.registers.end(), [&](const Register& x) { return x.q == n; });
+            if (!ownPin(g.pins[i]) || (d < 0 && !register_) || (d >= 0 && (c.shiftPath[(size_t)d] || c.gates[(size_t)d].in.empty())) || c.shiftPath[k]) continue;  // an input, a memory's output, the scan's
+            if (c.readers[(size_t)n].size() + (size_t)ports[(size_t)n] < 2 || (data && r != c.registers.end() && r->scanIn == n)) continue;  // one reader: the net's own site; a scan input is not read then
+            Fault f;
+            f.net = n, f.gate = (int)k, f.input = (int)i;
+            g.in[i] = site(after[(size_t)n], n, place(n, (int)k, (int)i), f);
+        }
+        g.out += N;
+        two.gates.push_back(g);
+        if (!data) stem(c.gates[k].out);
+    }
+    for (Register r : c.registers) r.next += N, two.registers.push_back(r);  // loaded before the first clock, seen after the second
+    for (const int n : c.unknown) two.unknown.push_back(n), two.unknown.push_back(N + n);
+    for (const int n : c.swallowed) two.swallowed.push_back(after[(size_t)n]);
+
+    inOrder(two);
+    for (const Site& s : sites)
+        for (const bool falls : {false, true}) {
+            Fault f;
+            f.net = falls ? zero : one, f.gate = two.driver[(size_t)s.out], f.input = falls ? 3 : 2, f.stuck = falls;
+            out.faults.push_back(f);
+            out.sites.push_back(s.at);
+            out.sites.back().stuck = falls;
+        }
+    return out;
+}
+
 std::string nameOf(const Circuit& c, const Fault& f) {
+    if (f.gate >= 0 && c.gates[size_t(f.gate)].pin == "slow") return c.gates[size_t(f.gate)].instance + (f.stuck ? " slow to fall" : " slow to rise");
+    if (f.gate >= 0 && c.gates[size_t(f.gate)].pin == "bridge") {
+        const std::string& both = c.gates[size_t(f.gate)].instance;
+        return both.substr(0, both.find('|')) + " pulled to " + (f.stuck ? "1" : "0") + " by " + both.substr(both.find('|') + 1);
+    }
     const std::string at = f.stuck ? " stuck at 1" : " stuck at 0";
     if (f.gate >= 0) {
         const Gate& g = c.gates[size_t(f.gate)];
@@ -989,7 +1265,7 @@ void expect(const Circuit& c, Pattern& p) {
 
 Result generate(const Circuit& c, const Options& o) {
     Result out;
-    out.faults = faultsOf(c);
+    out.faults = o.faults.empty() ? faultsOf(c) : o.faults;
     std::mt19937_64 random(o.seed);
     const auto stopped = [&] { return o.cancel && *o.cancel; };
     const auto say = [&](const std::string& what) { if (o.say) o.say(what); };
@@ -1103,6 +1379,7 @@ Result generate(const Circuit& c, const Options& o) {
     // What only the clock, scan enable, reset or scan data path carries, and no capture can show: a chain that does not shift shows it
     for (auto& f : out.faults) {
         if (f.state != Fault::untestable && f.state != Fault::aborted) continue;
+        if (f.gate >= 0 && (c.gates[size_t(f.gate)].pin == "slow" || c.gates[size_t(f.gate)].pin == "bridge")) continue;  // the chains shift too slowly to tell, or need not tell a short
         const int d = f.gate < 0 ? c.driver[size_t(f.net)] : -1;
         const bool port = f.net == c.scanEnable || (c.held.count(f.net) > 0) || std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& k) { return k.in == f.net; });
         bool pin = false;  // a register's own scan or reset pin
@@ -1133,7 +1410,8 @@ Result generate(const Circuit& c, const Options& o) {
     return out;
 }
 
-Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault) {
+Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault, double periodNs) {
+    const bool fast = periodNs > 0;
     const size_t R = c.registers.size(), I = c.inputs.size(), O = c.outputs.size();
     size_t longest = 0;
     for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
@@ -1185,7 +1463,21 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
       << "  reg [2*R+I+O-1:0] pattern [0:N];\n  reg [R-1:0] state, capture, was;\n  reg [I-1:0] inputs;\n  reg [O-1:0] outputs;\n  integer n, t, k, bad = 0;\n"
       << "  localparam IDLE = 1'b" << (c.registers[0].clockRises ? 0 : 1) << ";\n"
       << "  task wrong(input integer at, input [8*24:1] what); begin bad = bad + 1; " << (fault ? "$display(\"FAIL at once\"); $finish; " : "") << "if (bad <= 10) $display(\"mismatch: %0s %0d, pattern %0d\", what, at, n); end endtask\n"
-      << "  task pulse; begin #5 clock = !IDLE; #5 clock = IDLE; end endtask\n"
+      << "  task pulse; begin #5 clock = !IDLE; #5 clock = IDLE; end endtask\n";
+    const auto inside = [&](int n) {  // a net by its name in the netlist
+        const std::string net = c.nets[size_t(n)];
+        const size_t b = net.rfind('[');
+        const bool bus = b != std::string::npos && (c.inputName.count(n) || std::any_of(c.outputs.begin(), c.outputs.end(), [&](int o) { return o == n; }));
+        return "dut." + (bus ? net : "\\" + net + " ");
+    };
+    const std::string faulty = fault ? inside(fault->net) : "", level = fault ? std::string(" = 1'b") + (fault->stuck ? "1" : "0") : "";
+    const bool bridge = fault && fault->other >= 0;
+    if (fast) {  // launch and capture a clock period apart: a fault holds its net at the old value over the second, when that is what it is slow to leave
+        v << "  localparam real PERIOD = " << periodNs << ";  // ns, from launch to capture\n  reg old;\n  task at_speed; begin\n    #5 ";
+        if (fault) v << "old = " << faulty << "; if (old === 1'b" << fault->stuck << ") force " << faulty << " = 1'b" << fault->stuck << ";\n    ";
+        v << "clock = !IDLE; #(PERIOD / 2) clock = IDLE; #(PERIOD / 2) clock = !IDLE; #5 clock = IDLE;\n" << (fault ? "    release " + faulty + ";\n" : "") << "  end endtask\n";
+    }
+    v
       << "  // in goes state, out comes what the registers held: checked against was where that is known\n  task shift; begin\n    in[" << enable << "] = 1'b" << c.scanEnableHigh << ";\n    for (t = 0; t < LONGEST; t = t + 1) begin\n";
     for (const auto& ch : c.chains) {
         const size_t L = ch.registers.size(), pin = indexOf(ch.in);
@@ -1203,12 +1495,7 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
         v << "      endcase\n";
     }
     v << "      pulse;\n    end\n    in[" << enable << "] = 1'b" << !c.scanEnableHigh << ";\n  end endtask\n  initial begin\n    $readmemb(\"patterns.mem\", pattern, 0, N - 1);\n    n = -1; clock = IDLE; in = 0; was = {R{1'bx}};\n";
-    if (fault) {
-        std::string net = c.nets[size_t(fault->net)];
-        const size_t b = net.rfind('[');
-        const bool bus = b != std::string::npos && (c.inputName.count(fault->net) || std::any_of(c.outputs.begin(), c.outputs.end(), [&](int o) { return o == fault->net; }));
-        v << "    force dut." << (bus ? net : "\\" + net + " ") << " = 1'b" << fault->stuck << ";\n";
-    }
+    if (fault && !fast && !bridge) v << "    force " << faulty << " = 1'b" << fault->stuck << ";\n";
     for (const auto& [net, level] : c.held) v << "    in[" << indexOf(net) << "] = 1'b" << level << ";\n";
     v << "    // the chains alone: what goes in comes out\n    for (k = 0; k < R; k = k + 1) state[k] = (k / 2) % 2;\n    shift;\n    was = state; state = ~state;\n    shift;\n";
     std::string resets, after;
@@ -1217,10 +1504,126 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
     if (!resets.empty())
         v << "    // the resets: every register they set or clear, from the other value\n    was = state; state = " << vector(R, [&](size_t k) { return c.registers[k].resetsTo == 1 ? '0' : '1'; }) << ";\n    shift;\n    #5 " << resets << "#5 " << after
           << "\n    was = " << vector(R, [&](size_t k) { return c.registers[k].resetsTo < 0 ? '1' : char('0' + c.registers[k].resetsTo); }) << ";\n    state = 0;\n    shift;\n";
-    v << "    was = {R{1'bx}};\n    for (n = 0; n < N; n = n + 1) begin\n      {state, inputs, outputs, capture} = pattern[n];\n      shift;\n      in = inputs;\n      #4 for (k = 0; k < O; k = k + 1) if (outputs[k] !== 1'bx && out[k] !== outputs[k]) wrong(k, \"output\");\n"
-      << "      pulse;\n      was = capture;\n    end\n    state = 0;\n    shift;\n    if (bad == 0) $display(\"PASS %0d patterns\", N); else $display(\"FAIL %0d mismatches\", bad);\n    $finish;\n  end\nendmodule\n";
+    v << "    was = {R{1'bx}};\n    for (n = 0; n < N; n = n + 1) begin\n      {state, inputs, outputs, capture} = pattern[n];\n      shift;\n      in = inputs;\n      #4 " << (bridge ? "if (" + inside(fault->other) + " ===" + level.substr(2) + ") force " + faulty + level + ";\n      #4 " : std::string()) << "for (k = 0; k < O; k = k + 1) if (outputs[k] !== 1'bx && out[k] !== outputs[k]) wrong(k, \"output\");\n"
+      << "      " << (fast ? "at_speed" : bridge ? "#5 clock = !IDLE; #1 release " + faulty + "; #4 clock = IDLE" : std::string("pulse")) << ";\n      was = capture;\n    end\n    state = 0;\n    shift;\n    if (bad == 0) $display(\"PASS %0d patterns\", N); else $display(\"FAIL %0d mismatches\", bad);\n    $finish;\n  end\nendmodule\n";
     out.verilog = v.str();
     return out;
+}
+
+std::string stil(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, double periodNs) {
+    size_t longest = 0;
+    for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
+    std::vector<size_t> pins;  // the inputs but the clock
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (c.inputs[k] != c.clock) pins.push_back(k);
+    const auto quoted = [](const std::string& name) { return "\"" + name + "\""; };
+    const auto input = [&](int net) { return quoted(c.inputName.at(net)); };
+    const auto output = [&](int k) { return quoted(c.outputName.at(k)); };
+    const auto expected = [](int8_t v) { return v < 0 ? 'X' : v ? 'H' : 'L'; };
+    const std::string clock = input(c.clock), enable = input(c.scanEnable), idle = c.registers[0].clockRises ? "0" : "1", unseen(c.outputs.size(), 'X');
+    std::ostringstream o;
+    o << "STIL 1.0;\nHeader {\n  Title \"Scan patterns for " << top << "\";\n  Source \"OpenVLSI\";\n}\nSignals {\n";
+    for (const int n : c.inputs) {
+        const bool scan = std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& ch) { return ch.in == n; });
+        o << "  " << input(n) << " In" << (scan ? " { ScanIn; }\n" : ";\n");
+    }
+    for (size_t k = 0; k < c.outputs.size(); ++k) {
+        const bool scan = std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& ch) { return ch.out == int(k); });
+        o << "  " << output(int(k)) << " Out" << (scan ? " { ScanOut; }\n" : ";\n");
+    }
+    o << "}\nSignalGroups {\n  \"_pi\" = '";
+    for (size_t k = 0; k < pins.size(); ++k) o << (k ? " + " : "") << input(c.inputs[pins[k]]);
+    o << "';\n  \"_po\" = '";
+    for (size_t k = 0; k < c.outputs.size(); ++k) o << (k ? " + " : "") << output(int(k));
+    o << "';\n}\nTiming {\n";
+    // inputs change at the start of a cycle, outputs are looked at before the clock's edge
+    const auto table = [&](const char* name, double period, double look, double lead, double trail) {
+        const char *off = c.registers[0].clockRises ? "D" : "U", *on = c.registers[0].clockRises ? "U" : "D";
+        o << "  WaveformTable \"" << name << "\" {\n    Period '" << period << "ns';\n    Waveforms {\n      \"_pi\" { 01 { '0ns' D/U; } }\n      " << clock << " { 01 { '0ns' D/U; } P { '0ns' " << off << "; '" << lead << "ns' " << on << "; '" << trail << "ns' " << off
+          << "; } }\n      \"_po\" { LHX { '0ns' X; '" << look << "ns' L/H/X; } }\n    }\n  }\n";
+    };
+    table("scan", 100, 40, 50, 75);
+    if (periodNs > 0) table("at_speed", periodNs, periodNs / 8, periodNs / 4, periodNs * 3 / 4);
+    o << "}\nScanStructures {\n";
+    for (size_t k = 0; k < c.chains.size(); ++k) {
+        const auto& ch = c.chains[k];
+        o << "  ScanChain \"chain" << k << "\" {\n    ScanLength " << ch.registers.size() << ";\n    ScanIn " << input(ch.in) << ";\n    ScanOut " << output(ch.out) << ";\n    ScanMasterClock " << clock << ";\n    ScanCells";
+        bool was = false;  // a ! where what is shifted is inverted on the way
+        for (size_t r = 0; r < ch.registers.size(); ++r) {
+            o << "\n     " << (ch.inverted[r] != was ? " !" : "") << " " << quoted(c.registers[size_t(ch.registers[r])].instance);
+            was = ch.inverted[r];
+        }
+        o << (ch.outInverted ? "\n      !" : "") << ";\n  }\n";
+    }
+    o << "}\nPatternBurst \"test\" { PatList { \"patterns\"; } }\nPatternExec { PatternBurst \"test\"; }\nProcedures {\n  \"load_unload\" {\n    W \"scan\";\n    V { " << enable << " = " << c.scanEnableHigh << "; " << clock << " = " << idle << "; \"_po\" = " << unseen
+      << "; }\n    Shift { V { " << clock << " = P;";
+    for (const auto& ch : c.chains) o << " " << input(ch.in) << " = #; " << output(ch.out) << " = #;";
+    o << " } }\n  }\n}\nPattern \"patterns\" {\n  W \"scan\";\n";
+
+    std::vector<int8_t> quiet(c.inputs.size(), 0);  // the inputs while only the chains and resets are tested
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (const auto it = c.held.find(c.inputs[k]); it != c.held.end()) quiet[k] = it->second;
+    const auto vector = [&](const std::vector<int8_t>& in, const std::string& out, const std::string& tick) {
+        o << "  V { \"_pi\" = ";
+        for (const size_t k : pins) o << char('0' + in[k]);
+        o << "; \"_po\" = " << out << "; " << clock << " = " << tick << "; }\n";
+    };
+    const size_t R = c.registers.size();
+    std::vector<int8_t> held(R, -1);  // what the registers hold now, as far as it is known: what the next load finds
+    const auto load = [&](const std::vector<int8_t>& state) {
+        o << "  Call \"load_unload\" {";
+        for (const auto& ch : c.chains) {
+            const size_t L = ch.registers.size();
+            std::string in(longest - L, '0'), out;  // the last register's first, both ways
+            for (size_t k = L; k-- > 0;) {
+                const size_t r = size_t(ch.registers[k]);
+                in += char('0' + (state[r] ^ int(ch.inverted[k])));
+                const bool away = ch.inverted.back() != ch.inverted[k] != ch.outInverted;
+                out += expected(held[r] < 0 ? held[r] : int8_t(held[r] ^ int(away)));
+            }
+            o << " " << input(ch.in) << " = " << in << "; " << output(ch.out) << " = " << out << std::string(longest - L, 'X') << ";";
+        }
+        o << " }\n";
+        held = state;
+    };
+    const auto each = [&](const std::function<int(size_t)>& of) {
+        std::vector<int8_t> v(R);
+        for (size_t k = 0; k < R; ++k) v[k] = int8_t(of(k));
+        return v;
+    };
+    vector(quiet, unseen, idle);
+    o << "  Ann {* the chains alone: what goes in comes out *}\n";
+    load(each([](size_t k) { return int(k / 2 % 2); }));
+    load(each([](size_t k) { return int(1 - k / 2 % 2); }));
+    std::vector<int8_t> reset = quiet;
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (c.held.count(c.inputs[k]) && c.inputs[k] != c.scanEnable) reset[k] = !reset[k];
+    if (reset != quiet) {
+        o << "  Ann {* the resets: every register they set or clear, from the other value *}\n";
+        load(each([&](size_t k) { return c.registers[k].resetsTo == 1 ? 0 : 1; }));
+        vector(quiet, unseen, idle);
+        vector(reset, unseen, idle);
+        vector(quiet, unseen, idle);
+        held = each([&](size_t k) { return c.registers[k].resetsTo < 0 ? 1 : c.registers[k].resetsTo; });
+    }
+    for (size_t n = 0; n < patterns.size(); ++n) {
+        const Pattern& p = patterns[n];
+        o << "  Ann {* pattern " << n << " *}\n";
+        load(p.state);
+        std::string out;
+        for (const int8_t v : p.outputs) out += expected(v);
+        if (periodNs > 0) {
+            vector(p.inputs, out, idle);
+            o << "  W \"at_speed\";\n  V { " << clock << " = P; \"_po\" = " << unseen << "; }\n  V { " << clock << " = P; }\n  W \"scan\";\n";
+        } else {
+            vector(p.inputs, out, "P");
+        }
+        held = p.capture;
+    }
+    o << "  Ann {* what the last one captured *}\n";
+    load(std::vector<int8_t>(R, 0));
+    o << "}\n";
+    return o.str();
 }
 
 }  // namespace dft

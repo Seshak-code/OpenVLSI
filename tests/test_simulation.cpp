@@ -5,6 +5,7 @@
 // simulator and a run outside the workspace.
 #include "cmd/registry.h"
 #include "oadb/oadb.h"
+#include "sim/veriloga.h"
 
 #include <QJsonDocument>
 
@@ -232,6 +233,38 @@ int main() {
     check(has(error("config_set", with(sc("cfgtb", "made"), {{"top", "sims/rload/symbol"}})), "not a schematic") && has(error("config_set", with(sc("cfgtb"), {{"viewList", QJsonArray{"spice"}}})), "not a config") &&
               has(error("config_set", with(sc("cfgtb", "made"), {{"viewList", QJsonArray{}}})), "at least one") && has(error("config_set", with(sc("cfgtb", "made"), {{"bindings", QJsonObject{{"rload", "spice"}}}})), "is not"),
           "config_set refuses a top that is no schematic, a view that is no config, an empty list and a binding that names no cell");
+    // ── one instance bound apart from its cell's others, at the top and below it. rload: 3k as spice, 2k by its schematic, 1k extracted ──
+    must("prop_set", {{"library", "sims"}, {"cell", "rload"}, {"view", "extracted"}, {"key", "ports"}, {"value", QJsonArray{"N", "P"}}});
+    schematic("nest");
+    for (auto [name, y] : {std::pair{"P", 300}, std::pair{"N", -300}}) must("pin_add", with(sc("nest"), {{"name", name}, {"direction", "inputOutput"}, {"x", -900}, {"y", y}}));
+    inst("nest", "X1", "rload", 0, 400, {"m", "P"}, {}, "sims");
+    inst("nest", "X2", "rload", 0, -400, {"N", "m"}, {}, "sims");
+    must("symbol_generate", {{"library", "sims"}, {"cell", "nest"}});
+    for (const char* of : {"rload", "nest"}) {
+        const std::string cell = std::string("of_") + of;
+        schematic(cell.c_str());
+        inst(cell.c_str(), "V0", "vdc", 0, 0, {"gnd!", "in"}, {{"dc", "1"}});
+        inst(cell.c_str(), "J1", of, 1000, 600, {"a", "in"}, {}, "sims");
+        inst(cell.c_str(), "J2", of, 1000, -600, {"gnd!", "a"}, {}, "sims");
+    }
+    const auto half = [&](const char* cell, const QJsonObject& instances) {
+        must("config_set", with(sc(cell, "some"), {{"top", QString("sims/%1/schematic").arg(cell)}, {"viewList", QJsonArray{"schematic", "spice"}}, {"instances", instances}}));
+        const QJsonObject o = must("simulate", with(sc(cell, "some"), {{"cards", QJsonArray{".op"}}})).toObject()["plots"].toArray()[0].toObject();
+        return o["values"].toObject()[vec(o, "v(a)")].toDouble();
+    };
+    check(std::abs(half("of_rload", {}) - 0.5) < 1e-9 && std::abs(half("of_rload", {{"J1", "extracted"}}) - 2.0 / 3) < 1e-9 && std::abs(half("of_rload", {{"J1", "extracted"}, {"J2", "spice"}}) - 0.75) < 1e-9,
+          "one instance on its extraction, one on its primitive, and their cell's others where they were");
+    check(std::abs(half("of_nest", {{"J1/X1", "extracted"}}) - 4.0 / 7) < 1e-9 && std::abs(half("of_nest", {{"J1/X1", "extracted"}, {"J2/X1", "extracted"}, {"J2/X2", "spice"}}) - 4.0 / 7) < 1e-9,
+          "and one below another: a second subcircuit for the cell that holds it, as the first is still used");
+    const std::string bound = must("netlist", sc("of_nest", "some")).toString().toStdString();
+    check(has(bound, ".subckt nest__J1 N P\n") && has(bound, ".subckt nest__J2 N P\n") && has(bound, ".subckt rload__extracted N P\n") && must("config_get", sc("of_nest", "some")).toObject()["instances"].toObject().size() == 3,
+          "each named by where it is");
+    must("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J3", "extracted"}}}}));
+    const std::string nowhere = error("netlist", sc("of_nest", "some"));
+    must("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J1", "extracted"}}}}));
+    check(has(nowhere, "has no instance there") && has(error("netlist", sc("of_nest", "some")), "is bound to 'extracted'") && has(error("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J1/", "spice"}}}})), "is not"),
+          "a binding for an instance there is none of, to a view its cell lacks, and one that is no path are errors (" + nowhere + ")");
+
     must("view_create", {{"library", "sims"}, {"cell", "cfgtb"}, {"view", "blank"}, {"type", "config"}});
     check(must("config_get", sc("cfgtb", "blank")).toObject()["top"] == "" && must("config_get", sc("cfgtb", "blank")).toObject()["cells"].toArray().isEmpty() && has(error("netlist", sc("cfgtb", "blank")), "needs a top"),
           "a config with no top yet reads as empty, and still cannot be netlisted");
@@ -313,6 +346,51 @@ int main() {
           "results_get refuses a directory outside the simulations, and a missing plot");
     cmd::Context none{ws};
     check(!r.call(none, "simulate", with(sc("div"), {{"cards", QJsonArray{".op"}}})).ok, "no simulator is an error");
+
+    // ── Verilog-A: a block's behaviour as text, read, compiled and simulated beside its circuit ──
+    {
+        const auto refusal = [](const char* text) { try { sim::readVerilogA(text); return std::string(); } catch (const std::exception& e) { return std::string(e.what()); } };
+        const sim::VerilogA old = sim::readVerilogA("// module no(x);\n`include \"disciplines.vams\"\nmodule amp(inp, inn, out); /* ports */ input inp, inn; output out;\n electrical inp, inn, out;\n parameter real gain = 1k from (0:inf); parameter integer n = 2;\nanalog V(out) <+ gain * V(inp, inn);\nendmodule"),
+                             ansi = sim::readVerilogA("module r2(inout electrical a, b, input electrical c);\nparameter real r = 1;\nendmodule");
+        check(old.module == "amp" && old.ports.size() == 3 && old.ports[1].name == "inn" && old.ports[1].direction == "input" && old.ports[2].direction == "output" && old.parameters == std::vector<std::string>{"gain", "n"} &&
+                  ansi.ports.size() == 3 && ansi.ports[1].name == "b" && ansi.ports[1].direction == "inputOutput" && ansi.ports[2].direction == "input",
+              "a module's name, ports with their directions, and parameters, in the old form and the new");
+        check(has(refusal("analog V(a) <+ 1;"), "no module") && has(refusal("module m(a, b); input a; endmodule"), "port b") && has(refusal("module m(d); input [3:0] d; endmodule"), "bus"), "no module, a port with no direction, and a bus are said");
+        const char* text = "`include \"disciplines.vams\"\nmodule lowpass(in, out);\n  input in; output out; electrical in, out;\n  parameter real tau = 1u from (0:inf);\n  electrical x;\n  analog begin\n    I(x) <+ V(x) - V(in) + tau * ddt(V(x));\n    V(out) <+ V(x);\n  end\nendmodule\n";
+        must("cell_create", {{"library", "sims"}, {"cell", "lowpass"}});
+        const QJsonObject lp{{"library", "sims"}, {"cell", "lowpass"}};
+        if (sim::findOpenVaf().empty()) {
+            const QJsonObject saved = must("veriloga_set", with(lp, {{"source", text}})).toObject();
+            check(has(saved["errors"].toString().toStdString(), "OpenVAF") && must("veriloga_get", lp) == text, "without the compiler a text is saved, and says what is missing");
+            std::printf("  [SKIP] no OpenVAF here (OPENVAF, the PATH or ~/eda/bin): nothing compiled\n");
+        } else {
+            const QJsonObject bad = must("veriloga_set", with(lp, {{"source", QString(text).replace("tau * ddt", "tao * ddt")}})).toObject();
+            check(has(bad["errors"].toString().toStdString(), "'tao' was not found") && has(bad["errors"].toString().toStdString(), "line 7:"), "a wrong name comes back with its line: " + bad["errors"].toString().toStdString().substr(0, 90));
+            const QJsonObject good = must("veriloga_set", with(lp, {{"source", text}})).toObject();
+            check(good["errors"] == "" && good["ports"].toArray().size() == 2 && good["parameters"].toArray() == QJsonArray{"tau"}, "the right one compiles");
+            must("symbol_generate", with(lp, {{"from", "veriloga"}}));
+            // the same filter as an RC, both on one source: a step's answer
+            must("cell_create", {{"library", "sims"}, {"cell", "vatb"}});
+            must("view_create", with(sc("vatb"), {{"type", "schematic"}}));
+            const auto put = [&](const char* master, const char* name, int x, const QJsonObject& params, const std::map<QString, QString>& nets, const char* lib = "sims") {
+                must("instance_add", with(sc("vatb"), {{"master_library", lib}, {"master_cell", master}, {"name", name}, {"x", x}, {"y", 0}, {"params", params}}));
+                for (const auto& p : must("view_get", {{"library", lib}, {"cell", master}, {"view", "symbol"}}).toObject()["pins"].toArray())
+                    must("label_add", with(sc("vatb"), {{"name", nets.at(p.toObject()["name"].toString())}, {"x", x + p.toObject()["at"].toArray()[0].toInt()}, {"y", p.toObject()["at"].toArray()[1]}}));
+            };
+            put("lowpass", "F1", 0, {{"tau", "2u"}}, {{"in", "in"}, {"out", "va"}});
+            put("lowpass", "F2", 2000, {}, {{"in", "in"}, {"out", "va1"}});
+            must("cell_copy", {{"library", "prims"}, {"cell", "vdc"}, {"to", "vstep"}, {"to_library", "sims"}});
+            must("cell_prop_set", {{"library", "sims"}, {"cell", "vstep"}, {"key", "spice"}, {"value", QJsonObject{{"prefix", "V"}, {"template", "[|PLUS] [|MINUS] pulse(0 1 1u 1n 1n 1 2)"}}}});
+            put("vstep", "VS", -2000, {}, {{"PLUS", "in"}, {"MINUS", "gnd!"}});
+            const std::string deck = must("netlist", sc("vatb")).toString().toStdString();
+            check(has(deck, "NF1 in va lowpass_F1\n.model lowpass_F1 lowpass tau=2u") && has(deck, "NF2 in va1 lowpass_F2\n.model lowpass_F2 lowpass\n") && has(deck, ".osdi \""), "its instances are N elements, each on a model card with its parameters");
+            const QJsonObject run = must("simulate", with(sc("vatb"), {{"cards", QJsonArray{".tran 20n 6u"}}})).toObject();
+            const auto at = [&](const char* node, const char* t) { return must("wave_eval", {{"run", run["run"]}, {"expression", QString("value(VT(%1), %2)").arg(node, t)}}).toDouble(); };
+            check(std::abs(at("va", "3u") - (1 - std::exp(-1.0))) < 3e-3 && std::abs(at("va1", "3u") - (1 - std::exp(-2.0))) < 3e-3, "one and two time constants after a step: " + std::to_string(at("va", "3u")) + ", " + std::to_string(at("va1", "3u")));
+            must("instance_set_params", with(sc("vatb"), {{"instance", "F1"}, {"params", QJsonObject{{"q", "1"}}}}));
+            check(has(error("netlist", sc("vatb")), "no parameter q"), "a parameter the module has not is refused");
+        }
+    }
 
     fs::remove_all(dir);
     std::printf("%s (%d failure%s)\n", g_fail ? "FAILED" : "OK", g_fail, g_fail == 1 ? "" : "s");

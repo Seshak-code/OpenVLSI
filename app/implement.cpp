@@ -1,4 +1,5 @@
 #include "app/implement.h"
+#include "app/floorplan_view.h"
 
 #include "app/icons.h"
 #include "app/theme.h"
@@ -24,6 +25,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QCheckBox>
@@ -56,7 +58,7 @@ QColor stateColour(const QString& state) {
     if (state == "done") return t.pass;
     if (state == "running") return t.via;
     if (state == "failed" || state == "interrupted") return t.fail;
-    if (state == "stopped" || state == "unavailable") return t.warn;
+    if (state == "stopped" || state == "unavailable" || state == "not clean") return t.warn;
     return t.muted;
 }
 
@@ -210,9 +212,11 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     markers_ = new QPushButton("Show DRC markers", central);
     lvs_ = new QPushButton("Show LVS and ERC findings", central);
     timing_ = new QPushButton("Timing", central);
+    eco_ = new QPushButton("Change…", central);
+    eco_->setToolTip("A small change to the finished layout, as a new run: cells swapped, buffers put in, timing repaired to a margin (an ECO)");
     equivalence_ = new QPushButton("Check Equivalence", central);
     patterns_ = new QPushButton("Test Patterns", central);
-    patterns_->setToolTip("Makes the manufacturing test: patterns through the scan chains that show its stuck-at faults");
+    patterns_->setToolTip("Makes the manufacturing test: patterns through the scan chains that show nets stuck at 0 or 1, too slow for the clock, or shorted to a neighbour");
     patterns_->setVisible(false);
     equivalence_->setToolTip("Proves that the routed netlist does what the RTL says, for every input");
     power_ = new QPushButton("IR drop", central);
@@ -227,6 +231,10 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     top->addWidget(lvs_);
     top->addWidget(equivalence_);
     top->addWidget(patterns_);
+    floorplan_ = new QPushButton("Floorplan", central);
+    floorplan_->setToolTip("The die and where its memories stand: move them, size it, and build again");
+    top->addWidget(floorplan_);
+    top->addWidget(eco_);
     top->addWidget(timing_);
     top->addWidget(power_);
     top->addWidget(macro_);
@@ -267,7 +275,13 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     connect(lvs_, &QPushButton::clicked, this, [this] { emit showMarkersRequested(run_, "lvs"); });
     pipeline_->setToolTip("Click a finished stage to see the layout at that point");
     connect(pipeline_, &StagePipeline::stageClicked, this, [this](const QString& stage) { emit stageRequested(run_, stage); });
-    connect(patterns_, &QPushButton::clicked, this, [this] { emit patternsRequested(run_); });
+    auto* kinds = new QMenu(patterns_);
+    kinds->addAction("For stuck nets", this, [this] { emit patternsRequested(run_, "stuck"); })->setProperty("api", "dft_patterns");
+    kinds->addAction("For slow nets, at the run's clock", this, [this] { emit patternsRequested(run_, "transition"); })->setProperty("api", "dft_patterns");
+    kinds->addAction("For shorted neighbours, by the layout", this, [this] { emit patternsRequested(run_, "bridge"); })->setProperty("api", "dft_patterns");
+    patterns_->setMenu(kinds);
+    connect(floorplan_, &QPushButton::clicked, this, [this] { emit floorplanRequested(run_); });
+    connect(eco_, &QPushButton::clicked, this, [this] { emit ecoRequested(run_); });
     connect(equivalence_, &QPushButton::clicked, this, [this] { emit equivalenceRequested(run_); });
     connect(timing_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, true); });
     connect(power_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, false); });
@@ -278,7 +292,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
         reasons_->setText(QString("Made %1/%2: %3 pins, %4 standard cells. Place it from the library like any cell.").arg(o["library"].toString(), o["cell"].toString()).arg(o["pins"].toArray().size()).arg(o["standard_cells"].toDouble()));
         session_.call("editor_open", {{"library", o["library"]}, {"cell", o["cell"]}, {"view", "layout"}});
     });
-    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
+    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Floorplan", "floorplan_view"}, {"Change…", "flow_eco"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
 
     poll_ = new QTimer(this);
     poll_->setInterval(1000);
@@ -305,7 +319,7 @@ void FlowRunView::refresh() {
     const QJsonObject st = r.value.toObject();
     const QString state = st["state"].toString();
     const bool running = state == "running";
-    title_->setText(QString("%1 on %2, %3 ns clock").arg(run_, st["platform"].toString()).arg(st["clock_period_ns"].toDouble()));
+    title_->setText(QString("%1 on %2, %3 ns clock").arg(run_, st["platform"].toString()).arg(st["clock_period_ns"].toDouble()) + (st.contains("eco_of") ? ", changed from " + st["eco_of"].toString() : QString()));
     pipeline_->setStages(st["stages"].toArray());
     stop_->setVisible(running);
     patterns_->setVisible(st["scan_chains"].toInt() > 0);
@@ -387,6 +401,7 @@ void FlowRunView::fillReport(const QJsonObject& report) {
     lvs_->setVisible(hasGds && lvsDiffers);
     timing_->setEnabled(hasGds);
     equivalence_->setEnabled(hasGds);
+    eco_->setEnabled(hasGds);
     patterns_->setEnabled(hasGds);
     power_->setEnabled(hasGds);
     macro_->setEnabled(hasGds);
@@ -408,6 +423,7 @@ class NewRunDialog : public QDialog {
 public:
     NewRunDialog(Session& session, QWidget* parent) : QDialog(parent), session_(session) {
         setWindowTitle("New implementation run");
+        setMinimumWidth(680);  // the hints say what to type: whole
         auto* form = new QFormLayout(this);
         design_ = new QLineEdit(this);
         design_->setPlaceholderText("letters, digits and _");
@@ -470,6 +486,9 @@ public:
         scan_->setAccessibleName("Scan chains");
         scan_->setToolTip("Scan registers in this many chains, so that the finished chips can be tested (Test Patterns)");
         form->addRow("Scan chains", scan_);
+        gating_ = new QCheckBox("Stop the clock of registers while their enable is off", this);
+        gating_->setAccessibleName("Clock gating");
+        form->addRow("Clock gating", gating_);
         block_ = new QCheckBox("Build as a block, for other runs to place", this);
         block_->setAccessibleName("Build as a block");
         block_->setToolTip("Its wires, power grid and fill leave the top metals to the chip that places it");
@@ -477,6 +496,10 @@ public:
         blocks_ = new QLineEdit(this);
         blocks_->setPlaceholderText("runs built as blocks, to place where the Verilog has their modules: gcd/run.1 uart/run.3");
         form->addRow("Blocks", blocks_);
+        straps_ = new QLineEdit(this);
+        straps_->setPlaceholderText("the platform's; or width/pitch in µm by layer: TopMetal1=5/38 TopMetal2=5/38");
+        straps_->setAccessibleName("Power straps");
+        form->addRow("Power straps", straps_);
         settings_ = new QLineEdit(this);
         settings_->setPlaceholderText("more ORFS settings: PLACE_DENSITY=0.6 CORE_ASPECT_RATIO=1");
         form->addRow("Settings", settings_);
@@ -484,6 +507,12 @@ public:
         sweep_->setPlaceholderText("to compare: clock_period_ns=2,3,4 core_utilization=40,60 PLACE_DENSITY=0.6,0.7");
         sweep_->setToolTip("Lists of values: a run at every combination, side by side (flow_explore). They replace the clock period and utilization above.");
         form->addRow("Explore", sweep_);
+        budget_ = new QSpinBox(this);
+        budget_->setRange(0, 4096);
+        budget_->setSpecialValueText("every combination");
+        budget_->setAccessibleName("Runs");
+        budget_->setToolTip("At most this many of the combinations, each chosen by what the finished ones gave: towards the best trades of speed, area and energy");
+        form->addRow("Runs", budget_);
         for (auto [w, n] : std::initializer_list<std::pair<QWidget*, const char*>>{{design_, "Design"}, {top_, "Top module"}, {platform_, "Platform"}, {clock_, "Clock period"},
                                                                                 {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}, {sweep_, "Explore"}, {blocks_, "Blocks"}})
             w->setAccessibleName(n);
@@ -530,7 +559,14 @@ private:
                          {"clock_port", port_->text()}, {"core_utilization", util_->value()}, {"wait", false}};
         if (!settings.isEmpty()) args["settings"] = settings;
         if (scan_->value()) args["scan_chains"] = scan_->value();
+        if (gating_->isChecked()) args["clock_gating"] = true;
         if (block_->isChecked()) args["block"] = true;
+        QJsonObject grid;
+        if (!strapsFrom(straps_->text(), &grid)) {
+            error_->setText("Power straps are LAYER=width/pitch, a space between layers: TopMetal1=5/38");
+            return;
+        }
+        if (!grid.isEmpty()) args["power_grid"] = grid;
         if (const QStringList blocks = blocks_->text().split(' ', Qt::SkipEmptyParts); !blocks.isEmpty()) args["blocks"] = QJsonArray::fromStringList(blocks);
         QJsonObject sweep;
         for (const QString& one : sweep_->text().split(' ', Qt::SkipEmptyParts)) {
@@ -548,6 +584,7 @@ private:
             sweep[name] = values;
         }
         if (!sweep.isEmpty()) args["sweep"] = sweep;
+        if (!sweep.isEmpty() && budget_->value()) args["runs"] = budget_->value();
         const cmd::Result r = session_.call(sweep.isEmpty() ? "flow_run" : "flow_explore", args);
         if (!r.ok) {
             error_->setText(r.error);  // the form stays open, with what was wrong
@@ -560,6 +597,7 @@ private:
     QLineEdit* design_;
     QLineEdit* top_;
     QLineEdit* port_;
+    QLineEdit* straps_;
     QLineEdit* settings_;
     QLineEdit* sweep_;
     QLineEdit* path_;
@@ -567,6 +605,8 @@ private:
     QDoubleSpinBox* clock_;
     QDoubleSpinBox* util_;
     QSpinBox* scan_;
+    QCheckBox* gating_;
+    QSpinBox* budget_;
     QCheckBox* block_;
     QLineEdit* blocks_;
     QListWidget* files_;
@@ -632,7 +672,7 @@ void ImplementPanel::refresh() {
     QJsonArray listed = r.value.toArray();
     for (const auto& v : session_.call("flow_explore_list").value.toArray()) {
         QJsonObject o = v.toObject();
-        o["run"] = o["explore"];
+        o["run"] = o["explore"].toString();
         listed.append(o);
     }
     for (const auto& v : listed) {
@@ -644,7 +684,7 @@ void ImplementPanel::refresh() {
             it->second->setIcon(0, icons::get("implement"));
             it->second->setExpanded(!open.count(design));
         }
-        const QString state = o["state"].toString();
+        const QString state = o["state"] == "done" && o["clean"].isBool() && !o["clean"].toBool() ? "not clean" : o["state"].toString();
         auto* item = new QTreeWidgetItem(it->second, {run.section('/', 1) + "  " + o["platform"].toString() + "  " + state});
         item->setData(0, Qt::UserRole, run);
         item->setForeground(0, stateColour(state));

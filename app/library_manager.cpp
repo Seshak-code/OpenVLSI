@@ -59,8 +59,12 @@ LibraryManager::LibraryManager(Session& session, QWidget* parent) : QWidget(pare
         const QString name = QInputDialog::getText(this, "New View", "View name:", QLineEdit::Normal, "schematic");
         if (name.isEmpty()) return;
         bool ok = false;
-        const QString type = QInputDialog::getItem(this, "New View", "Type:", {"schematic", "symbol", "config", "maestro"}, 0, false, &ok);
+        const QString type = QInputDialog::getItem(this, "New View", "Type:", {"schematic", "symbol", "config", "maestro", "veriloga"}, 0, false, &ok);
         if (ok) createView(name, type);
+    });
+    bar->addAction("Copy…", this, [this] {
+        const QString to = QInputDialog::getText(this, "Copy Cell", "Name for the copy of " + selectedCell() + ":", QLineEdit::Normal, selectedCell() + "_copy");
+        if (!to.isEmpty()) copyCell(to);
     });
     bar->addAction("Rename…", this, [this] {
         const QString to = QInputDialog::getText(this, "Rename Cell", "New name for " + selectedCell() + ":", QLineEdit::Normal, selectedCell());
@@ -73,7 +77,7 @@ LibraryManager::LibraryManager(Session& session, QWidget* parent) : QWidget(pare
     bar->addSeparator();
     bar->addAction("Undo", this, [this] { undo(); });
     bar->addAction("Redo", this, [this] { redo(); });
-    bindActions(this, {{"New Library…", "library_create"}, {"Define Library…", "library_define"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Rename…", "cell_rename"},
+    bindActions(this, {{"New Library…", "library_create"}, {"Define Library…", "library_define"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Copy…", "cell_copy"}, {"Rename…", "cell_rename"},
                        {"Delete", "cell_delete"}, {"Undo", "edit_undo"}, {"Redo", "edit_redo"}});
 
     connect(libs_, &QListWidget::currentTextChanged, this, [this] { if (!filling_) fillCells(); });
@@ -187,6 +191,13 @@ bool LibraryManager::createView(const QString& name, const QString& type) {
 bool LibraryManager::renameCell(const QString& to) {
     const QString lib = selectedLibrary();
     const bool ok = session_.call("cell_rename", {{"library", lib}, {"cell", selectedCell()}, {"to", to}}).ok;
+    if (ok) select(lib, to);
+    return ok;
+}
+
+bool LibraryManager::copyCell(const QString& to) {
+    const QString lib = selectedLibrary();
+    const bool ok = session_.call("cell_copy", {{"library", lib}, {"cell", selectedCell()}, {"to", to}}).ok;
     if (ok) select(lib, to);
     return ok;
 }

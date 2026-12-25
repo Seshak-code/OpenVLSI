@@ -168,11 +168,13 @@ void Navigator::contextMenu(const QPoint& at) {
         if (hasCell) menu.addAction("Create view…", this, [this, s] { actions_.form("view_create", s); });
         if (hasCell && !hasView) {
             menu.addSeparator();
+            menu.addAction("Copy cell…", this, [this, s] { actions_.form("cell_copy", s); });
             menu.addAction("Rename cell…", this, [this, s] { actions_.form("cell_rename", s); });
             menu.addAction("Delete cell…", this, [this, s] { actions_.form("cell_delete", s); });
         }
         if (hasView) {
             menu.addSeparator();
+            menu.addAction("Copy view…", this, [this, s] { actions_.form("view_copy", s); });
             menu.addAction("Delete view…", this, [this, s] { actions_.form("view_delete", s); });
         }
     }

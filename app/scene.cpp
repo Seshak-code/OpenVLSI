@@ -177,6 +177,18 @@ QString Scene::load(Session& session, const QString& lib, const QString& cell, c
             }
     }
     std::vector<QPointF> ends;
+    // A bus's wires are drawn thick. Which they are, the check says; a schematic with no bus's name in it has none
+    const auto wide = [](const QJsonValue& name) {
+        try {
+            return sch::bits(name.toString().toStdString()).size() > 1;
+        } catch (const std::exception&) {
+            return false;
+        }
+    };
+    bool any = false;
+    for (const char* of : {"pins", "labels", "instances"}) for (const auto& v : view_[of].toArray()) any = any || wide(v.toObject()["name"]);
+    for (const auto& [key, m] : masters_) for (const auto& p : m["pins"].toArray()) any = any || wide(p.toObject()["name"]);
+    const QJsonObject nets = schematic && any ? session.call("schematic_check", {{"library", lib}, {"cell", cell}, {"view", view}}).value.toObject()["wires"].toObject() : QJsonObject();
     for (const auto& v : view_["wires"].toArray()) {
         Item it{"wire", id(v.toObject()), {}, {}};
         std::vector<QPointF> p;
@@ -184,6 +196,10 @@ QString Scene::load(Session& session, const QString& lib, const QString& cell, c
         for (size_t k = 1; k < p.size(); ++k) {
             it.geometry.segs.push_back({p[k - 1], p[k], Role::Wire});
             wireSegs_.emplace_back(p[k - 1], p[k]);
+            if (const QPointF d = p[k] - p[k - 1]; wide(nets[it.key]) && !d.isNull()) {
+                const QPointF aside = QPointF(-d.y(), d.x()) / std::hypot(d.x(), d.y());
+                for (const double off : {-4.0, -2.0, 2.0, 4.0}) it.geometry.segs.push_back({p[k - 1] + off * aside, p[k] + off * aside, Role::Wire});
+            }
         }
         if (!p.empty()) ends.insert(ends.end(), {p.front(), p.back()});
         it.box = boxOf(it.geometry);

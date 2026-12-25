@@ -29,8 +29,14 @@ Generated mosCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng);
 // Two such transistors of one size sharing their source, matched: one diffusion whose pairs of fingers belong to A B B A (repeated for more), so
 // both centroids are the cell's centre and each sees the same neighbours; a strip of field poly past each end, as another gate would etch.
 // Every source on one Metal1 strap (S); drains (DA, DB) and gates (GA, GB) on a Metal2 rail each. ng is each one's fingers, a multiple of 4.
-// ponytail: matched along x only (one row); a gradient along y cancels too with a second row, B A A B, above it.
-Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng);
+// In two rows a gradient along y cancels too: B A A B below, back to back on one sources' strap, and for 4 fingers A B over B A; each net's two rails joined by a Metal3 strap.
+Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng, int rows = 1);
+// The order of units of several devices about one centre: each device's are placed the same left and right of it, and spread out. count: units of each.
+// Throws when two or more counts are odd: only one device can hold the middle.
+std::vector<int> commonCentroid(const std::vector<int>& count);
+// A current mirror: transistors of one finger width and length sharing source and gate, ng fingers each (even), in one diffusion about one centre as commonCentroid
+// orders their pairs of fingers: B A B for 1 : 2. Sources on one Metal1 strap (S), the gates on a poly bar and a Metal2 rail (G), a Metal2 rail for each drain (D1, D2, ...).
+Generated mosMirrorCell(const Tech& t, bool pmos, int64_t fingerWidth, int64_t l, const std::vector<int>& ng);
 // SG13G2 poly resistors, one straight strip: rsil (silicided), rppd (p-doped, salicide blocked) or rhigh (both implants).
 // w across the current and l along it, in database units; terminals PLUS and MINUS on Metal1 at its ends. Drawn so that the
 // process's LVS deck measures exactly w and l: its PolyRes marker is the body.

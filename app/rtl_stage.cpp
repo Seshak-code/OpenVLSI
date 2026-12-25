@@ -84,6 +84,8 @@ protected:
 
 }  // namespace
 
+void highlightVerilog(QTextDocument* document) { new VerilogHighlighter(document); }
+
 RtlEditor::RtlEditor(Session& session, const QString& file, const QString& design, QWidget* parent)
     : QMainWindow(parent, Qt::Window), session_(session), file_(file), design_(design) {
     setWindowTitle(file);
@@ -117,7 +119,7 @@ RtlEditor::RtlEditor(Session& session, const QString& file, const QString& desig
     editor_->setTabStopDistance(QFontMetricsF(mono).horizontalAdvance(' ') * 4);
     editor_->setLineWrapMode(QPlainTextEdit::NoWrap);
     editor_->setAccessibleName("Verilog source");
-    new VerilogHighlighter(editor_->document());
+    highlightVerilog(editor_->document());
     problems_ = new QListWidget(split);
     problems_->setAccessibleName("Problems");
     split->setStretchFactor(0, 5);

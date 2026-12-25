@@ -8,6 +8,15 @@
 
 namespace layout {
 
+struct Metal { bool cut; int index; Rect r; int net; };  // a rectangle on a metal, or a cut of a via; net: whose it is, where someone says so, else -1
+// A layout view's metal and cuts, all it places included. A polygon is several rectangles; one with slanted edges its bounding box
+std::vector<Metal> metalOf(oadb::Workspace& ws, const Tech& tech, const std::string& library, const std::string& cell, const std::string& view);
+std::vector<size_t> joinedMetal(const Tech& tech, const std::vector<Metal>& metal);  // for each, a number that those joined to it share
+
+struct NetTerminal { std::string net; int metal; Rect r; bool pin = false; };  // what a net must reach; pin: the cell's own, by its label
+// The rectangles that the view's instances and pins declare, by the nets layout_generate recorded
+std::vector<NetTerminal> terminalsOf(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view);
+
 struct NetStatus {
     std::string name;
     int terminals = 0;
@@ -22,8 +31,8 @@ struct ConnectivityReport {
 };
 
 // `connectivity` is the view's prop written by layout_generate, as JSON text. Terminals are the rectangles the view's
-// instances and pins declare; the wires are the view's own metal and via shapes, by bounding box.
-// ponytail: wires join by bounding box, so a diagonal or L polygon can read as touching what it only passes near; LVS decides.
-ConnectivityReport checkConnectivity(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view);
+// instances and pins declare; what joins them is the metal and cuts of the view and of all it places.
+// ponytail: a slanted polygon counts as its bounding box, so it can read as touching what it only passes near; LVS decides.
+ConnectivityReport checkConnectivity(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view);
 
 }  // namespace layout

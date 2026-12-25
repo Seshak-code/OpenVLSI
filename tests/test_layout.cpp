@@ -3,6 +3,7 @@
 // alone; export round-trips; the viewer's selection, layers and levels work without a GPU.
 #include "app/layout_viewer.h"
 #include "app/shell.h"
+#include "layout/field.h"
 #include "layout/flatten.h"
 #include "layout/gds.h"
 
@@ -201,6 +202,27 @@ int main(int argc, char** argv) {
         check(call("layout_view_levels", {{"library", "chip"}, {"cell", "top"}, {"view", "layout"}, {"levels", 0}}).ok && v->flat().shapes.empty(), "levels redraw");
         check(call("ui_theme", {{"mode", "light"}}).ok, "the viewer follows the theme");
     }
+    // ── the field of wires, against what is known of it ──
+    {
+        const double strip = layout::capacitance({{0, 1, 1, 1.0001}}, 1)[0][0];  // fF/um: a strip as wide as it is high above its plane
+        const double ohms = 1e9 / (2.99792458e8 * strip);
+        check(near(ohms, 126.5, 0.3), "a strip as wide as high has 126.5 ohm (Hammerstad): " + std::to_string(ohms));
+        const double plate = layout::capacitance({{0, 200, 1, 1.01}}, 1)[0][0] - layout::capacitance({{0, 100, 1, 1.01}}, 1)[0][0];
+        check(near(plate, 0.88542, 0.005), "100 um more of a wide plate adds a parallel plate's: " + std::to_string(plate));
+        const auto c = layout::capacitance({{0, 0.2, 1.88, 2.33}, {0.41, 0.61, 1.88, 2.33}}, 3.92);  // SG13G2's Metal2 at its least spacing
+        check(near(c[0][1], 0.1176, 0.003) && near(c[0][1], c[1][0]) && near(c[0][0], c[1][1], 1e-4), "two wires of Metal2: " + std::to_string(c[0][1]) + " fF/um between them, 0.1176 by OpenRCX's table");
+        const auto three = layout::capacitance({{0, 0.2, 1.88, 2.33}, {0.41, 0.61, 1.88, 2.33}, {0.82, 1.02, 1.88, 2.33}}, 3.92);
+        const double apart = layout::capacitance({{0, 0.2, 1.88, 2.33}, {0.82, 1.02, 1.88, 2.33}}, 3.92)[0][1];
+        check(three[0][2] < 0.3 * apart && three[1][1] < c[1][1], "one between two leaves them a quarter of what they had, and has less to ground itself");
+        bool refused = false;
+        try {
+            layout::capacitance({{0, 1, 0, 1}}, 1);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        check(refused, "a wire in the ground plane is refused");
+    }
+
     QSettings().clear();
     fs::remove_all(dir);
     std::printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);

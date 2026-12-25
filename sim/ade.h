@@ -26,11 +26,14 @@
 //   variables    {name: "1k"}; a space-separated list ("1k 2k 5k") is a parametric sweep. They are .params, so an
 //                instance parameter "{name}" uses one.
 //   temperature  "27" (the nominal corner's); a space-separated list ("-40 27 125") sweeps it, a corner's too
+//   accuracy     "liberal", "moderate" (default: the simulator's own tolerances) or "conservative": every test's reltol,
+//                trtol and, conservative, vntol and abstol; a test's own options win
 //   nominal      true: run the nominal corner too
 //   corners      [{name, enabled (true), temperature, variables: {name: "value"}, models: [{file, section}]}]: a
 //                corner's model file replaces the test's of the same file
 //   outputs      [{name, test, expression (sim/calc.h), min, max}]: a spec passes when min <= value <= max
-//   montecarlo   {samples, seed (1), temperature, variables, models}: a Monte Carlo run's corner, run once per sample
+//   montecarlo   {samples, seed (1), sampling, temperature, variables, models}: sampling "random" (default), or "lhs": each statistical draw's
+//                distribution in as many equal parts as samples, a sample in each, so means and spreads settle with fewer. A Monte Carlo run's corner, run once per sample
 //                with .options seed = seed + sample - 1 (the PDK's statistical sections in models; its mismatch switch in
 //                variables, as mc_mismatch = 1). A run is in corners mode (the corners and sweeps) or montecarlo.
 //
@@ -60,6 +63,8 @@
 
 namespace sim {
 
+struct HighSigmaOptions;
+
 void validateSetup(const QJsonObject& setup);  // throws, naming what is wrong
 
 struct Point {
@@ -83,6 +88,12 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
 // Runs the points, several at once (no database: any thread), evaluates their outputs, and rewrites history.json as
 // each finishes. A set `cancel` kills the runs in flight; what did not finish is "stopped". Returns the history.
 QJsonObject execute(const Job& job, const std::string& simulator, std::chrono::seconds timeout, const std::atomic<bool>* cancel);
+
+// How often one output misses its spec under the setup's montecarlo section, when that is too rarely to wait for (sim/high_sigma.h). prepare (the database's thread)
+// netlists its test for one sample, in dir; run (any thread) returns {probability, low, high, sigma, distance, runs, failures, errors, nominal, worst: [{draw, sigmas}],
+// worst_value, worst_dir}: the draws of the likeliest failing sample, the largest first, and that sample's run, kept. say hears what it is doing
+Job prepareHighSigma(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view, const std::string& output);
+QJsonObject runHighSigma(const Job& job, const std::string& dir, const std::string& simulator, std::chrono::seconds timeout, const HighSigmaOptions& options);
 
 QJsonObject readHistory(const std::string& dir);
 void abandon(const Job& job, const std::string& why);  // a prepared run that will not run: its history says stopped, and why

@@ -114,6 +114,10 @@ public:
     // Cell properties (JSON text): the cell's CDF parameters, simulator info, instance-name prefix, ...
     void setCellProp(const std::string& cell, const std::string& key, const std::string& json);
     std::optional<std::string> cellProp(const std::string& cell, const std::string& key) const;
+    std::map<std::string, std::string> cellProps(const std::string& cell) const;
+
+    // Every instance in this library, in schematics and layouts, of one library's cell placed as another's; how many
+    int moveMasters(const std::string& fromLib, const std::string& fromCell, const std::string& toLib, const std::string& toCell);
 
     std::string viewType(const std::string& cell, const std::string& view) const;
 
@@ -146,6 +150,7 @@ public:
     void setLibraryProp(const std::string& key, const std::string& json);
     std::optional<std::string> libraryProp(const std::string& key) const;
     void moveInstance(const std::string& cell, const std::string& view, const std::string& name, Point at, const std::string& orient);
+    void renameInstance(const std::string& cell, const std::string& view, const std::string& name, const std::string& to);
     void setInstanceParams(const std::string& cell, const std::string& view, const std::string& name,
                            const std::map<std::string, std::string>& params);  // "" removes a parameter
     // kind: shape, pin, instance, wire, label; an instance by name, the others by id

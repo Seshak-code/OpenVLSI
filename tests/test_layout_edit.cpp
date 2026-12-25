@@ -43,6 +43,21 @@ int main(int argc, char** argv) {
     fs::remove_all(dir);
     fs::create_directories(dir);
 
+    {   // Units about one centre: the order reads the same from both ends, each device has its count, and the many are spread between the few
+        bool balanced = true;
+        for (const auto& count : std::vector<std::vector<int>>{{2, 2}, {1, 2}, {1, 2, 2}, {4, 1, 6}, {2, 8, 4, 12}}) {
+            const std::vector<int> order = layout::commonCentroid(count);
+            std::vector<int> have(count.size(), 0), back(order.rbegin(), order.rend());
+            for (const int d : order) ++have[(size_t)d];
+            balanced = balanced && have == count && back == order;
+        }
+        check(balanced && layout::commonCentroid({2, 2}) == std::vector<int>{0, 1, 1, 0} && layout::commonCentroid({1, 2}) == std::vector<int>{1, 0, 1} && layout::commonCentroid({2, 4}) == std::vector<int>{1, 0, 1, 1, 0, 1},
+              "commonCentroid: A B B A, B A B, B A B B A B, and mixes of four");
+        int refused = 0;
+        for (const auto& bad : std::vector<std::vector<int>>{{1, 1}, {3, 2, 1}, {0, 2}})
+            try { layout::commonCentroid(bad); } catch (const std::invalid_argument&) { ++refused; }
+        check(refused == 3, "two devices that each need the middle, or one of no units, are refused");
+    }
     {   // Generators, by arithmetic on what they drew
         const layout::Tech& t = *layout::findTech("sg13g2");
         for (const auto& [w, l, ng] : {std::tuple{300, 130, 1}, {1000, 130, 1}, {4000, 200, 4}}) {

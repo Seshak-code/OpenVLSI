@@ -1,4 +1,5 @@
 #include "sim/ade.h"
+#include "sim/high_sigma.h"
 
 #include <chrono>
 
@@ -221,14 +222,24 @@ QJsonObject outputs(const QJsonObject& setup, const QString& test, const std::ve
     return out;
 }
 
+// The simulator's tolerances for a preset's name; a test's own options win over them
+QJsonObject accuracyOptions(const QJsonValue& preset) {
+    if (preset.isUndefined() || preset == "moderate") return {};  // the simulator's own: reltol 1e-3, trtol 7
+    if (preset == "liberal") return {{"reltol", "1e-2"}, {"trtol", "10"}};
+    if (preset == "conservative") return {{"reltol", "1e-4"}, {"vntol", "1e-7"}, {"abstol", "1e-13"}, {"trtol", "1"}};
+    bad("accuracy", "liberal, moderate or conservative");
+}
+
 }  // namespace
 
 void validateSetup(const QJsonObject& setup) {
-    keys(setup, {"tests", "variables", "temperature", "nominal", "corners", "outputs", "montecarlo"}, "setup");
+    keys(setup, {"tests", "variables", "temperature", "nominal", "corners", "outputs", "montecarlo", "accuracy"}, "setup");
+    if (setup.contains("accuracy")) accuracyOptions(setup["accuracy"]);
     temperatures(setup["temperature"], "temperature");
     if (setup.contains("montecarlo")) {
         const QJsonObject mc = setup["montecarlo"].toObject();
-        keys(mc, {"samples", "seed", "temperature", "variables", "models"}, "montecarlo");
+        keys(mc, {"samples", "seed", "temperature", "variables", "models", "sampling"}, "montecarlo");
+        if (mc.contains("sampling") && mc["sampling"] != "random" && mc["sampling"] != "lhs") bad("montecarlo.sampling", "random or lhs");
         if (!mc["samples"].isDouble() || mc["samples"].toDouble() != std::floor(mc["samples"].toDouble()) || mc["samples"].toInt() < 1 ||
             mc["samples"].toInt() > 100000)
             bad("montecarlo.samples", "a whole number of samples, 1 .. 100000");
@@ -288,14 +299,18 @@ void validateSetup(const QJsonObject& setup) {
     }
 }
 
-Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view, const std::string& root,
-            const std::string& mode) {
+static QJsonObject setupOf(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view) {
     oadb::Library& l = ws.library(lib);
     if (l.viewType(cell, view) != "maestro") throw std::invalid_argument(lib + "/" + cell + "/" + view + " is not an ADE (maestro) view");
-    if (mode != "corners" && mode != "montecarlo") throw std::invalid_argument("a run's mode is corners or montecarlo, not " + mode);
     const auto text = l.prop(cell, view, "setup");
     const QJsonObject setup = text ? QJsonDocument::fromJson(QByteArray::fromStdString(*text)).object() : QJsonObject();
     validateSetup(setup);
+    return setup;
+}
+
+// The setup's points, each with its deck
+static Job expand(oadb::Workspace& ws, const QJsonObject& setup, const std::string& mode) {
+    if (mode != "corners" && mode != "montecarlo") throw std::invalid_argument("a run's mode is corners or montecarlo, not " + mode);
     const fs::path wsDir = fs::absolute(fs::path(ws.file()).parent_path());
     const QJsonObject mc = setup["montecarlo"].toObject();
     const bool monteCarlo = mode == "montecarlo";
@@ -315,6 +330,7 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
     if (!monteCarlo)
         for (const auto& c : setup["corners"].toArray())
             if (flag(c.toObject(), "enabled", "corner")) corners.push_back(c.toObject());
+    const bool strata = monteCarlo && mc["sampling"] == "lhs";  // Latin hypercube: every sample of one seed, each in a stratum of its own
     const int samples = monteCarlo ? mc["samples"].toInt() : 1, seed = monteCarlo ? mc["seed"].toInt(1) : 0;
 
     for (const auto& tv : setup["tests"].toArray()) {
@@ -324,7 +340,9 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
         const Deck design = deck(ws, d[0].toStdString(), d[1].toStdString(), d[2].toStdString());
         std::string cards;
         for (const auto& a : t["analyses"].toArray()) cards += card(a.toObject(), "analysis") + "\n";
-        const QJsonObject opts = t["options"].toObject();
+        QJsonObject opts = accuracyOptions(setup["accuracy"]);
+        const QJsonObject own = t["options"].toObject();
+        for (auto it = own.begin(); it != own.end(); ++it) opts[it.key().toLower()] = it.value();
         for (const auto& corner : corners) {
             // the primitives' models, then the test's and the corner's: one of the same file replaces its section
             std::vector<Model> models = design.models;
@@ -357,7 +375,7 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
                         text += ".temp " + temperature.toStdString() + "\n";
                         std::string options;
                         for (auto it = opts.begin(); it != opts.end(); ++it) options += " " + it.key().toStdString() + "=" + s(it.value());
-                        if (monteCarlo) options += " seed=" + std::to_string(seed + k - 1);
+                        if (monteCarlo) options += strata ? " seed=" + std::to_string(seed) + " lhs=" + std::to_string(samples) + " sample=" + std::to_string(k) : " seed=" + std::to_string(seed + k - 1);
                         if (!options.empty()) text += ".options" + options + "\n";
                         const QJsonObject accel = t["acceleration"].toObject();
                         if (accel["array"] == "1") text += ".options hier\n";  // the quotient circuit of identical instances
@@ -367,12 +385,109 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
                                          {"variables", shown}, {"defaults", defaults}, {"temperature", temperature}, {"models", modelsShown},
                                          {"options", opts}, {"analyses", QString::fromStdString(cards).trimmed()}, {"status", "pending"}};
                         if (!accel.isEmpty()) info["acceleration"] = accel;
-                        if (monteCarlo) info["sample"] = k, info["seed"] = seed + k - 1;
+                        if (monteCarlo) info["sample"] = k, info["seed"] = strata ? seed : seed + k - 1;
                         job.points.push_back({info, text});
                     }
         }
     }
     if (job.points.empty()) throw std::invalid_argument("setup: nothing to run (no enabled test, or no corner)");
+    return job;
+}
+
+Job prepareHighSigma(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view, const std::string& output) {
+    QJsonObject setup = setupOf(ws, lib, cell, view), mc = setup["montecarlo"].toObject();
+    if (mc.isEmpty()) throw std::invalid_argument("setup: a high-sigma run needs a montecarlo section, for its models and variables");
+    QJsonArray tests, outputs;
+    for (const auto& v : setup["outputs"].toArray()) if (v.toObject()["name"] == q(output)) outputs.append(v);
+    if (outputs.size() != 1) throw std::invalid_argument("the setup has " + std::string(outputs.isEmpty() ? "no output " : "several outputs ") + output);
+    const QJsonObject o = outputs[0].toObject();
+    if (s(o["min"]).empty() && s(o["max"]).empty()) throw std::invalid_argument(output + " has no spec: give it a min or a max to fail");
+    for (const auto& v : setup["tests"].toArray())
+        if (v.toObject()["name"] == o["test"]) {
+            QJsonObject t = v.toObject();
+            t["enabled"] = true;
+            tests.append(t);
+        }
+    mc["samples"] = 1;
+    mc.remove("sampling");
+    setup["tests"] = tests, setup["outputs"] = outputs, setup["montecarlo"] = mc;
+    return expand(ws, setup, "montecarlo");
+}
+
+QJsonObject runHighSigma(const Job& job, const std::string& dir, const std::string& simulator, std::chrono::seconds timeout, const HighSigmaOptions& options) {
+    const Point& point = job.points.at(0);
+    const QJsonObject o = job.setup["outputs"].toArray()[0].toObject();
+    const double least = s(o["min"]).empty() ? -INFINITY : siNumber(s(o["min"])), most = s(o["max"]).empty() ? INFINITY : siNumber(s(o["max"]));
+    // the deck takes its draws from a file beside it
+    const size_t end = point.netlist.rfind(".end\n");
+    const std::string deck = point.netlist.substr(0, end) + ".options draws=draws.txt\n.end\n";
+    const int threads = std::max(1, point.info["acceleration"].toObject()["threads"].toString().toInt());
+    std::atomic<int> errors{0}, serial{0};
+    std::mutex m;
+    std::string firstError;
+    const auto one = [&](const std::vector<double>& x, const fs::path& at) {
+        fs::create_directories(at);
+        std::ofstream values(at / "draws.txt");
+        values.precision(17);
+        for (const double v : x) values << v << "\n";
+        values.close();
+        double value = NAN;
+        try {
+            const Run r = simulate(simulator, at.string(), deck, timeout, options.cancel, threads);
+            const QJsonObject out = outputs(job.setup, point.info["test"].toString(), r.plots)[o["name"].toString()].toObject();
+            if (out["value"].isDouble()) value = out["value"].toDouble();
+            else throw std::runtime_error(s(out["error"]));
+        } catch (const std::exception& e) {
+            if (options.cancel && *options.cancel) throw std::runtime_error("stopped");
+            ++errors;
+            std::lock_guard<std::mutex> lock(m);
+            if (firstError.empty()) firstError = e.what();
+        }
+        return value;
+    };
+    const std::vector<std::string> names = drawNames(simulator, dir, point.netlist);
+    const double nominal = one(std::vector<double>(names.size(), 0.0), fs::path(dir) / "nominal");
+    if (!std::isfinite(nominal)) throw std::runtime_error("the nominal circuit gives no value: " + firstError);
+    if (nominal < least || nominal > most) throw std::invalid_argument("the nominal circuit misses the spec already: " + si(nominal));
+    // ponytail: a process a sample, as ADE's points: 20 to 50 ms each beside the simulation itself; one process taking many draws files is the upgrade
+    const unsigned at_once = std::max(1u, (std::max(3u, std::thread::hardware_concurrency()) - 2) / (unsigned)threads);
+    const auto measure = [&](const std::vector<std::vector<double>>& xs) {
+        std::vector<double> out(xs.size(), NAN);
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> workers;
+        for (unsigned w = 0; w < std::min<size_t>(at_once, xs.size()); ++w)
+            workers.emplace_back([&] {
+                for (size_t k; (k = next++) < xs.size() && !(options.cancel && *options.cancel);) {
+                    const fs::path at = fs::path(dir) / "samples" / std::to_string(++serial);
+                    try { out[k] = one(xs[k], at); } catch (const std::exception&) {}  // stopped: said below
+                    std::error_code ec;
+                    fs::remove_all(at, ec);
+                }
+            });
+        for (auto& w : workers) w.join();
+        if (options.cancel && *options.cancel) throw std::runtime_error("stopped");
+        return out;
+    };
+    const HighSigma h = highSigma((int)names.size(), least, most, measure, options);
+    const int missing = errors;
+    const std::vector<double>& x = h.points.front();
+    const double worst = one(x, fs::path(dir) / "worst");
+    std::vector<size_t> order;
+    for (size_t k = 0; k < x.size(); ++k) if (x[k] != 0) order.push_back(k);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return std::abs(x[a]) > std::abs(x[b]); });
+    QJsonArray draws;
+    for (size_t k = 0; k < order.size() && k < 20; ++k) draws.append(QJsonObject{{"draw", q(names[order[k]])}, {"sigmas", x[order[k]]}});
+    QJsonObject out{{"probability", h.probability}, {"low", h.low}, {"high", h.high}, {"sigma", h.sigma}, {"distance", h.distance}, {"runs", h.runs + 2}, {"failures", h.failures}, {"errors", missing},
+                    {"variables", (int)names.size()}, {"ways", (int)h.points.size()}, {"nominal", nominal}, {"worst", draws}, {"worst_dir", q((fs::path(dir) / "worst").string())}};
+    if (std::isfinite(worst)) out["worst_value"] = worst;
+    if (missing) out["first_error"] = q(firstError);
+    return out;
+}
+
+Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view, const std::string& root,
+            const std::string& mode) {
+    const QJsonObject setup = setupOf(ws, lib, cell, view);
+    Job job = expand(ws, setup, mode);
 
     const fs::path base = fs::path(root) / lib / cell / view;
     fs::create_directories(base);
@@ -399,11 +514,16 @@ QJsonObject execute(const Job& job, const std::string& simulator, std::chrono::s
     QJsonObject history = readHistory(job.dir);
     QJsonArray points = history["points"].toArray();
     std::mutex m;
+    // The record on disk follows a few times a second, not at every point: it is the whole history, and thousands of samples would be written thousands of times
+    std::chrono::steady_clock::time_point written{};
     auto update = [&](size_t k, const QJsonObject& p) {
         std::lock_guard<std::mutex> lock(m);
         points[(qsizetype)k] = p;
-        history["points"] = points;
-        write(job.dir, history);
+        if (const auto now = std::chrono::steady_clock::now(); now - written > std::chrono::milliseconds(300 + points.size() / 10)) {
+            written = now;
+            history["points"] = points;
+            write(job.dir, history);
+        }
     };
     std::atomic<size_t> next{0};
     auto worker = [&] {
@@ -438,6 +558,7 @@ QJsonObject execute(const Job& job, const std::string& simulator, std::chrono::s
     std::vector<std::thread> threads;
     for (size_t k = 0; k < n; ++k) threads.emplace_back(worker);
     for (auto& t : threads) t.join();
+    history["points"] = points;
     history["status"] = cancel && *cancel ? "stopped" : "done";
     history["finished"] = QDateTime::currentDateTime().toString(Qt::ISODate);
     if (job.mode == "montecarlo") {  // each output over the samples: its distribution, and its yield against the spec

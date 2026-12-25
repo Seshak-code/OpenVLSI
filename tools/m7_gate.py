@@ -22,8 +22,10 @@ It grows with the milestone's slices. Now:
 Needs OpenROAD-flow-scripts' ihp-sg13g2 platform (scripts/setup_eda_tools.sh) for the cells' files and KLayout for the decks.
 """
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -200,6 +202,122 @@ def step_and2(m, work):
         check([v > 1.0 for v in ys] == [False, False, False, True] and 10e-12 < edge < 500e-12, f"simulated from its {view}, the AND2's truth table, at transistor level")
 
 
+def step_import(m, work, flowdir):
+    """IHP's cells from their CDL as schematics, held to IHP's own layouts of them by its LVS deck"""
+    print("Schematics from a CDL file", flush=True)
+    cdl = glob.glob(os.path.join(flowdir, "platforms/ihp-sg13g2/cdl/sg13g2_stdcell.cdl"))[0]
+    cells = ["sg13g2_nand2_1", "sg13g2_xor2_1", "sg13g2_a21oi_1", "sg13g2_mux2_1", "sg13g2_dfrbpq_1"]
+    m("library_create", library="mine", path=os.path.join(work, "mine.oalib"))
+    m("layout_tech_set", library="mine", tech="sg13g2")
+    r = m("netlist_import", library="mine", file=cdl, cells=cells)
+    check(sorted(r["cells"]) == sorted(cells) and not r["open_pins"], f"netlist_import: {len(r['cells'])} cells, {r['instances']} transistors, left out {r['parameters_left_out']}")
+    bad = {c: k for c in cells for k in [m("schematic_check", library="mine", cell=c, view="schematic")] if not k["ok"] or k["warnings"]}
+    check(not bad, f"every schematic checks, nothing loose: {str(bad)[:300]}")
+    matched = {}
+    for c in cells:
+        m("view_copy", library="sg13g2_stdcell", cell=c, view="layout", to_library="mine")
+        lvs = m("verify_lvs", library="mine", cell=c)
+        matched[c] = lvs.get("matched")
+    check(all(matched.values()), f"IHP's LVS deck: IHP's layouts match the schematics made of its netlist: {matched}")
+    # a hierarchy in SPICE's own words: a cell of the PDK's, ideal devices, a global, ground as 0
+    file = os.path.join(work, "bench.sp")
+    with open(file, "w") as f:
+        f.write("* a buffer and its load\n.global vpos\n.subckt mybuf a y vpos vss\nXI1 a n\n+ vpos vss sg13g2_none\n.ends\n")
+    check("sg13g2_none" in m.refused("netlist_import", library="mine", file=file) and "mybuf" not in m("cell_list", library="mine"), "a cell there is none of is named, and nothing is made")
+    with open(file, "w") as f:
+        f.write("* a buffer and its load\n.global vpos\n.subckt mybuf a y vss\nXI1 n a\n+ vpos vss sg13g2_inv_1\nXI2 y n vpos vss sg13g2_inv_1\nCL y vss 5f $ a load\nR1 y vss r = 1meg\n.ends\n.subckt top out\nXB in out 0 mybuf\nV1 vpos 0 dc 1.2\nV2 in 0 1.2\n.ends\n")
+    r = m("netlist_import", library="mine", file=file)
+    deck = m("netlist", library="mine", cell="top", view="schematic")
+    check(r["instances"] == 7 and ".global vpos!" in deck and "V1 vpos! 0 dc 1.2" in deck and re.search(r"CL y vss 5f", deck) and re.search(r"R1 y vss 1meg", deck), f"SPICE with a hierarchy, ideal devices and a global net comes back as the same netlist")
+    run = m("simulate", library="mine", cell="top", view="schematic", cards=[".op"])["run"]
+    out = m("wave_eval", run=run, expression="VOP(out)")
+    check(abs(out - 1.2) < 0.01, f"and simulates: the buffer's output is at {out:.3f} V")
+
+
+def step_bus(m, work):
+    """Four gates as one array between two buses: from one instance of the schematic to LVS, transistors and Verilog"""
+    print("A block with buses: four NAND2s as one array", flush=True)
+    sc = "sg13g2_stdcell"
+    blk = dict(library="blocks", cell="gate4")
+    m("cell_create", **blk)
+    m("view_create", **blk, view="schematic", type="schematic")
+    place(m, "blocks", "gate4", "X<3:0>", sc, "sg13g2_nand2_1", 0, 0, {"A": "a<3:0>", "B": "en", "Y": "y<3:0>", "VDD": "vdd", "VSS": "vss"})
+    for k, (pin, d) in enumerate([("a<3:0>", "input"), ("en", "input"), ("y<3:0>", "output"), ("vdd", "inputOutput"), ("vss", "inputOutput")]):
+        m("pin_add", **blk, view="schematic", name=pin, direction=d, x=-2000, y=1000 - 300 * k)
+    k = m("schematic_check", **blk, view="schematic")
+    nets = {n["name"]: [t.get("instance", "") + "." + t["pin"] for t in n["terminals"]] for n in k["nets"]}
+    check(k["ok"] and len(nets) == 11 and nets["a<3>"] == [".a<3>", "X<3>.A"] and nets["en"] == [".en"] + [f"X<{n}>.B" for n in range(4)], f"one instance and three labels are eleven nets: {sorted(nets)}")
+    objects = m("layout_objects_get", library=sc, cell="sg13g2_nand2_1")
+    width = next(box(s) for s in objects["shapes"] if s["layer"] == 189)[2]
+    shapes = [box(s) for s in objects["shapes"] if s["layer"] == 8 and s["datatype"] == 2]
+    pin = {s["text"]: next(b for b in shapes if b[0] <= s["points"][0][0] <= b[2] and b[1] <= s["points"][0][1] <= b[3]) for s in objects["shapes"] if s["kind"] == "text"}
+    m("view_create", **blk, view="layout", type="layout")
+
+    def rect(layer, *b):
+        return m("layout_shape_add", **blk, layer=layer, kind="rect", points=[[b[0], b[1]], [b[2], b[3]]])
+
+    b = pin["B"]
+    x, y = (b[0] + b[2]) // 2 // 5 * 5, (b[1] + b[3]) // 2 // 5 * 5
+    for k in range(4):  # X<3> on the left; the enable over them all on Metal2
+        at = k * width
+        m("layout_instance_add", **blk, master="sg13g2_nand2_1", masterLibrary=sc, at=[at, 0])
+        rect("Via1", at + x - 95, y - 95, at + x + 95, y + 95)
+        rect("Metal1", at + x - 105, y - 145, at + x + 105, y + 145)
+    rect("Metal2", x - 150, y - 150, 3 * width + x + 150, y + 150)
+    m("layout_pin_add", **blk, name="en", metal="Metal2", box=[x - 150, y - 150, x + 150, y + 150])
+    for net in ("vdd", "vss"):
+        r = pin[net.upper()]
+        m("layout_pin_add", **blk, name=net, metal="Metal1", box=[0, r[1], 4 * width, r[3]])
+
+    def label(order):  # the bus's bits on the four cells, left to right
+        for k, bit in enumerate(order):
+            for net, of in (("a", "A"), ("y", "Y")):
+                r = pin[of]
+                m("layout_pin_add", **blk, name=f"{net}<{bit if net == 'a' else 3 - k}>", metal="Metal1", box=[r[0] + k * width, r[1], r[2] + k * width, r[3]])
+
+    label([2, 3, 1, 0])
+    wrong = m("verify_lvs", **blk)
+    check(wrong.get("matched") is False, f"with a<3> and a<2> traded in the layout, LVS does not match {wrong.get('error', '')}")
+    for _ in range(8):
+        m("edit_undo", library="blocks")
+    label([3, 2, 1, 0])
+    drc, lvs = m("verify_drc", **blk), m("verify_lvs", **blk)
+    check(drc.get("clean") is True and lvs.get("matched") is True and lvs.get("devices_layout") == lvs.get("devices_schematic") == 4 and lvs.get("erc_violations") == 0,
+          f"IHP's decks: the array is DRC clean and matches its layout of four cells {drc.get('error', '')}{lvs.get('error', '')}")
+    ext = m("verify_extract", run=lvs["run"])
+    check("X<3> y<3> a<3> en vdd vss sg13g2_nand2_1" in ext["netlist"], f"extracted, each gate by its bit: {ext['netlist'].splitlines()[:4]}")
+    # On transistors: a = 1010 inverted under the enable, from the schematic and as extracted
+    m("symbol_generate", library="blocks", cell="gate4")
+    tb = dict(library="blocks", cell="gate4tb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    place(m, "blocks", "gate4tb", "X1", "blocks", "gate4", 0, 0, {"a<3:0>": "hi,lo,hi,lo", "en": "en", "y<3:0>": "out<3:0>", "vdd": "hi", "vss": "gnd!"})
+    for k, (name, net, value) in enumerate((("VDD", "hi", "1.2"), ("VLO", "lo", "0"))):
+        place(m, "blocks", "gate4tb", name, "analogLib", "vdc", -1500 - 1000 * k, 0, {"PLUS": net, "MINUS": "gnd!"}, {"vdc": value})
+    place(m, "blocks", "gate4tb", "VEN", "analogLib", "vpulse", -3500, 0, {"PLUS": "en", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "1n", "tr": "20p", "tf": "20p", "pw": "2n", "per": "4n"})
+    m("config_set", **tb, view="post", top="blocks/gate4tb/schematic", viewList=["extracted", "schematic", "spice"])
+    for view in ("schematic", "post"):
+        run = m("simulate", **tb, view=view, cards=[".tran 5p 2n"])["run"]
+        got = [[m("wave_eval", run=run, expression=f"value(VT(out<{n}>), {t}n)") > 0.6 for n in (3, 2, 1, 0)] for t in (0.9, 1.9)]
+        check(got == [[True] * 4, [False, True, False, True]], f"simulated from its {view}: out<3:0> is 1111 with the enable low and 0101 with it high, for a = 1010")
+    # And as Verilog, in Icarus
+    v = m("netlist_verilog", library="blocks", cell="gate4")
+    bench = os.path.join(work, "gate4_tb.v")
+    open(bench, "w").write("""`timescale 1ns/1ps
+module tb;
+  reg [3:0] a; reg en; wire [3:0] y; integer k, bad = 0;
+  supply1 vdd; supply0 vss;
+  gate4 dut (.a(a), .en(en), .y(y), .vdd(vdd), .vss(vss));
+  initial begin
+    for (k = 0; k < 32; k = k + 1) begin {en, a} = k; #5 if (y !== ~(a & {4{en}})) bad = bad + 1; end
+    if (!bad) $display("PASS"); $finish;
+  end
+endmodule
+""")
+    t = m("test_run", name="gate4", testbench=[bench], top="tb", level="rtl", library="blocks", cell="gate4")
+    check(t["passed"] and "input [3:0] a;" in open(v["file"]).read(), f"as Verilog, a and y vectors, it is right for all 32 inputs {t.get('error', '')}")
+
+
 def step_chip(m, work):
     print("A chip by hand: the AND2 block in a pad ring, wired to its pads", flush=True)
     m("library_create", library="die", path=os.path.join(work, "die.oalib"))
@@ -364,6 +482,11 @@ def step_rv32i(m, work, flowdir):
           and t["hold"][0]["slack_ns"] == min(c["hold_slack_ns"] for c in by.values()), f"timing reads the SRAM's own at each corner: the worst path ends there, {worst['slack_ns']:.2f} ns of slack at {worst['corner']}, and hold {t['hold'][0]['slack_ns']:.2f} ns")
     limit = by["slow"]["clocks"][0]
     check(limit["half_cycle_limit"] and abs(limit["min_period_ns"] - (40.0 - 2 * by["slow"]["setup_slack_ns"])) < 0.01, f"the SRAM works on the falling edge, so half a cycle is the limit: {limit['min_period_ns']:.2f} ns at slow")
+    # The routed core runs its firmware with its layout's delays; its memory's come before most cells' in the SDF
+    ihp = os.path.expanduser("~/eda/ihp-verilog/RM_IHPSG13_1P_core_behavioral_bm_bist.v")
+    ram = ihp if os.path.isfile(ihp) else os.path.join(here, "sram_core_model.v")
+    run = m("test_run", name="rv32i_gate", testbench=[os.path.join(here, "tb_core.v"), ram], top="tb", dut="tb.dut", level="gate", flow_run=st["run"], time_limit_ns=300000)
+    check(run.get("passed") is True, f"test_run gate: the routed core prints \"Hello, world!\" at 25 MHz with its layout's delays, its SRAM's included {run.get('error', '')}")
     made = m("flow_make_macro", run=st["run"], library="rv", cell="soc_core")
     placed = {(i["library"], i["cell"]) for i in m("layout_objects_get", library="rv", cell="soc_core")["instances"]}
     check(("sg13g2_sram", sram) in placed and made["netlist"] is None and len(made["pins"]) == 14,
@@ -464,7 +587,7 @@ def step_rv32i(m, work, flowdir):
         place(m, "die", "rv32i_chip", "P_" + name, "sg13g2_io", cell, 1000 * k, 0, dict(sup, pad=name, p2c=core, c2p=core))
         m("pin_add", **top, view="schematic", name=name, direction="input" if name in ("clk", "reset") else "output" if core else "inputOutput", x=-3000, y=100 * k)
     nets = {"clk": "clk_core", "reset": "reset_core", "uart_valid": "valid_core", "halted": "halted_core", "VDD": "vdd", "VSS": "vss"}
-    nets.update({"uart_data[%d]" % k: "ud%d" % k for k in range(8)})
+    nets["uart_data[7:0]"] = ",".join("ud%d" % k for k in reversed(range(8)))  # one pin, its bits the pads' nets
     place(m, "die", "rv32i_chip", "U1", "rv", "soc_core", 0, 5000, nets)
     lvs = m("verify_lvs", **top)
     check(lvs.get("matched") is True and lvs.get("erc_violations") == 0 and lvs.get("devices_layout") == lvs.get("devices_schematic"),
@@ -524,7 +647,7 @@ def step_macro(m, work, flowdir):
     check(libs == {"sg13g2_stdcell"} and all(c.startswith("gcd__") for c in others) and not any(c.startswith("sg13g2_") for c in others),
           f"it places the standard cells of sg13g2_stdcell, and its own via and fill cells are named under it: {others[:3]}")
     pins = {p["name"]: p["direction"] for p in m("view_get", library="gcdlib", cell="gcd", view="symbol")["pins"]}
-    check(pins.get("req_msg[31]") == "input" and pins.get("resp_msg[0]") == "output" and pins.get("clk") == "input", "its symbol's pins take their directions from the routed Verilog")
+    check(pins.get("req_msg[31:0]") == "input" and pins.get("resp_msg[15:0]") == "output" and pins.get("clk") == "input" and len(pins) < 12, f"its symbol has each bus as one pin, directions from the routed Verilog: {sorted(pins)}")
     alone = m("verify_lvs", library="gcdlib", cell="gcd")
     check(alone.get("matched") is True and alone.get("schematic") == "cdl", f"IHP's LVS deck: the block matches its own netlist ({alone.get('devices_layout')} devices) {alone.get('error', '')}")
 
@@ -562,7 +685,7 @@ def step_macro(m, work, flowdir):
         if b and t["text"] not in named:
             named.add(t["text"])
             m("layout_pin_add", **top, name=t["text"], metal=metal[t["layer"]], box=list(b))
-    check(len(named) == len(sym), f"the top's pins over the block's: {len(named)} of {len(sym)}")
+    check(named == set(made["pins"]), f"the top's pins over the block's: {len(named)} of {len(made['pins'])}")
     at = (max(p[0] for s in block["shapes"] for p in s["points"]) + 20000, -30000)
     m("layout_instance_add", **top, master="sg13g2_inv_1", masterLibrary="sg13g2_stdcell", at=list(at))
     inv = m("layout_objects_get", library="sg13g2_stdcell", cell="sg13g2_inv_1")
@@ -584,7 +707,7 @@ def step_macro(m, work, flowdir):
     m("view_create", **tb, view="schematic", type="schematic")
     m("instance_add", **tb, view="schematic", master_library="gcdlib", master_cell="gcd", name="U1", x=0, y=0, params={})
     for p in sym:
-        net = {"VDD": "vdd", "VSS": "gnd!", "clk": "clk", "reset": "reset", "req_rdy": "req_rdy"}.get(p["name"], "gnd!" if p["direction"] == "input" else "out_" + p["name"].replace("[", "_").replace("]", ""))
+        net = {"VDD": "vdd", "VSS": "gnd!", "clk": "clk", "reset": "reset", "req_rdy": "req_rdy"}.get(p["name"], "<*32>gnd!" if p["name"] == "req_msg[31:0]" else "gnd!" if p["direction"] == "input" else p["name"].replace("resp_msg", "out"))
         m("label_add", **tb, view="schematic", name=net, x=p["at"][0], y=p["at"][1])
     place(m, "chip", "gcdtb", "VDD", "analogLib", "vdc", -3000, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"})
     place(m, "chip", "gcdtb", "VCLK", "analogLib", "vpulse", -4000, 0, {"PLUS": "clk", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "5n", "tr": "50p", "tf": "50p", "pw": "5n", "per": "10n"})
@@ -633,8 +756,29 @@ def step_liberate(m, work, flowdir):
         r = m("lib_characterize", library="sg13g2_stdcell", cell=cell, view="extracted")
         mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values() if isinstance(v, dict))
         got = {c["pin"] for c in r["constraints"] if c["type"] != "min_pulse_width"}
-        check({a["input"] for a in r["arcs"]} == inputs and got == limited and mean < LIB_MEAN and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
-              f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {r['constraint_worst_ns'] * 1e3:.0f} ps from IHP's at worst; in {r['seconds']:.0f} s")
+        # The scan enable chooses between two data inputs: its limits depend on what they hold. Ours are the worst of that, IHP's are not: ours are the longer
+        tables = [(c["pin"], v) for c in r["constraints"] for v in c["compare"].values() if isinstance(v, dict)]
+        far = max(v["max_absolute_ns"] for p, v in tables if p != "SCE") * 1e3
+        select = [v for p, v in tables if p == "SCE"]
+        check({a["input"] for a in r["arcs"]} == inputs and got == limited and mean < LIB_MEAN and far < 2.5 * LIB_LIMIT and
+              all(v["max_absolute_ns"] * 1e3 < 2.5 * LIB_LIMIT or v["worst"]["ours_ns"] > v["worst"]["reference_ns"] for v in select),
+              f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {far:.0f} ps from IHP's at worst"
+              + (f" (the scan enable's {max(v['max_absolute_ns'] for v in select) * 1e3:.0f} longer: the worst of what it chooses between)" if select else "") + f"; in {r['seconds']:.0f} s")
+    # A clock gate with a scan enable: the clock comes through or it does not. IHP's energies have the clock pin's own taken out: ours less our clock pin's
+    icg = "sg13g2_slgcp_1"
+    m("verify_extract", run=m("verify_lvs", library="sg13g2_stdcell", cell=icg)["run"])
+    r = m("lib_characterize", library="sg13g2_stdcell", cell=icg, view="extracted")
+    gating = r["liberty"]
+    mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values())
+    held = {k: 1e3 * max(v[x] for c in r["constraints"] if c["type"] == "hold_rising" for v in c["compare"].values()) for k, x in (("mean", "mean_absolute_ns"), ("worst", "max_absolute_ns"))}
+    set_up = 1e3 * max(v["mean_absolute_ns"] for c in r["constraints"] if c["type"] == "setup_rising" for v in c["compare"].values())
+    own = next(x["power"] for x in r["pins"]["CLK"]["quiet"] if x["when"].startswith("!GATE"))
+    fj = 1e3 * max(abs(v["worst"]["ours_pj"] - v["worst"]["reference_pj"] - own[k][0][min(range(7), key=lambda i: abs([0.0186, 0.0966, 0.174, 0.3294, 0.6408, 1.263, 2.5074][i] - v["worst"]["index_1"]))])
+                   for k, v in r["arcs"][0]["power_compare"].items())
+    check(r["function"] == {"GCLK": "CLK * int_GATE"} and len(r["arcs"]) == 1 and r["latch_node"] == "int_gate" and {c["pin"] for c in r["constraints"]} == {"CLK", "GATE", "SCE"} and
+          mean < LIB_MEAN and r["worst_relative"] < LIB_WORST and held["mean"] < 10 and held["worst"] < 25 and set_up < 1.5 * LIB_LIMIT and fj < LIB_FJ,
+          f"{icg}, a clock gate: its clock through it within {mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst; hold of its enables {held['mean']:.0f} ps from IHP's on average, "
+          f"{held['worst']:.0f} at worst, setup {set_up:.0f} longer; an edge's energy within {fj:.2f} fJ; in {r['seconds']:.0f} s")
     check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")
@@ -670,6 +814,61 @@ def step_liberate(m, work, flowdir):
     ours, log = period(libs.values())
     theirs, _ = period([ihp])
     check(ours is not None and theirs is not None and 0 <= ours / theirs - 1 < 0.10, f"register to register: a fastest clock of {ours} ns, against {theirs} ns with IHP's, the cautious side {'' if ours else log[-300:]}")
+    # and with the second register's clock gated by the first
+    with open(os.path.join(work, "path.v"), "w") as f:
+        f.write(f"module path (clk, rst_n, d, b, q); input clk, rst_n, d, b; output q; wire en, g;\n  {ff} r1 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(en));\n  {icg} cg (.CLK(clk), .GATE(en), .SCE(b), .GCLK(g));\n"
+                f"  {ff} r2 (.CLK(g), .D(en), .RESET_B(rst_n), .Q(q));\nendmodule\n")
+    ours, log = period([gating] + list(libs.values()))
+    theirs, _ = period([ihp])
+    check(ours is not None and theirs is not None and -0.01 <= ours - theirs < 0.05, f"a gated clock: its enable needs a clock of {ours} ns, against {theirs} ns with IHP's {'' if ours else log[-300:]}")
+
+
+def step_variation(m, work, flowdir, samples=400):
+    """The cells' own mismatch in timing: a path's spread by OpenSTA from lib_variation's tables, against Monte Carlo of the same path's transistors"""
+    print("On-chip variation: each cell's mismatch, in the timing of a path", flush=True)
+    path = [("sg13g2_inv_1", "A", "Y", {}), ("sg13g2_nand2_1", "A", "Y", {"B": 1}), ("sg13g2_inv_1", "A", "Y", {}), ("sg13g2_nor2_1", "A", "Y", {"B": 0}), ("sg13g2_xor2_1", "A", "X", {"B": 1}), ("sg13g2_nand2_1", "B", "Y", {"A": 1}),
+            ("sg13g2_buf_1", "A", "X", {}), ("sg13g2_nor2_1", "B", "Y", {"A": 0})]
+    cells = sorted({c for c, *_ in path})
+    v = m("lib_variation", cells=cells)
+    check(set(cells) <= set(v["cells"]) and not v["without"], f"lib_variation: {len(cells)} cells' delays and transitions by their transistors' mismatch, {v['simulations']} simulations")
+    # OpenSTA: the path at 0 and at 3 sigma
+    pins, wires = [], ["a"]
+    for k, (cell, i, o, side) in enumerate(path):
+        wires.append(f"n{k}")
+        pins.append(f"  {cell} u{k} (.{i}({wires[k]}), .{o}({wires[k + 1]})" + "".join(f", .{p}(1'b{level})" for p, level in side.items()) + ");\n")
+    with open(os.path.join(work, "varied.v"), "w") as f:
+        f.write("module path (a, y); input a; output y; wire " + ", ".join(wires[1:]) + ";\n" + "".join(pins) + f"  assign y = {wires[-1]};\nendmodule\n")
+    lef = os.path.join(flowdir, "platforms/ihp-sg13g2/lef")
+    with open(os.path.join(work, "varied.tcl"), "w") as f:
+        f.write(f"read_lef {lef}/sg13g2_tech.lef\nread_lef {lef}/sg13g2_stdcell.lef\nread_liberty {v['library']}\nread_verilog {work}/varied.v\nlink_design path\nset_input_transition 0.05 [all_inputs]\nset_load 0.01 [all_outputs]\n"
+                "foreach q {0.0001 3} {\n  set sta_pocv_mode normal\n  set sta_pocv_quantile $q\n  foreach e {rise fall} { report_checks -unconstrained -${e}_from [get_ports a] -to [get_ports y] -digits 5 }\n}\nexit\n")
+    out = subprocess.run([os.path.expanduser("~/eda/bin/openroad"), "-no_init", "-exit", os.path.join(work, "varied.tcl")], capture_output=True, text=True).stdout
+    t = [float(line.split()[0]) for line in out.splitlines() if "data arrival time" in line]
+    check(len(t) == 4 and t[2] > t[0] and t[3] > t[1], f"OpenSTA reads them: the path takes {t[:2]} ns, and at 3 sigma {t[2:]} {'' if len(t) == 4 else out[-600:]}")
+    # The same path as a schematic, its transistors' mismatch drawn at random
+    m("library_create", library="varied", path=os.path.join(work, "varied.oalib"))
+    top = dict(library="varied", cell="path")
+    m("cell_create", **top)
+    m("view_create", **top, view="schematic", type="schematic")
+    for k, (cell, i, o, side) in enumerate(path):
+        place(m, "varied", "path", f"X{k}", "sg13g2_stdcell", cell, 1500 * k, 0, {i: wires[k], o: wires[k + 1], "VDD": "vdd", "VSS": "gnd!", **{p: "vdd" if level else "gnd!" for p, level in side.items()}})
+    place(m, "varied", "path", "VDD", "analogLib", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"})
+    ramp = f"{0.05 / 0.6:.6f}n"
+    place(m, "varied", "path", "VA", "analogLib", "vpulse", -2500, 0, {"PLUS": "a", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "0.2n", "tr": ramp, "tf": ramp, "pw": "3n", "per": "9n"})
+    place(m, "varied", "path", "CL", "analogLib", "cap", 1500 * len(path), 0, {"PLUS": wires[-1], "MINUS": "gnd!"}, {"c": "10f"})
+    ade = dict(library="varied", cell="path", view="ade")
+    m("view_create", **ade, type="maestro")
+    y = wires[-1]
+    ways = [f'cross(VT({y}), 0.6, 1, "either") - cross(VT(a), 0.6, 1, "rising")', f'cross(VT({y}), 0.6, 2, "either") - cross(VT(a), 0.6, 1, "falling")']
+    m("ade_setup_set", **ade, setup={"tests": [{"name": "t", "design": "varied/path/schematic", "analyses": [{"type": "tran", "step": "1p", "stop": "6n", "start": "0", "maxstep": "4p"}]}],
+                                     "outputs": [{"name": n, "test": "t", "expression": e} for n, e in zip(("rise", "fall"), ways)],
+                                     "montecarlo": {"samples": samples, "seed": 1, "temperature": "25", "models": [{"file": os.path.join(work, "sg13g2_lv.lib"), "section": "mos_tt_mismatch"}], "variables": {"mc_mismatch": "1"}}})
+    st = m("ade_run", mode="montecarlo", **ade)["statistics"]
+    sigma = [1e3 * (t[k + 2] - t[k]) / 3 for k in (0, 1)]
+    seen = [1e12 * st[n]["sd"] for n in ("rise", "fall")]
+    mean = [1e9 * st[n]["mean"] for n in ("rise", "fall")]
+    check(all(abs(a / b - 1) < 0.15 for a, b in zip(sigma, seen)) and all(abs(a / b - 1) < 0.08 for a, b in zip(t[:2], mean)),
+          f"its spread by OpenSTA, {sigma[0]:.2f} and {sigma[1]:.2f} ps, is that of {samples} samples of its transistors, {seen[0]:.2f} and {seen[1]:.2f} (known to {100 / (2 * samples) ** 0.5:.0f} %); its mean {t[0]:.4f} and {t[1]:.4f} ns against {mean[0]:.4f} and {mean[1]:.4f}")
 
 
 def step_sky130(m, flowdir):
@@ -704,12 +903,15 @@ def main():
     m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
     step_cells(m)
     step_and2(m, work)
+    step_import(m, work, os.path.expanduser("~/eda/orfs/flow"))
+    step_bus(m, work)
     step_chip(m, work)
     step_chip_test(m, work)
     step_rv32i(m, work, os.path.expanduser("~/eda/orfs/flow"))
     seal_ring_is_ihps(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_macro(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_liberate(m, work, os.path.expanduser("~/eda/orfs/flow"))
+    step_variation(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_sky130(m, os.path.expanduser("~/eda/orfs/flow"))
     m.p.stdin.close()
     m.p.wait()

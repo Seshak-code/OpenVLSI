@@ -206,6 +206,27 @@ int main() {
               "a point records its design, models and analyses; an output its equation, derivation and spec verdict (" +
                   QJsonDocument(bw).toJson(QJsonDocument::Compact).left(400).toStdString() + ")");
     }
+    {   // Accuracy: a preset for every test, its own options over it; and what it buys
+        must("view_create", {{"library", "sims"}, {"cell", "bench"}, {"view", "acc"}, {"type", "maestro"}});
+        const QJsonObject acc{{"library", "sims"}, {"cell", "bench"}, {"view", "acc"}};
+        const auto at = [&](const QString& preset, const QJsonObject& own) {
+            must("ade_setup_set", with(acc, {{"setup", QJsonObject{{"accuracy", preset}, {"variables", QJsonObject{{"rval", "1k"}, {"cval", "1n"}}},
+                {"tests", QJsonArray{QJsonObject{{"name", "tran"}, {"design", "sims/step/schematic"}, {"options", own}, {"analyses", QJsonArray{QJsonObject{{"type", "tran"}, {"step", "10u"}, {"stop", "60u"}}}}}}},
+                {"outputs", QJsonArray{QJsonObject{{"name", "tr"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}}, QJsonObject{{"name", "v"}, {"test", "tran"}, {"expression", "VT(out)"}}}}}}}));
+            const QJsonObject p = must("ade_run", acc).toObject()["points"].toArray()[0].toObject(), o = p["outputs"].toObject();
+            std::ifstream f(fs::path(p["dir"].toString().toStdString()) / "input.cir");
+            struct { std::string deck; int points; double error; } r{{(std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()}, o["v"].toObject()["value"].toObject()["wave"].toInt(),
+                                                                    std::abs(o["tr"].toObject()["value"].toDouble() / (std::log(9.0) * 1e-6) - 1)};
+            return r;
+        };
+        const auto liberal = at("liberal", {}), moderate = at("moderate", {}), conservative = at("conservative", {{"reltol", "1e-5"}});
+        check(has(liberal.deck, "reltol=1e-2 trtol=10") && !has(moderate.deck, ".options") && has(conservative.deck, "reltol=1e-5") && has(conservative.deck, "trtol=1 vntol=1e-7") && !has(conservative.deck, "reltol=1e-4"),
+              "an accuracy preset sets the simulator's tolerances, a test's own option wins");
+        check(liberal.points < moderate.points && moderate.points < conservative.points && conservative.error < 0.3 * liberal.error,
+              "more steps, less error: " + std::to_string(liberal.points) + ", " + std::to_string(moderate.points) + ", " + std::to_string(conservative.points) + " points, a rise time off by " +
+                  std::to_string(liberal.error * 100) + ", " + std::to_string(moderate.error * 100) + ", " + std::to_string(conservative.error * 100) + " %");
+        check(has(error("ade_setup_set", with(acc, {{"setup", QJsonObject{{"accuracy", "best"}}}})), "liberal, moderate"), "a preset there is none of is refused");
+    }
     check(bws, "the RC's 3 dB bandwidth is √(10^0.3 − 1)/(2πRC) at each point");
     check(trs, "the step's 10-90% rise time is ln 9 · RC, and VT(out) is a waveform");
     check(specs && fails == 1, "specs: dc passes everywhere; rise time < 5u fails only at 2k with 2n; a tran-only output in the ac test is an error");
@@ -255,6 +276,32 @@ int main() {
               "the rise time's yield against its spec (" + std::to_string(tr["pass"].toInt()) + " of 60 pass)");
         const QJsonObject again = must("ade_run", with(view, {{"mode", "montecarlo"}})).toObject();
         check(again["statistics"].toObject()["bw"].toObject()["mean"] == bw["mean"], "the same seed repeats the run exactly");
+        QJsonObject strata = mcSetup;
+        strata["montecarlo"] = QJsonObject{{"samples", 60}, {"seed", 5}, {"sampling", "lhs"}, {"variables", QJsonObject{{"rval", "agauss(1k,100,1)"}}}};
+        must("ade_setup_set", with(view, {{"setup", strata}}));
+        const QJsonObject evenly = must("ade_run", with(view, {{"mode", "montecarlo"}})).toObject(), trs2 = evenly["statistics"].toObject()["tr"].toObject();
+        // the rise time is ln 9 R C, so its mean is R's: random samples miss it by 10 % / sqrt(60), 1.3 %; one in each sixtieth of the distribution, by next to nothing
+        const double tr0 = std::log(9.0) * 1e-6, off = std::abs(trs2["mean"].toDouble() / tr0 - 1), chance = std::abs(tr["mean"].toDouble() / tr0 - 1);
+        check(trs2["n"].toInt() == 60 && off < 0.002 && std::abs(trs2["sd"].toDouble() / tr0 / 0.1 - 1) < 0.05,
+              "Latin hypercube sampling: 60 samples give the mean within " + std::to_string(off * 100) + " % (at random " + std::to_string(chance * 100) + ") and the spread, 10 %, as " + std::to_string(trs2["sd"].toDouble() / tr0 * 100));
+        check(has(error("ade_setup_set", with(view, {{"setup", QJsonObject{{"montecarlo", QJsonObject{{"samples", 9}, {"sampling", "best"}}}}}})), "random or lhs"), "a way of sampling there is none of is refused");
+        // High sigma: the rise time is ln 9 R C and R a normal variable, so past 1.45 of its mean it is out once in 1 / Q(4.5), 294,000 times
+        {
+            QJsonObject rare = mcSetup;
+            const double limit = std::log(9.0) * 1e-6 * 1.45, truth = 0.5 * std::erfc(4.5 / std::sqrt(2.0));
+            rare["outputs"] = QJsonArray{QJsonObject{{"name", "tr"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}, {"max", QString::number(limit, 'g', 12)}}, QJsonObject{{"name", "free"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}},
+                                         QJsonObject{{"name", "out"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}, {"max", "1u"}}};
+            must("ade_setup_set", with(view, {{"setup", rare}}));
+            const QJsonObject h = must("ade_high_sigma", with(view, {{"output", "tr"}, {"samples", 400}})).toObject(), worst = h["worst"].toArray().at(0).toObject();
+            check(h["low"].toDouble() < truth && truth < h["high"].toDouble() && h["high"].toDouble() < 1.6 * h["low"].toDouble() && h["runs"].toInt() < 3000 && h["variables"].toInt() == 1 && h["errors"].toInt() == 0,
+                  "ade_high_sigma: " + std::to_string(h["probability"].toDouble() * 1e6) + " in a million, where it is " + std::to_string(truth * 1e6) + ", in " + std::to_string(h["runs"].toInt()) + " runs");
+            check(worst["draw"] == "RVAL" && near(worst["sigmas"].toDouble(), 4.5, 0.02) && near(h["worst_value"].toDouble(), limit, 0.01) && fs::exists(fs::path(h["worst_dir"].toString().toStdString()) / "out.raw"),
+                  "its likeliest failing sample: RVAL at " + std::to_string(worst["sigmas"].toDouble()) + " sigma, and that run is there to look at");
+            check(!fs::exists(fs::path(h["dir"].toString().toStdString()) / "samples") && must("ade_high_sigma_result", with(view, {{"run", h["name"]}})).toObject()["sigma"] == h["sigma"], "its samples are cleared away, and its record is read back");
+            check(has(error("ade_high_sigma", with(view, {{"output", "free"}})), "no spec") && has(error("ade_high_sigma", with(view, {{"output", "none"}})), "no output none") && has(error("ade_high_sigma", with(view, {{"output", "out"}})), "misses the spec already"),
+                  "an output with no spec, one there is none of, and one that fails already are refused");
+            must("edit_undo", {{"library", "sims"}});
+        }
         mcSetup["montecarlo"] = QJsonObject{{"samples", 0}};
         check(has(error("ade_setup_set", with(view, {{"setup", mcSetup}})), "montecarlo.samples"), "zero samples are refused");
         mcSetup["montecarlo"] = QJsonObject{{"samples", 3}};
@@ -264,6 +311,7 @@ int main() {
     }
     must("ade_setup_set", with(view, {{"setup", setup}}));
     must("edit_undo", {{"library", "sims"}});  // the Monte Carlo setups, undone again
+    must("edit_undo", {{"library", "sims"}});
     must("edit_undo", {{"library", "sims"}});
     must("edit_undo", {{"library", "sims"}});
     check(call("edit_undo", {{"library", "sims"}}).ok && must("ade_setup_get", view).toObject() == setup, "undo restores the previous setup");

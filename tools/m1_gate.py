@@ -10,7 +10,8 @@ point's netlist is run again on ngspice and every output compared, evaluated by 
 is compared by distribution, a two-sample Kolmogorov-Smirnov test per output (the simulators' random generators
 differ, so their samples do). Exit 0 when every check passes.
 """
-import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
+import argparse, json, math, os, random, re, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 CHECKS = []
 
@@ -146,6 +147,80 @@ def ngspice(point_dir, osdi_copy, exe):
     return d
 
 
+def line_sampling(treespice, run, limit, work, lines=200):
+    """How often v(out) passes limit, by another method than ade_high_sigma's: from random samples, along the direction of its worst one, where v(out) crosses the limit, and the
+    normal tail past that; averaged. (probability, its 95 % error)"""
+    deck = re.sub(r"(?im)^\.(ac|noise|tran|op)\b.*\n", "", open(os.path.join(run, "input.cir")).read()).replace(".end\n", ".op\n.print op v(out)\n.end\n")
+    way = [float(x) for x in open(os.path.join(run, "draws.txt"))]
+    size = math.sqrt(sum(x * x for x in way))
+    way = [x / size for x in way]
+
+    def one(k):
+        d = os.path.join(work, str(k))
+        os.makedirs(d)
+        open(os.path.join(d, "input.cir"), "w").write(deck)
+        r = random.Random(k)
+        x = [r.gauss(0, 1) for _ in way]
+        along = sum(a * b for a, b in zip(x, way))
+        x = [a - along * b for a, b in zip(x, way)]
+
+        def past(t):
+            open(os.path.join(d, "draws.txt"), "w").write("".join(f"{a + t * b!r}\n" for a, b in zip(x, way)))
+            return float(re.search(r"(?m)^0\t([-+.0-9e]+)", subprocess.run([treespice, "-b", "--cpu", "input.cir"], cwd=d, capture_output=True, text=True).stdout)[1]) - limit
+        lo, hi = 0.0, 9.0
+        if past(lo) > 0 or past(hi) < 0:
+            return float(past(lo) > 0)
+        for _ in range(12):
+            m = (lo + hi) / 2
+            lo, hi = (lo, m) if past(m) > 0 else (m, hi)
+        return 0.5 * math.erfc((lo + hi) / 2 / math.sqrt(2))
+
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 4) - 2)) as pool:
+        p = list(pool.map(one, range(lines)))
+    mean = sum(p) / lines
+    return mean, 1.96 * math.sqrt(sum((x - mean) ** 2 for x in p) / (lines - 1) / lines)
+
+
+BEHAVIOUR = """`include "disciplines.vams"
+`include "constants.vams"
+// the op-amp by its gain and its unity-gain frequency
+module opamp(inp, inn, ibias, out, vdd, vss);
+  input inp, inn, ibias; output out; inout vdd, vss;
+  electrical inp, inn, ibias, out, vdd, vss, x;
+  parameter real gain = 1000 from (0:inf);
+  parameter real ugf = 10M from (0:inf);
+  parameter real offset = 0;                // of the output, at balance
+  analog begin
+    I(ibias, vss) <+ 1u * V(ibias, vss);
+    // an integrator, whose loss sets the gain at DC
+    I(x) <+ 1n * (ddt(V(x)) - `M_TWO_PI * ugf * (V(inp, inn) - (V(x) - offset) / gain));
+    V(out, vss) <+ V(x);
+  end
+endmodule
+"""
+
+
+def step_behaviour(m, measured):
+    """The op-amp's schematic changed for its behaviour in Verilog-A by a config, on the benches as they are"""
+    if not (os.environ.get("OPENVAF") or shutil.which("openvaf-r") or os.path.exists(os.path.expanduser("~/eda/bin/openvaf-r"))):
+        print("  SKIP: no OpenVAF (OPENVAF, the PATH or ~/eda/bin): the op-amp's Verilog-A is not compiled")
+        return
+    text = BEHAVIOUR.replace("gain = 1000", f"gain = {10 ** (measured['gain'] / 20)!r}").replace("ugf = 10M", f"ugf = {measured['ugf']!r}").replace("offset = 0;", f"offset = {measured['vout']!r};")
+    made = m("veriloga_set", library="design", cell="opamp", source=text)
+    check(made["errors"] == "" and [p["name"] for p in made["ports"]] == ["inp", "inn", "ibias", "out", "vdd", "vss"], f"the op-amp's behaviour compiles: {made['errors']}")
+    got = {}
+    for bench, cards in (("tb_ol", [".ac dec 20 1 10G"]), ("tb_cl", [".tran 1n 1.5u 0 1n"])):
+        cfg = dict(library="design", cell=bench, view="behaviour")
+        used = m("config_set", **cfg, top=f"design/{bench}/schematic", viewList=["spice", "schematic"], bindings={"design/opamp": "veriloga"})
+        check({c["cell"]: c["uses"] for c in used["cells"]}["opamp"] == "veriloga", f"a config binds the op-amp in {bench} to it")
+        got[bench] = m("simulate", **cfg, cards=cards)["run"]
+    e = lambda run, x: m("wave_eval", run=got[run], expression=x)  # noqa: E731
+    gain, ugf, step = e("tb_ol", "dB20(value(VF(out), 10))"), e("tb_ol", "ugf(VF(out))"), e("tb_cl", "value(VT(out), 1.4u) - value(VT(out), 40n)")
+    loop = 10 ** (measured["gain"] / 20)
+    check(abs(gain - measured["gain"]) < 0.3 and abs(ugf / measured["ugf"] - 1) < 0.02 and abs(step / (0.2 * loop / (1 + loop)) - 1) < 1e-3,
+          f"on the same benches it has the transistors' gain ({gain:.1f} dB, theirs {measured['gain']:.1f}) and unity-gain frequency ({ugf / 1e6:.1f} MHz, {measured['ugf'] / 1e6:.1f}), and as a follower steps by {step:.4f} V, a gain of {loop:.0f} in its loop")
+
+
 def bundle(app, ws):
     """Every Mach-O file in the bundle links only the system's libraries and the bundle's own; the app starts in an
     empty environment (no Homebrew on PATH, no Qt variables) and stays up. ponytail: a stand-in for a clean macOS
@@ -270,6 +345,9 @@ def main():
         check(ratio <= 1, f"{n}: TreeSPICE matches ngspice at every point (worst {t:.6g} vs {ref:.6g}, {corner} {temp} C, "
                           f"{ratio:.2f} of the tolerance)")
 
+    nominal = {n: o["value"] for p in points if p["corner"] == "Nominal" and p["temperature"] == "27" for n, o in p["outputs"].items()}
+    step_behaviour(m, nominal)
+
     print(f"4. Monte Carlo: {a.samples} samples, process and mismatch")
     mc = m("ade_run", mode="montecarlo", **view)
     stats = mc["statistics"]
@@ -293,6 +371,18 @@ def main():
         d, crit = ks(ts_values[n], xs), 1.628 * math.sqrt(2 / len(xs))
         check(d <= crit and st["sd"] > 0, f"{n}: TreeSPICE's distribution matches ngspice's (KS D {d:.3f} <= {crit:.3f}; mean {st['mean']:.6g} vs "
                                          f"{mu:.6g}, sd {st['sd']:.4g} vs {sd:.4g})")
+
+    # Too rare to wait for: the op-amp's output past five of its spreads, by importance sampling over every transistor's mismatch and the process; and by line sampling
+    limit = stats["vout"]["mean"] + 5 * stats["vout"]["sd"]
+    rare = setup(pdk, a.samples)
+    rare["outputs"] = [dict(o, max=repr(limit)) if o["name"] == "vout" else o for o in rare["outputs"]]
+    m("ade_setup_set", setup=rare, **view)
+    h = m("ade_high_sigma", output="vout", timeout=60, **view)
+    p, error = line_sampling(os.path.join(os.path.dirname(os.path.abspath(a.mcp)), "treespice"), h["worst_dir"], limit, os.path.join(ws, "lines"))
+    top = ", ".join(f"{d['draw']} {d['sigmas']:+.1f}" for d in h["worst"][:3])
+    check(1e-9 < h["probability"] < 1e-4 and h["high"] < 2.5 * h["low"] and h["runs"] < 8000 and h["errors"] == 0 and h["low"] < p + error and h["high"] > p - error,
+          f"vout past {limit:.4f} V: {h['probability']:.2e} ({h['low']:.1e} to {h['high']:.1e}), {h['sigma']:.2f} sigma, in {h['runs']} runs over {h['variables']} random variables, most of it {top}; "
+          f"line sampling says {p:.1e} +- {error:.1e}; a normal curve through the {a.samples} samples would say 2.9e-07")
 
     m.close()
     if a.bundle:

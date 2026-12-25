@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,6 +59,8 @@ struct Platform {
     // What a cell puts between its supplies, fF a um2 of its transistors' gates: an ordinary cell, and one made for it (decap). 0: not known
     double cellCapacitance = 0, decapCapacitance = 0;
     double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
+    std::string clockGate;                    // its clock gate and its ports, as Yosys's clockgate takes them: cell enable:clock:gated; "" none known
+    std::string scanClockGate;                // the one for a design with scan chains, with the pin that holds it open while they shift: cell enable:clock:gated test
 };
 
 const std::vector<Platform>& platforms();
@@ -83,6 +86,11 @@ struct Macros {
 };
 Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner = {});
 
+// The straps of a power grid on one layer, um; 0: as the grid has them
+struct Straps { double width = 0, pitch = 0, offset = 0; };
+// A power grid's Tcl (OpenROAD's pdn) with the straps of some layers changed; throws naming the layers that have straps when one has none
+std::string withStraps(const std::string& grid, const std::map<std::string, Straps>& by);
+
 }  // namespace flow
 
 namespace acutesim::compute::orchestration {
@@ -91,6 +99,7 @@ struct RtlFlowTools {
     std::string flowDir;   // ORFS flow/ (holds Makefile and platforms/)
     std::string make, yosys, openroad, klayout;
     std::string binDir;    // prepended to PATH (the klayout wrapper, a pmap shim for IHP's LVS deck)
+    std::string verilator;  // compiles a testbench and its RTL to a program: fast, two-valued, counts coverage
     std::string iverilog, vvp;  // firmware simulation (Icarus: it annotates SDF, Verilator does not)
 
     // ORFS_FLOW_HOME / OPENROAD_EXE / KLAYOUT_CMD / YOSYS_EXE / MAKE_EXE override, and one naming nothing leaves the tool
@@ -100,6 +109,23 @@ struct RtlFlowTools {
     std::string missing() const;  // names of the tools not found, empty when all are there
     std::string simMissing(const std::string& platform = "ihp-sg13g2") const;  // the same for runFirmware
 };
+
+// Small changes to a finished run's layout (an engineering change order), made on its placement as timing repair left it; only routing and what follows runs again.
+// Instances, nets and pins by their names in the routed netlist, without escapes.
+struct Eco {
+    std::string from;                                         // the finished run's workDir
+    struct Swap { std::string instance, cell; };              // the same pins, another size or threshold
+    struct Buffer { std::string cell, net, pin; };            // after a net's driver, or before one pin of it: instance/A
+    struct Connect { std::string pin, net; };                 // an input to another net: a change of function
+    std::vector<Swap> swaps;
+    std::vector<Buffer> buffers;
+    std::vector<Connect> connects;
+    bool repair = false;                                      // and let OpenROAD resize and buffer until these margins are met, ns
+    double setupMargin = 0, holdMargin = 0;
+};
+
+// Where a macro goes: its instance as the routed netlist names it, its lower left corner in um, and R0, R180, MX or MY
+struct MacroPlace { std::string instance; double x = 0, y = 0; std::string orient = "R0"; };
 
 struct RtlFlowConfig {
     std::string design = "design";   // ORFS nickname: the result folder name
@@ -112,8 +138,13 @@ struct RtlFlowConfig {
     std::string workDir;             // ORFS WORK_HOME; must not contain spaces (make)
     bool block = false;              // to be placed inside another run: Platform::blockTop
     std::vector<flow::Block> blocks;  // the finished runs it places
+    bool clockGating = false;        // registers that share an enable get a gated clock instead of a multiplexer each
     int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
     int threads = 0;                 // for its tools; 0: all but two of the machine's
+    std::vector<MacroPlace> macros;  // placed by hand; the flow places the others
+    double dieWidth = 0, dieHeight = 0, coreMargin = 20;  // um; 0: by the utilization
+    std::map<std::string, flow::Straps> powerGrid;  // by layer: the platform's grid with these straps changed
+    std::optional<Eco> eco;          // changes to a finished run of the same design, not a run from the Verilog
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };
 
@@ -191,6 +222,9 @@ struct TestbenchConfig {
     std::vector<std::string> defines;    // NAME or NAME=VALUE
     std::string passPattern = "PASS";
     double timeLimitNs = 1e6;
+    std::vector<std::string> atRest;     // gate level: inputs the netlist has and the RTL has not (the scan's), held at 0 where the testbench leaves them open
+    bool verilator = false;              // the RTL in Verilator, not Icarus
+    bool coverage = false;               // and its coverage counted: coverage.dat in workDir
     std::string workDir;
 };
 struct TestbenchResult {
@@ -202,6 +236,11 @@ struct TestbenchResult {
 // IHP's cell models clock their flops on delayed_* copies of their pins, which only timing checks drive (Icarus runs none): the models
 // with those copies assigned from the pins, for a functional run
 std::string functionalCellModels(const std::string& cells);
+// OpenSTA's SDF as Icarus reads it: names without their escapes (Icarus splits those on '.'; the netlist gets the same), min::max as min:max:max (it ignores the
+// first), and a bus's paths as one with the longest
+// delay of its bits' rises and falls (its vvp aborts when a bus's differ): at the first "(IOPATH A D[0]" it stops reading, and all cells after it would run with none.
+// The timing checks are left out: Icarus runs none, and stops at a memory's conditions too.
+std::string sdfForIcarus(const std::string& sdf);
 
 TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& tools, FlowLog log = nullptr,
                              const std::atomic<bool>* cancel = nullptr);

@@ -61,12 +61,13 @@ std::vector<Found> runs(const fs::path& ws) {
     };
     for (const char* root : {"implementation", "verification", "testing", "characterization", "formal", "patterns"}) look(ws / root, 1, "run.json");
     look(ws / "simulation", 3, "history.json");
+    look(ws / "simulation", 3, "run.json");
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.touched > b.touched; });
     return out;
 }
 
 const char* logOf(const std::string& root) {
-    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : root == "formal" ? "formal.log" : root == "patterns" ? "patterns.log" : "";
+    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : root == "formal" ? "formal.log" : root == "patterns" ? "patterns.log" : root == "simulation" ? "high_sigma.log" : "";
 }
 
 double seconds(const QJsonValue& v) {  // a time as the records keep it: seconds since 1970, or ADE's ISO date
@@ -124,6 +125,11 @@ QJsonObject job(const fs::path& ws, const Found& f) {
     } else if (root == "characterization") {
         out["kind"] = "Characterization";
         out["name"] = rec["library"].toString() + "/" + rec["cell"].toString();
+        if (state == "running") out["stage"] = rec["stage"];
+    } else if (kind == "high_sigma") {
+        out["kind"] = "High sigma";
+        out["name"] = QString::fromStdString((++++relative.begin())->string()) + " " + rec["output"].toString();
+        if (rec.contains("probability")) out["result"] = QString("fails %1 of samples, %2 sigma").arg(rec["probability"].toDouble(), 0, 'g', 3).arg(rec["sigma"].toDouble(), 0, 'f', 2);
         if (state == "running") out["stage"] = rec["stage"];
     } else {
         out["kind"] = "Simulation";
@@ -189,7 +195,7 @@ void addJobCommands(Registry& r) {
                const QString id = a["job"].toString();
                const fs::path dir = directory(c, id);
                const std::string log = logOf(id.section('/', 0, 0).toStdString());
-               if (log.empty()) throw std::invalid_argument("an ADE run keeps no log of its own: its points do (ade_history_get)");
+               if (log.empty() || fs::exists(dir / "history.json")) throw std::invalid_argument("an ADE run keeps no log of its own: its points do (ade_history_get)");
                std::ifstream f(dir / log, std::ios::binary | std::ios::ate);
                if (!f) return QJsonValue(QJsonObject{{"text", ""}, {"next", 0}});  // it has printed nothing yet
                constexpr qint64 kMost = 1 << 16;

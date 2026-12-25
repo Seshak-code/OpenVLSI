@@ -1,4 +1,5 @@
 #include "app/ade_explorer.h"
+#include "app/theme.h"
 #include "app/ui_commands.h"
 
 #include "sim/calc.h"
@@ -10,6 +11,7 @@
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QPlainTextEdit>
 #include <QSplitter>
 #include <QStatusBar>
@@ -114,9 +116,14 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     vars_ = table({"Name", "Value (a list sweeps)"}, this);
     corners_ = table({"On", "Name", "Temperature", "Variables", "Models (file:section)"}, this);
     outputs_ = table({"Test", "Name", "Expression", "Min", "Max"}, this);
-    mc_ = table({"Samples", "Seed", "Temperature", "Variables", "Models (file:section)"}, this);
+    mc_ = table({"Samples", "Seed", "Temperature", "Variables", "Models (file:section)", "Sampling (random or lhs)"}, this);
     mc_->setRowCount(1);
     temperature_ = new QLineEdit(this);
+    accuracy_ = new QComboBox(this);
+    accuracy_->setAccessibleName("Accuracy");
+    accuracy_->setToolTip("The simulator's tolerances for every test: liberal is quick, conservative takes about three times the time steps; a test's own options win");
+    accuracy_->setProperty("api", "ade_setup_set");
+    accuracy_->addItems({"liberal", "moderate", "conservative"});
     nominal_ = new QCheckBox("Run the nominal corner", this);
 
     auto* setup = new QTabWidget(this);
@@ -124,6 +131,7 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     auto* varPage = new QWidget(this);
     auto* varLayout = new QFormLayout(varPage);
     varLayout->addRow("Temperature", temperature_);
+    varLayout->addRow("Accuracy", accuracy_);
     varLayout->addRow(vars_);
     setup->addTab(varPage, "Variables");
     auto* cornerPage = new QWidget(this);
@@ -166,9 +174,10 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     QToolBar* bar = addToolBar("ADE");
     bar->addAction("Run", this, [this] { run(); });
     bar->addAction("Run Monte Carlo", this, [this] { run("montecarlo"); });
+    bar->addAction("High Sigma", this, [this] { highSigma(); })->setToolTip("How often the selected output misses its spec, down to one sample in a billion, by some 3,000 simulations of the Monte Carlo setup");
     bar->addAction("Run Plan", this, &AdeExplorer::runPlan);
     bar->addAction("Stop", this, &AdeExplorer::stop);
-    bindActions(this, {{"Run", "ade_view_run"}, {"Run Monte Carlo", "ade_view_run"}, {"Run Plan", "ade_view_run_plan"}, {"Stop", "ade_view_stop"}});
+    bindActions(this, {{"Run", "ade_view_run"}, {"Run Monte Carlo", "ade_view_run"}, {"High Sigma", "ade_view_high_sigma"}, {"Run Plan", "ade_view_run_plan"}, {"Stop", "ade_view_stop"}});
     bar->addSeparator();
     bar->addWidget(new QLabel(" History ", this));
     history_ = new QComboBox(this);
@@ -180,9 +189,13 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     for (QTableWidget* t : {tests_, vars_, corners_, outputs_, mc_})
         connect(t, &QTableWidget::itemChanged, this, [this] { if (!loading_) commit(); });
     connect(temperature_, &QLineEdit::editingFinished, this, [this] { if (!loading_) commit(); });
+    connect(accuracy_, &QComboBox::currentTextChanged, this, [this] { if (!loading_) commit(); });
     connect(nominal_, &QCheckBox::toggled, this, [this] { if (!loading_) commit(); });
     connect(history_, &QComboBox::currentTextChanged, this, [this](const QString& h) { if (!loading_) showHistory(h); });
     connect(poll_, &QTimer::timeout, this, &AdeExplorer::poll);
+    rarePoll_ = new QTimer(this);
+    rarePoll_->setInterval(400);
+    connect(rarePoll_, &QTimer::timeout, this, &AdeExplorer::followHighSigma);
     connect(against_, &QComboBox::currentTextChanged, this, [this](const QString& h) { if (!loading_) compareWith(h); });
     connect(summary_, &QTableWidget::currentCellChanged, this, [this](int row) {
         if (row >= 0 && summary_->item(row, 8)) derivation_->setPlainText(summary_->item(row, 8)->toolTip());
@@ -253,7 +266,9 @@ void AdeExplorer::load() {
     put(mc_, 0, 2, mcs["temperature"].toString());
     put(mc_, 0, 3, pairs(mcs["variables"].toObject()));
     put(mc_, 0, 4, modelsText(mcs["models"].toArray()));
+    put(mc_, 0, 5, mcs["sampling"].toString());
     temperature_->setText(s["temperature"].toString());
+    accuracy_->setCurrentText(s["accuracy"].toString("moderate"));
     nominal_->setChecked(s["nominal"].toBool(true));
     for (QTableWidget* t : {tests_, vars_, corners_, mc_}) t->resizeColumnsToContents();
     const QString current = history_->currentText();
@@ -306,9 +321,11 @@ QJsonObject AdeExplorer::collect(QString& error) const {
         if (!text(mc_, 0, 2).isEmpty()) mc["temperature"] = text(mc_, 0, 2);
         if (const QJsonObject v = parsePairs(text(mc_, 0, 3), error); !v.isEmpty()) mc["variables"] = v;
         if (const QJsonArray m = parseModels(text(mc_, 0, 4)); !m.isEmpty()) mc["models"] = m;
+        if (!text(mc_, 0, 5).isEmpty()) mc["sampling"] = text(mc_, 0, 5);
         s["montecarlo"] = mc;
     }
     if (!temperature_->text().trimmed().isEmpty()) s["temperature"] = temperature_->text().trimmed();
+    if (accuracy_->currentText() != "moderate") s["accuracy"] = accuracy_->currentText();
     return s;
 }
 
@@ -443,7 +460,56 @@ void AdeExplorer::run(const QString& mode) {
     poll();
 }
 
+bool AdeExplorer::highSigma(const QString& output) {
+    if (!rare_.isEmpty()) return false;
+    QJsonObject a = args();
+    a["output"] = !output.isEmpty() ? output : text(outputs_, outputs_->currentRow(), 1);
+    if (a["output"].toString().isEmpty()) {
+        status_->setText("High Sigma: select an output that has a min or a max");
+        return false;
+    }
+    a["wait"] = false;
+    const cmd::Result r = session_.call("ade_high_sigma", a);
+    if (!r.ok) {
+        status_->setText("✗ " + r.error);
+        return false;
+    }
+    rare_ = r.value.toObject()["name"].toString();
+    rarePoll_->start();
+    followHighSigma();
+    return true;
+}
+
+void AdeExplorer::followHighSigma() {
+    QJsonObject a = args();
+    a["run"] = rare_;
+    const cmd::Result r = session_.call("ade_high_sigma_result", a);
+    const QJsonObject o = r.value.toObject();
+    if (r.ok && o["state"] == "running") return status_->setText(rare_ + " (" + o["output"].toString() + "): " + o["stage"].toString("starting"));
+    rarePoll_->stop();
+    if (!r.ok || o["state"] != "done") {
+        status_->setText(rare_ + ": " + (r.ok ? o["error"].toString(o["state"].toString()) : r.error));
+        return rare_.clear();
+    }
+    const auto number = [](const QJsonValue& v) { return QString::fromStdString(sim::si(v.toDouble())); };
+    const auto rate = [](const QJsonValue& v) { return QString::number(v.toDouble(), 'g', 3); };
+    const QLocale l;
+    const QString name = o["output"].toString(), spec = (o.contains("min") ? o["min"].toString() + " <= " : QString()) + name + (o.contains("max") ? " <= " + o["max"].toString() : QString());
+    QString t = QString("%1 misses its spec, %2, in %3 of all samples: one in %4, or %5 sigma\n").arg(name, spec, rate(o["probability"]), l.toString(1 / o["probability"].toDouble(), 'f', 0)).arg(o["sigma"].toDouble(), 0, 'f', 2);
+    t += QString("  95 % sure to be between %1 and %2; nominally %3 = %4\n").arg(rate(o["low"]), rate(o["high"]), name, number(o["nominal"]));
+    t += QString("  %1 simulations over %2 random variables. In the last round %3 failed, drawn about %4; each counts as often as it would come up by itself\n")
+             .arg(l.toString(o["runs"].toInt()), l.toString(o["variables"].toInt()), l.toString(o["failures"].toInt()), o["ways"].toInt() == 1 ? "the likeliest way to fail" : QString("the %1 likeliest ways to fail").arg(o["ways"].toInt()));
+    if (o["errors"].toInt()) t += QString("  %1 samples gave no value and count as failures; the first: %2\n").arg(o["errors"].toInt()).arg(o["first_error"].toString());
+    t += QString("  The likeliest failing sample is %1 sigma out%2. What it draws, in sigmas:\n").arg(o["distance"].toDouble(), 0, 'f', 2).arg(o.contains("worst_value") ? ", at " + name + " = " + number(o["worst_value"]) : QString());
+    for (const auto& w : o["worst"].toArray()) t += QString("    %1  %2\n").arg(w.toObject()["sigmas"].toDouble(), 6, 'f', 2).arg(w.toObject()["draw"].toString());
+    t += "  Its run, to open in the waveform viewer: " + o["worst_dir"].toString();
+    derivation_->setPlainText(t);
+    status_->setText(rare_ + ": done");
+    rare_.clear();
+}
+
 void AdeExplorer::stop() {
+    if (!rare_.isEmpty()) session_.call("job_stop", {{"job", "simulation/" + lib_ + "/" + cell_ + "/" + view_ + "/" + rare_}});
     if (!running()) return;
     QJsonObject a = args();
     a["history"] = running_;
@@ -530,7 +596,7 @@ void AdeExplorer::showSummary(const QString& history) {
                                    w.isEmpty() ? "" : point(w), w.isEmpty() ? "" : num(w["margin"])};
         for (int c = 0; c < cells.size(); ++c) {
             auto* item = new QTableWidgetItem(cells[c]);
-            if (c >= 6 && !w.isEmpty()) item->setForeground(w["margin"].toDouble() < 0 ? QColor(Qt::red) : QColor(0, 150, 0));
+            if (c >= 6 && !w.isEmpty()) item->setForeground(w["margin"].toDouble() < 0 ? Theme::current().fail : Theme::current().pass);
             if (c == 8 && !w.isEmpty())
                 item->setToolTip(e["output"].toString() + " (" + e["expression"].toString() + "): worst at point " + QString::number(w["index"].toInt()) + ", " +
                                  point(w) + ", value " + num(w["value"]) + "\n" + w["derivation"].toString());
@@ -566,7 +632,7 @@ void AdeExplorer::compareWith(const QString& history) {
                                    row.contains("relative") ? QString::number(row["relative"].toDouble() * 100, 'g', 4) + "%" : "", row["spec"].toString()};
         for (int c = 0; c < cells.size(); ++c) {
             auto* item = new QTableWidgetItem(cells[c]);
-            if (c == 6) item->setForeground(cells[c] == "now fails" ? QColor(Qt::red) : QColor(0, 150, 0));
+            if (c == 6) item->setForeground(cells[c] == "now fails" ? Theme::current().fail : Theme::current().pass);
             compare_->setItem(k, c, item);
         }
     }
@@ -643,10 +709,10 @@ void AdeExplorer::showHistory(const QString& name) {
             } else if (const QJsonObject o = outs[out].toObject(); o.contains("error")) {
                 item->setText("error");
                 item->setToolTip(o["error"].toString());
-                item->setForeground(Qt::red);
+                item->setForeground(Theme::current().fail);
             } else {
                 item->setText(shown(o["value"]));
-                if (o.contains("pass")) item->setForeground(o["pass"].toBool() ? QColor(0, 150, 0) : Qt::red);
+                if (o.contains("pass")) item->setForeground(o["pass"].toBool() ? Theme::current().pass : Theme::current().fail);
             }
             outputs_->setItem(row, 5 + p, item);
         }

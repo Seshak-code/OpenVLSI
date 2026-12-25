@@ -27,7 +27,11 @@ public:
     bool showOnLayout();  // the selected path, or the IR map
     bool setup();         // timing: a form for the modes, corners and RC derates, then the analysis
 
+signals:
+    void changeRequested(const QString& run, const QJsonObject& change);  // flow_eco's, to be confirmed in its form
+
 private:
+    void pathMenu(const QPoint& at);  // of the selected path: what else a cell could be, a buffer on its net
     Session& session_;
     QString run_;
     Kind kind_;

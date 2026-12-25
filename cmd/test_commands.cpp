@@ -2,6 +2,7 @@
 // firmware on the routed core. Each run is a directory (testing/<name>/run.N: run.json, sim.log, dump.vcd), so it survives the app.
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
+#include "flow/coverage.h"
 #include "flow/vcd.h"
 #include "oadb/oadb.h"
 #include "sch/schematic.h"
@@ -160,9 +161,9 @@ std::string vname(const std::string& n) {
     return std::regex_match(n, plain) ? n : "\\" + n + " ";
 }
 
-// "base[3]" -> base, 3
+// "base[3]" or "base<3>" -> base, 3
 bool busBit(const std::string& n, std::string* base, int* bit) {
-    static const std::regex b(R"((.+)\[(\d+)\])");
+    static const std::regex b(R"((.+)[\[<](\d+)[\]>])");
     std::smatch m;
     if (!std::regex_match(n, m, b)) return false;
     *base = m[1];
@@ -197,7 +198,7 @@ struct VerilogNetlister {
     std::vector<VPort> schematicPorts(const std::string& lib, const std::string& cell, std::map<std::string, std::string>* dirs = nullptr) {
         std::map<std::string, VPort> bus;
         std::vector<std::string> order;
-        for (const auto& p : ws.library(lib).pins(cell, "schematic")) {
+        for (const auto& p : sch::pins(ws.library(lib), cell, "schematic")) {
             std::string base;
             int bit = -1;
             if (!busBit(p.name, &base, &bit)) base = p.name;
@@ -232,7 +233,7 @@ struct VerilogNetlister {
             return vname(n);
         };
         std::ostringstream body;
-        for (const auto& i : ws.library(lib).instances(cell, "schematic")) {
+        for (const auto& i : sch::instances(ws.library(lib), cell, "schematic")) {
             const auto conn = k.instanceNets.count(i.name) ? k.instanceNets.at(i.name) : std::map<std::string, std::string>{};
             std::vector<VPort> mports;
             if (hasSchematic(i.lib, i.cell)) {
@@ -257,7 +258,8 @@ struct VerilogNetlister {
                     bool any = false;
                     const int step = p.msb >= p.lsb ? -1 : 1;
                     for (int b = p.msb;; b += step) {
-                        const auto it = conn.find(p.name + "[" + std::to_string(b) + "]");
+                        auto it = conn.find(p.name + "[" + std::to_string(b) + "]");
+                        if (it == conn.end()) it = conn.find(p.name + "<" + std::to_string(b) + ">");
                         any = any || it != conn.end();
                         bits += (bits.empty() ? "" : ", ") + (it != conn.end() ? net(it->second) : std::string("1'bz"));
                         if (b == p.lsb) break;
@@ -304,7 +306,7 @@ void addTestCommands(Registry& r) {
            },
            true});
     r.add({"test_run", "Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays "
-                       "of its layout. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is "
+                       "of its layout; the macros it places run on the PDK's models, and scan inputs the testbench leaves open rest at 0. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is "
                        "recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).",
            object({{"name", param("string", "the test's name: letters, digits, _")},
                    {"testbench", QJsonObject{{"type", "array"}, {"description", "the testbench's Verilog files: absolute paths"}, {"items", QJsonObject{{"type", "string"}}}}},
@@ -319,6 +321,8 @@ void addTestCommands(Registry& r) {
                    {"defines", QJsonObject{{"type", "array"}, {"description", "Verilog defines: NAME or NAME=VALUE"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"pass_pattern", param("string", "the text that means it passed (default PASS)")},
                    {"time_limit_ns", param("number", "simulated time before it counts as hung (default 1e6)")},
+                   {"engine", param("string", "level rtl: icarus (default; four-valued: it shows what is unknown) or verilator (compiled: many times faster on a long test, but two-valued)")},
+                   {"coverage", param("boolean", "level rtl: count the lines, branches, signal bits, conditions and states it exercises, in Verilator (test_coverage; default false)")},
                    {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
                TestbenchConfig cfg;
@@ -329,6 +333,11 @@ void addTestCommands(Registry& r) {
                if (a.contains("time_limit_ns")) cfg.timeLimitNs = a["time_limit_ns"].toDouble();
                const std::string level = s(a, "level");
                if (level != "rtl" && level != "gate") throw std::invalid_argument("level is rtl or gate");
+               const std::string engine = a.contains("engine") ? s(a, "engine") : a["coverage"].toBool() ? "verilator" : "icarus";
+               if (engine != "icarus" && engine != "verilator") throw std::invalid_argument("engine is icarus or verilator");
+               cfg.verilator = engine == "verilator", cfg.coverage = a["coverage"].toBool();
+               if (cfg.coverage && !cfg.verilator) throw std::invalid_argument("coverage is Verilator's: engine verilator, or leave it out");
+               if (cfg.verilator && level == "gate") throw std::invalid_argument("Verilator runs level rtl: the routed netlist's delays need Icarus");
                for (const auto& f : cfg.testbench)
                    if (!fs::exists(f)) throw std::invalid_argument("no testbench file " + f);
                QString flowRun;
@@ -337,6 +346,10 @@ void addTestCommands(Registry& r) {
                    flowRun = a["flow_run"].toString();
                    cfg.platform = s(impl.record, "platform");
                    cfg.results = impl.results.string();
+                   if (const int chains = impl.record["scan_chains"].toInt()) {
+                       cfg.atRest.push_back("scan_enable_0");
+                       for (int k = 0; k < chains; ++k) cfg.atRest.push_back("scan_in_" + std::to_string(k));
+                   }
                    if (level == "rtl")
                        for (const auto& v : impl.record["verilog"].toArray()) cfg.rtl.push_back(v.toString().toStdString());
                }
@@ -376,6 +389,12 @@ void addTestCommands(Registry& r) {
                if (!flowRun.isEmpty()) rec["flow_run"] = flowRun;
                if (!cfg.corner.empty()) rec["corner"] = q(cfg.corner);
                if (!cfg.dut.empty()) rec["dut"] = q(cfg.dut);
+               if (cfg.verilator) rec["engine"] = "verilator";
+               if (cfg.coverage) {  // what test_coverage counts: the design's files, not the testbench
+                   QJsonArray sources;
+                   for (const auto& f : cfg.rtl) sources.append(q(f));
+                   rec["coverage"] = true, rec["sources"] = sources;
+               }
                writeRecord(dir, rec);
                const auto execute = [dir, rec, cfg](const std::atomic<bool>* cancel) {
                    auto logFile = std::make_shared<std::ofstream>(dir / "sim.log");
@@ -468,7 +487,7 @@ void addTestCommands(Registry& r) {
                   {{"stop_ns", param("number", "how much of the recording to replay (default all of it)")}, {"clock_port", param("string", "the clock's port (default the run's)")},
                    {"parasitics", param("boolean", "add the SPEF's parasitics (default true)")},
                    {"corner", param("string", "slow, typ or fast: the MOS models, supply and temperature of that timing corner (default the device library's typical models at the platform's supply, 27 C)")},
-                   {"wire_resistance", param("boolean", "each net's RC network (default true); false puts its capacitance alone at one node")}, {"threads", param("integer", "TreeSPICE's threads (default all)")},
+                   {"wire_resistance", param("boolean", "each net's RC network (default true); false puts its capacitance alone at one node")}, {"coupling", param("boolean", "what the SPEF has between two nets, between them (default true); false puts it to ground")}, {"threads", param("integer", "TreeSPICE's threads (default all)")},
                    {"device_library", param("string", "the library holding the transistors (default sg13g2)")}, {"timeout_s", param("integer", "how long it may run (default 3600)")},
                    {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
@@ -517,6 +536,7 @@ void addTestCommands(Registry& r) {
                cfg.verilog = slurp(verilog);
                if (a["parasitics"].toBool(true) && fs::exists(spefFile)) cfg.spef = slurp(spefFile);
                cfg.wireResistance = a["wire_resistance"].toBool(true);
+               cfg.coupling = a["coupling"].toBool(true);
                cfg.top = s(impl.record, "top");
                cfg.dut = s(a, "dut");
                cfg.modelCards = cards;
@@ -531,7 +551,7 @@ void addTestCommands(Registry& r) {
                const double period = impl.record["clock_period_ns"].toDouble();
                QJsonObject rec{{"run", q(run)}, {"name", a["name"]}, {"kind", "spice"}, {"level", "transistor"}, {"flow_run", a["flow_run"]}, {"recording", a["recording"]}, {"state", "running"},
                                {"started", now()}, {"pid", QCoreApplication::applicationPid()}, {"transistors", (double)deck.transistors}, {"parasitic_nets", (double)deck.nets}, {"wire_resistors", (double)deck.resistors}, {"lumped_nets", (double)deck.lumpedNets},
-                               {"parasitic_pf", deck.capacitanceFarads * 1e12}, {"stop_ns", deck.stopSeconds * 1e9}, {"supply_v", cfg.supply}};
+                               {"couplings", (double)deck.couplings}, {"parasitic_pf", deck.capacitanceFarads * 1e12}, {"stop_ns", deck.stopSeconds * 1e9}, {"supply_v", cfg.supply}};
                if (corner) {
                    rec["corner"] = q(corner->name);
                    rec["temperature_c"] = corner->celsius;
@@ -702,6 +722,53 @@ void addTestCommands(Registry& r) {
                const fs::path vcd = runPath(c, a) / "dump.vcd";
                if (!fs::exists(vcd)) throw std::runtime_error("this run recorded no signals");
                return QJsonValue(shownSignals(flow::readVcd(vcd.string(), true)));
+           },
+           true});
+    r.add({"test_coverage", "How much of the design's Verilog the tests exercise, from runs made with test_run's coverage: the lines and branches that ran, the signal bits that went both ways, the "
+                            "conditions and the states of its state machines, in all and by module; and what never happened, by file and line. Several runs of one design are added up. With file, "
+                            "how often each line of it ran.",
+           object({{"runs", QJsonObject{{"type", "array"}, {"description", "test runs of the same design, each <name>/run.N"}, {"items", QJsonObject{{"type", "string"}}}}}},
+                  {{"file", param("string", "one of the design's files: add its lines, each with the least and most often any part of it ran")}, {"limit", param("integer", "how many of what never happened to return (default 200)")}}),
+           [](Context& c, const QJsonObject& a) {
+               const QJsonArray runs = a["runs"].toArray();
+               if (runs.isEmpty()) throw std::invalid_argument("runs names no test run");
+               std::vector<std::string> files;
+               QJsonArray sources;
+               for (const auto& run : runs) {
+                   const fs::path dir = runPath(c, {{"run", run}});
+                   const QJsonObject rec = readJson(dir / "run.json");
+                   if (!rec["coverage"].toBool()) throw std::invalid_argument(run.toString().toStdString() + " counted no coverage: run it with coverage");
+                   if (!fs::exists(dir / "coverage.dat")) throw std::invalid_argument(run.toString().toStdString() + " did not finish: it has no coverage");
+                   if (sources.isEmpty()) sources = rec["sources"].toArray();
+                   else if (sources != rec["sources"].toArray()) throw std::invalid_argument(run.toString().toStdString() + " is not a test of the same files as " + runs[0].toString().toStdString());
+                   files.push_back((dir / "coverage.dat").string());
+               }
+               std::vector<flow::CoverPoint> points = flow::readCoverage(files);
+               points.erase(std::remove_if(points.begin(), points.end(), [&](const flow::CoverPoint& p) { return !sources.contains(q(p.file)); }), points.end());  // the testbench's own
+               if (points.empty()) throw std::runtime_error("nothing of the design was counted");
+               using Counts = std::map<std::string, std::pair<int, int>>;  // by kind: hit, of
+               Counts all;
+               std::map<std::pair<std::string, std::string>, Counts> modules;
+               for (const auto& p : points)
+                   for (Counts* k : {&all, &modules[{p.module, p.file}]}) (*k)[p.kind].first += p.hits > 0, ++(*k)[p.kind].second;
+               const auto json = [](const Counts& k) {
+                   QJsonObject o;
+                   for (const auto& [kind, n] : k) o[q(kind)] = QJsonObject{{"hit", n.first}, {"of", n.second}, {"percent", 100.0 * n.first / n.second}};
+                   return o;
+               };
+               QJsonArray list, missed;
+               for (const auto& [key, k] : modules) list.append(QJsonObject{{"module", q(key.first)}, {"file", q(key.second)}, {"coverage", json(k)}});
+               const auto misses = flow::coverMisses(points);
+               for (const auto& m : misses)
+                   if (missed.size() < a["limit"].toInt(200)) missed.append(QJsonObject{{"kind", q(m.kind)}, {"module", q(m.module)}, {"file", q(m.file)}, {"line", m.line}, {"what", q(m.what)}});
+               QJsonObject out{{"runs", runs}, {"files", sources}, {"coverage", json(all)}, {"modules", list}, {"missed", missed}, {"missed_count", (double)misses.size()}};
+               if (a.contains("file")) {
+                   if (!sources.contains(a["file"])) throw std::invalid_argument("the design has no file " + s(a, "file"));
+                   QJsonArray lines;
+                   for (const auto& [line, hits] : flow::coverLines(points, s(a, "file"))) lines.append(QJsonObject{{"line", line}, {"least", hits.least}, {"most", hits.most}});
+                   out["lines"] = lines;
+               }
+               return QJsonValue(out);
            },
            true});
     r.add({"test_value", "A recorded signal's value at a time, as hex, and its changes up to a limit.",

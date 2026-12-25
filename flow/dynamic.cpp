@@ -1,5 +1,7 @@
 #include "flow/dynamic.h"
 
+#include "flow/liberty.h"
+
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -121,12 +123,129 @@ std::vector<Event> eventsOf(const Vcd& v, const std::map<std::string, const VcdS
     return out;
 }
 
+// Whether a net starts at 1: its first known value
+bool startsHigh(const std::vector<Event>& events) { return !events.empty() && !events.front().rising; }
+
 // a triangular pulse's charge up to t, of the whole 1, centred at `at` and w wide
 double pulse(double t, double at, double w) {
     const double u = (t - at) / w + 0.5;  // 0 .. 1 across it
     return u <= 0 ? 0 : u >= 1 ? 1 : u < 0.5 ? 2 * u * u : 1 - 2 * (1 - u) * (1 - u);
 }
+
+// The energy of one event, of the arcs its pin has: that whose state holds and, for an output, whose input it was; else what they are on average
+double priced(const std::vector<CellEnergy::Arc>& arcs, bool rising, bool output, const std::string& cause, const std::map<std::string, bool>& state, double slew, double load) {
+    const auto holds = [&](const CellEnergy::Arc& a) {
+        try {
+            return logic(a.when, state);
+        } catch (const std::out_of_range&) {  // a pin nothing is connected to
+            return false;
+        }
+    };
+    const auto of = [&](const CellEnergy::Arc& a) { return (rising ? a.rise : a.fall).at(slew, load); };
+    const auto caused = [&](const CellEnergy::Arc& a) { return !output || (" " + a.related + " ").find(" " + cause + " ") != std::string::npos; };
+    for (const bool any : {false, true})  // from another input's arc when its own has none
+        for (const bool stated : {true, false})
+            for (const auto& a : arcs) if ((any || caused(a)) && a.when.empty() != stated && (!stated || holds(a))) return of(a);
+    if (!output || arcs.empty()) return 0;
+    double sum = 0;
+    for (const auto& a : arcs) sum += of(a);
+    return sum / (double)arcs.size();
+}
 }  // namespace
+
+double CellEnergy::Table::at(double slew, double load) const {
+    if (values.empty()) return 0;
+    if (values.size() != std::max<size_t>(1, slews.size()) * std::max<size_t>(1, loads.size())) return values.front();
+    const auto place = [](const std::vector<double>& axis, double x) {  // the interval, and how far along: no further than the table goes
+        if (axis.size() < 2) return std::pair<size_t, double>{0, 0.0};
+        const size_t i = std::clamp<size_t>(size_t(std::upper_bound(axis.begin(), axis.end(), x) - axis.begin()), 1, axis.size() - 1) - 1;
+        return std::pair<size_t, double>{i, std::clamp((x - axis[i]) / (axis[i + 1] - axis[i]), 0.0, 1.0)};
+    };
+    const auto [i, f] = place(slews, slew);
+    const auto [j, g] = place(loads, load);
+    const size_t n = std::max<size_t>(1, loads.size()), right = loads.size() > 1 ? 1 : 0, down = slews.size() > 1 ? n : 0, at = i * n + j;
+    return (1 - f) * ((1 - g) * values[at] + g * values[at + right]) + f * ((1 - g) * values[at + down] + g * values[at + down + right]);
+}
+
+std::map<std::string, std::shared_ptr<const CellEnergy>> readEnergies(const std::vector<std::string>& liberty, const std::set<std::string>& kinds) {
+    std::map<std::string, std::shared_ptr<const CellEnergy>> out;
+    for (const auto& file : liberty) {
+        const std::string text = libertyText(file);
+        std::map<std::string, LibGroup> templates;
+        double ns = 1, farads = 1e-12, volts = 1;
+        const std::string head = text.substr(0, 20000);
+        std::smatch m;
+        if (std::regex_search(head, m, std::regex(R"(capacitive_load_unit\s*\(\s*([\d.]+)\s*,\s*"?([pf])f)", std::regex::icase))) farads = std::atof(m[1].str().c_str()) * (std::tolower((unsigned char)m[2].str()[0]) == 'p' ? 1e-12 : 1e-15);
+        if (std::regex_search(head, m, std::regex(R"(time_unit\s*:\s*"?([\d.]+)\s*(ps|ns))"))) ns = std::atof(m[1].str().c_str()) * (m[2] == "ps" ? 1e-3 : 1);
+        if (std::regex_search(head, m, std::regex(R"(voltage_unit\s*:\s*"?([\d.]+)\s*(mV|V))"))) volts = std::atof(m[1].str().c_str()) * (m[2] == "mV" ? 1e-3 : 1);
+        const auto each = [&](const std::string& word, const std::function<void(size_t, const std::string&)>& found) {  // word ( name )
+            for (size_t at = 0; (at = text.find(word, at)) != std::string::npos; at += word.size()) {
+                if (at && (std::isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_')) continue;
+                const size_t open = text.find_first_not_of(" \t", at + word.size()), close = open == std::string::npos ? open : text.find(')', open);
+                if (close == std::string::npos || text[open] != '(' || close - open > 200) continue;
+                std::string name = text.substr(open + 1, close - open - 1);
+                name.erase(std::remove_if(name.begin(), name.end(), [](char ch) { return ch == '"' || std::isspace((unsigned char)ch); }), name.end());
+                found(at, name);
+            }
+        };
+        each("power_lut_template", [&](size_t at, const std::string& name) { templates[name] = LibReader{text, at}.group(); });
+        const auto table = [&](const LibGroup& g) {
+            CellEnergy::Table t;
+            const auto shape = templates.find(g.arg);
+            const auto text_ = [&](const char* key) {
+                if (const auto it = g.complex.find(key); it != g.complex.end()) return it->second;
+                if (shape != templates.end()) if (const auto it = shape->second.complex.find(key); it != shape->second.complex.end()) return it->second;
+                return std::string();
+            };
+            const auto axis = [&](const char* key, const char* fallback) {
+                if (shape != templates.end()) if (const auto it = shape->second.attrs.find(key); it != shape->second.attrs.end()) return it->second;
+                return std::string(fallback);
+            };
+            std::vector<double> first = numbers(text_("index_1")), second = numbers(text_("index_2"));
+            if (const auto it = g.complex.find("values"); it != g.complex.end()) t.values = numbers(it->second);
+            for (double& v : t.values) v *= farads * volts * volts;
+            if (t.values.size() <= 1) return t;
+            const bool loadFirst = axis("variable_1", "input_transition_time").find("transition") == std::string::npos;
+            if (loadFirst && !second.empty()) {  // the other way about
+                std::vector<double> turned(t.values.size());
+                if (first.size() * second.size() == turned.size())
+                    for (size_t a = 0; a < first.size(); ++a) for (size_t b = 0; b < second.size(); ++b) turned[b * first.size() + a] = t.values[a * second.size() + b];
+                t.values = turned;
+            }
+            t.slews = loadFirst ? second : first, t.loads = loadFirst ? first : second;
+            for (double& v : t.slews) v *= ns;
+            for (double& v : t.loads) v *= farads;
+            return t;
+        };
+        each("cell", [&](size_t at, const std::string& name) {
+            if (!kinds.count(name) || out.count(name)) return;
+            auto energy = std::make_shared<CellEnergy>();
+            const std::function<void(const LibGroup&, const std::string&)> read = [&](const LibGroup& g, const std::string& pin) {
+                for (const auto& p : g.groups) {
+                    if (p.type == "pin" || p.type == "bus" || p.type == "bundle") {
+                        std::istringstream names(p.arg);  // pin (A, B)
+                        for (std::string n; std::getline(names, n, ',');) {
+                            n.erase(std::remove_if(n.begin(), n.end(), [](char ch) { return ch == '"' || std::isspace((unsigned char)ch); }), n.end());
+                            read(p, n.substr(0, n.find('[')));
+                        }
+                    } else if (p.type == "internal_power" && !pin.empty()) {
+                        CellEnergy::Arc arc;
+                        if (const auto it = p.attrs.find("related_pin"); it != p.attrs.end()) arc.related = it->second;
+                        if (const auto it = p.attrs.find("when"); it != p.attrs.end()) arc.when = it->second;
+                        for (const auto& t : p.groups) {
+                            if (t.type == "rise_power" || t.type == "power") arc.rise = table(t);
+                            if (t.type == "fall_power" || t.type == "power") arc.fall = table(t);
+                        }
+                        energy->pins[pin].push_back(std::move(arc));
+                    }
+                }
+            };
+            read(LibReader{text, at}.group(), "");
+            if (!energy->pins.empty()) out[name] = energy;
+        });
+    }
+    return out;
+}
 
 DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
     std::unordered_set<std::string> standing;  // a filler with no transistors stands on nothing
@@ -142,18 +261,50 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
 
     struct Draw { size_t cell; double at, width, fromVdd, intoVss; };  // C
     std::vector<Draw> draws;
-    std::map<std::string, std::vector<Event>> clocks;  // each clock net once
+    std::map<std::string, std::vector<Event>> nets;  // each once
+    const auto net = [&](const std::string& name) -> const std::vector<Event>& {
+        const auto [it, fresh] = nets.try_emplace(name);
+        if (fresh) it->second = eventsOf(v, signals, c.scope, name);
+        return it->second;
+    };
+    double spent = 0;  // J
     for (size_t k = 0; k < c.cells.size(); ++k) {
         const DynamicCell& cell = c.cells[k];
+        if (cell.energy) {
+            struct Change { double at; const DynamicPin* pin; bool rising; };
+            std::vector<Change> changes;
+            std::map<std::string, bool> state;
+            std::map<std::string, double> slews;
+            size_t outputs = 0;
+            for (const auto& p : cell.pins) {
+                const auto& events = net(p.net);
+                state[p.name] = startsHigh(events);
+                if (!p.output) slews[p.name] = p.slew;
+                for (const auto& e : events) changes.push_back({e.at, &p, e.rising}), outputs += p.output;
+            }
+            std::stable_sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.at != b.at ? a.at < b.at : a.pin->output < b.pin->output; });
+            const double load = outputs ? cell.switching * length / c.supply / (double)outputs : 0;  // C, CV/2 of one
+            std::string cause;
+            for (const auto& e : changes) {
+                const auto arcs = cell.energy->pins.find(e.pin->name.substr(0, e.pin->name.find('[')));
+                const double inside = arcs == cell.energy->pins.end() ? 0 : priced(arcs->second, e.rising, e.pin->output, cause, state, e.pin->output ? slews[cause] : e.pin->slew, 2 * load / c.supply);
+                state[e.pin->name] = e.rising;
+                if (!e.pin->output) cause = e.pin->name;
+                spent += inside + (e.pin->output ? load * c.supply : 0);
+                const double moved = e.pin->output ? 2 * load : 0, q = std::max(0.0, inside) / c.supply;
+                // an output's current is about its crossing, as long as its own ramp; what an input sets off inside comes after it, as long as the input's
+                const double width = std::max((e.pin->output || e.pin->slew <= 0 ? cell.ramp : kPulse * e.pin->slew) * 1e-9, 2 * c.stepSeconds);
+                if (moved > 0 || q > 0) draws.push_back({k, e.at + (e.pin->output ? 0 : width / 2), width, q + (e.rising ? moved : 0), q + (e.rising ? 0 : moved)});
+            }
+            continue;
+        }
         std::vector<std::pair<Event, bool>> events;  // the event, and whether it is an output's
         size_t changes = 0;
-        for (const auto& net : cell.outputs)
-            for (const auto& e : eventsOf(v, signals, c.scope, net)) events.push_back({e, true}), ++changes;
-        if (!cell.clock.empty()) {
-            const auto it = clocks.try_emplace(cell.clock, std::vector<Event>()).first;
-            if (it->second.empty()) it->second = eventsOf(v, signals, c.scope, cell.clock);
-            for (const auto& e : it->second) events.push_back({e, false});
-        }
+        for (const auto& name : cell.outputs)
+            for (const auto& e : net(name)) events.push_back({e, true}), ++changes;
+        if (!cell.clock.empty())
+            for (const auto& e : net(cell.clock)) events.push_back({e, false});
+        spent += (cell.internal + cell.switching) * length;
         if (events.empty()) continue;
         const double inside = cell.internal * length / c.supply / (double)events.size(), load = changes ? cell.switching * length / c.supply / (double)changes : 0;
         const double width = std::max(cell.ramp * 1e-9, 2 * c.stepSeconds);
@@ -166,6 +317,7 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
     if (draws.empty()) throw std::runtime_error("no cell of the design switches in the recording under " + c.scope);
 
     DynamicDeck d;
+    d.power = spent / length;
     std::vector<double> charge(rises.size() - 1, 0);
     for (const auto& x : draws) {
         const auto it = std::upper_bound(rises.begin(), rises.end(), x.at);
@@ -214,7 +366,25 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
 
     std::ostringstream t;
     t.precision(6);
-    t << "* the power grid over the recording's busiest clock cycle\n" << vdd.elements << vss.elements;
+    t << "* the power grid over the recording's busiest clock cycle\n";
+    if (c.packageOhm > 0 || c.packageHenry > 0) {
+        // every pad of a supply on one node, and the package's resistance and inductance between it and the board
+        // ponytail: one lead a supply, and none of the ringing that earlier cycles left; a package's own model, pad by pad, is the upgrade
+        for (const auto& [grid, prefix] : {std::pair{&vdd, "d_"}, {&vss, "s_"}}) {
+            std::istringstream lines(grid->elements);
+            double volts = 0;
+            for (std::string line; std::getline(lines, line);) {
+                std::istringstream words(line);
+                std::string name, node, zero;
+                if (!line.empty() && line[0] == 'V' && words >> name >> node >> zero >> volts) t << name << " " << node << " " << prefix << "package 0\n";
+                else t << line << "\n";
+            }
+            t << "Vboard" << prefix << " " << prefix << "board 0 " << volts << "\nRpackage" << prefix << " " << prefix << "board " << prefix << "lead " << std::max(c.packageOhm, 1e-6) << "\nLpackage" << prefix << " " << prefix << "lead " << prefix << "package "
+              << std::max(c.packageHenry, 1e-15) << "\n";
+        }
+    } else {
+        t << vdd.elements << vss.elements;
+    }
     std::string save = ".save";
     const auto source = [&](const std::string& name, const std::string& a, const std::string& b, const std::vector<double>* i, double still, double share) {
         t << "I" << name << " " << a << " " << b;
@@ -256,7 +426,8 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
         }
         d.capacitance += cell.capacitance;
     }
-    t << save << "\n.tran " << c.stepSeconds << " " << d.stop - d.start << "\n.end\n";
+    // The step is ours and the grid is linear: neither the corners of the currents nor truncation error need cut it, and one step length is one factorization
+    t << save << "\n.options minbreak=1 trtol=1e9\n.tran " << c.stepSeconds << " " << d.stop - d.start << "\n.end\n";
     d.text = t.str();
     return d;
 }

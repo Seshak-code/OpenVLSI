@@ -35,14 +35,14 @@ int main(int argc, char** argv) {
         for (const auto* c : session.registry().commands()) if (c->readOnly) reads.insert(c->name.toStdString());
         check(reads == std::set<std::string>{"workspace_libraries", "library_export", "cell_list", "view_list", "prop_get",
                                              "cell_prop_get", "view_get", "constraint_list", "schematic_check",
-                                             "netlist", "simulate", "results_get", "wave_eval", "ade_setup_get", "ade_run", "ade_stop",
-                                             "ade_history_list", "ade_history_get", "ade_run_plan",
+                                             "netlist", "veriloga_get", "simulate", "results_get", "wave_eval", "ade_setup_get", "ade_run", "ade_stop",
+                                             "ade_history_list", "ade_history_get", "ade_run_plan", "ade_high_sigma", "ade_high_sigma_result",
                                              "ade_summary", "ade_compare", "layout_export_gds", "layout_layers", "layout_info",
                                              "layout_tech_get", "layout_objects_get", "layout_connectivity",
                                              "verifier_setup_get", "verifier_check", "flow_tools", "flow_platforms", "flow_run", "flow_status",
                                              "flow_stop", "flow_list", "flow_report", "test_run", "test_firmware", "test_status", "test_stop",
-                                             "test_list", "test_signals", "test_value", "test_spice", "test_shmoo", "verify_drc", "verify_lvs", "verify_status", "verify_list", "verify_markers", "verify_lvs_report", "verify_erc", "netlist_verilog", "library_views", "config_get", "api_info", "api_list",
-                                             "rtl_design_get", "rtl_design_list", "rtl_lint", "rtl_read", "rtl_write", "timing_analyze", "timing_report", "power_analyze", "power_report", "power_map", "flow_artifacts", "jobs_list", "job_log", "job_stop", "lib_characterize", "lib_characterize_result", "flow_explore", "flow_explore_report", "flow_explore_list", "formal_equivalence", "formal_prove", "formal_result", "formal_list", "dft_patterns", "dft_result", "dft_list"},
+                                             "test_list", "test_signals", "test_coverage", "flow_cell_alternatives", "flow_eco", "flow_floorplan", "test_value", "test_spice", "test_shmoo", "verify_drc", "verify_lvs", "verify_status", "verify_list", "verify_markers", "verify_lvs_report", "verify_erc", "netlist_verilog", "library_views", "config_get", "api_info", "api_list",
+                                             "rtl_design_get", "rtl_design_list", "rtl_lint", "rtl_read", "rtl_write", "timing_analyze", "timing_report", "power_analyze", "power_report", "power_map", "flow_artifacts", "jobs_list", "job_log", "job_stop", "lib_characterize", "lib_variation", "lib_characterize_result", "flow_explore", "flow_explore_report", "flow_explore_list", "formal_equivalence", "formal_prove", "formal_result", "formal_list", "dft_patterns", "dft_result", "dft_list"},
               "exactly the commands that only read are marked read-only");
 
         app::Ciw ciw(session);

@@ -66,7 +66,7 @@ Shows or hides the command window.
 
 ### `ui_grab`
 
-Saves a picture of the window to a PNG file; returns its size in pixels.
+Saves a picture of the window to a PNG file, or of the dialog open in front of it; returns its size in pixels.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -149,6 +149,10 @@ The colour on screen at a global point of the window, as #rrggbb: what was reall
 
 Quits the app, closing its windows as the menu does.
 
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `discard` | boolean |  | let text go that was typed and not saved (default false: it is refused) |
+
 ### `ui_raise`
 
 Brings the window to the front, for input from outside the app.
@@ -197,6 +201,7 @@ Closes a tab, by its title, or the active one.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `discard` | boolean |  | let text go that was typed and not saved (default false: it is refused) |
 | `title` | string |  | its title |
 
 ### `ui_tab_select`
@@ -266,6 +271,17 @@ Every cell of a library with its views and their types, in one call: {cell: [{vi
 
 ## Cells
 
+### `cell_copy`
+
+Copies a cell with its properties and all of its views, in this library or into another, as one undo step there. What it places stays placed; its own configs and ADE setups that name it name the copy.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `to` | string | yes | the copy's name |
+| `to_library` | string |  | the library to put it in (default the same) |
+
 ### `cell_create`
 
 Creates an empty cell.
@@ -315,7 +331,7 @@ Sets a cell property (CDF parameters, simulator info, instNamePrefix, ...) to a 
 
 ### `cell_rename`
 
-Renames a cell.
+Renames a cell, and everything in the workspace that names it follows: its instances in schematics and layouts, configs and ADE setups. Each library's change is an undo step of its own. Returns the new name and how many instances moved.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -325,6 +341,19 @@ Renames a cell.
 
 ## Views
 
+### `view_copy`
+
+Copies a view: beside it under another name, or to another cell (made when there is none), in this library or another. One undo step.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `to_cell` | string |  | the cell to put it in (default the same) |
+| `to_library` | string |  | and the library (default the same) |
+| `to_view` | string |  | the copy's name (default the same) |
+| `view` | string | yes | view name |
+
 ### `view_create`
 
 Creates an empty view of a cell.
@@ -333,7 +362,7 @@ Creates an empty view of a cell.
 |---|---|---|---|
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
-| `type` | string | yes | view type: schematic, symbol, layout, ... |
+| `type` | string | yes | view type: schematic, symbol, layout, config, maestro, verifier or veriloga |
 | `view` | string | yes | view name |
 
 ### `view_delete`
@@ -348,7 +377,7 @@ Deletes a view.
 
 ### `view_get`
 
-Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.
+Returns a schematic's or symbol's objects: pins, instances (matched: those a constraint draws it with), wires, labels, shapes.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -419,7 +448,8 @@ Adds a layout constraint to a schematic's instances; layout_generate draws by it
 | `cell` | string | yes | cell name |
 | `instances` | array | yes | the instances' names |
 | `library` | string | yes | library name |
-| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A |
+| `rows` | integer |  | a matched pair in 1 row (default) or 2 |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A (rows 2: B A A B below them). current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4). symmetry: two devices alike, of any kind, drawn as each other's mirror image about the layout's axis |
 | `view` | string | yes | view name |
 
 ### `constraint_delete`
@@ -445,7 +475,7 @@ A schematic's layout constraints: [{type, instances}].
 
 ### `instance_add`
 
-Places an instance of a master symbol in a schematic; returns its name (by the master's instNamePrefix, else I, and the next free number, unless given).
+Places an instance of a master symbol in a schematic; returns its name (by the master's instNamePrefix, else I, and the next free number, unless given; I0<3:0> is an array of four).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -475,6 +505,18 @@ Moves (and optionally reorients) an instance.
 | `x` | integer | yes | coordinate, in database units |
 | `y` | integer | yes | coordinate, in database units |
 
+### `instance_rename`
+
+Renames an instance, in the layout constraints on it too; I0<3:0> makes it an array of four. Returns its new name.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instance` | string | yes | instance name |
+| `library` | string | yes | library name |
+| `to` | string | yes | its new name |
+| `view` | string | yes | view name |
+
 ### `instance_set_params`
 
 Sets instance parameters (strings; "" removes one).
@@ -489,7 +531,7 @@ Sets instance parameters (strings; "" removes one).
 
 ### `label_add`
 
-Places a net label on a wire (or pin): it names that net; a name ending in ! is global. Returns its id.
+Places a net label on a wire (or pin): it names that net; a name ending in ! is global. d<3:0> names a bus, d<2> on a wire drawn from it a tap; a,b<1:0> and <*2>a bundle nets. Returns its id.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -526,7 +568,7 @@ Moves schematic/symbol objects by (dx, dy), as one undo step (instances keep the
 
 ### `pin_add`
 
-Adds a pin (a symbol's terminal or a schematic's port); returns its id.
+Adds a pin (a symbol's terminal or a schematic's port), d<3:0> for a bus's; returns its id.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -540,7 +582,7 @@ Adds a pin (a symbol's terminal or a schematic's port); returns its id.
 
 ### `schematic_check`
 
-Checks a schematic's connectivity: returns its nets (with each instance pin and port), errors (shorts, labels on nothing, missing masters), warnings (floating pins, dangling wires, a symbol whose pins differ), and each wire's and label's net (by id).
+Checks a schematic's connectivity: returns its nets (with each instance pin and port), errors (shorts, labels on nothing, missing masters), warnings (floating pins, dangling wires, a symbol whose pins differ), and each wire's and label's net (by id). Nets are single bits; a bus's wire has the bus's name.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -653,7 +695,7 @@ Fits a view in its editor.
 
 ### `editor_open`
 
-Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, the Verifier, the hierarchy editor on a config view, or an extracted view's netlist; returns the view's type.
+Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, the Verifier, the hierarchy editor on a config view, an extracted view's netlist, or a veriloga view's text; returns the view's type.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -752,6 +794,16 @@ Returns a schematic's (or a config view's) hierarchy as SPICE for TreeSPICE.
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
 | `view` | string | yes | view name: a schematic, or a config naming one |
+
+### `netlist_import`
+
+Makes schematics of a CDL or SPICE file: a cell in the library for each .SUBCKT, with a symbol of its ports (its *.PININFO their directions) and a schematic of its devices, each net by name on its pins. A device is the workspace's cell of its model's name (sg13_lv_nmos), or analogLib's res, cap, ind, vdc or idc where it has a value; a subcircuit is the file's own, or a cell of any library. Nothing is made when one is not to be found. Returns the cells, how many instances, the parameters that were left out as the cells have none of that name (areas and perimeters), and pins the file leaves open. One undo step.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cells` | array |  | these subcircuits alone (default all) |
+| `file` | string | yes | the netlist: an absolute path |
+| `library` | string | yes | the library to make them in |
 
 ### `netlist_verilog`
 
@@ -919,6 +971,17 @@ A result's derivation, by its table's row and column: its equation, parameters, 
 | `row` | integer | yes | from 0 |
 | `view` | string | yes | the view |
 
+### `ade_view_high_sigma`
+
+Runs ade_high_sigma on an output from an ADE Explorer, in the background; the answer comes up in its Derivation pane.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `output` | string | yes | the output's name |
+| `view` | string | yes | the view |
+
 ### `ade_view_history`
 
 Shows a history's results in an ADE Explorer.
@@ -995,6 +1058,32 @@ Compares two histories point by point: each output's change, specs that flipped,
 | `cell` | string | yes | cell name |
 | `history` | string | yes | a history: Interactive.N |
 | `library` | string | yes | library name |
+| `view` | string | yes | the ADE (maestro) view |
+
+### `ade_high_sigma`
+
+How often an output misses its spec under the setup's Monte Carlo section when that is rare, a part in a million or a billion: importance sampling about the likeliest failing points, each sample counted by how likely it is in truth. Returns the probability with its 95 % interval, as sigmas, the runs it took (some 3,000), and the random draws of the likeliest failing sample, whose run is kept. A sample that gives no value counts as a failure. The spec's own min and max are what fails.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `output` | string | yes | the output's name; it needs a min or a max |
+| `samples` | integer |  | of the last round, the one that counts (default 1000: within about 15 %) |
+| `seed` | integer |  | of the random numbers (default 1) |
+| `timeout` | integer |  | seconds per simulation (default 600) |
+| `view` | string | yes | the ADE (maestro) view |
+| `wait` | boolean |  | wait for it (default true); false starts it in the background (ade_high_sigma_result, jobs_list, job_stop) |
+
+### `ade_high_sigma_result`
+
+A high-sigma run's record: its state and, once done, what ade_high_sigma returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `run` | string | yes | HighSigma.N |
 | `view` | string | yes | the ADE (maestro) view |
 
 ### `ade_history_get`
@@ -1520,7 +1609,7 @@ Fills a chip's layout with IHP's metal, Activ and GatPoly fill inside its seal r
 
 ### `layout_generate`
 
-Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route; layout_connectivity tells what remains.
+Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, every other cell the schematic places by its own layout beside them, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route (layout_route); layout_connectivity tells what remains.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -1668,6 +1757,18 @@ Generates a MIM capacitor master (cap_cmim) from the process's rules (once per s
 | `library` | string | yes | library name |
 | `w` | number | yes | width, database units |
 
+### `layout_pcell_mirror`
+
+Generates the master of a current mirror (once per size) and returns its cell's name: transistors of one finger width and length sharing source and gate, their pairs of fingers about one centre (B A B for 1 : 2), poly strips past both ends; terminals S on Metal1, G and D1, D2, ... on Metal2.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `finger_w` | number | yes | the width of one finger, database units |
+| `l` | number | yes | gate length, database units |
+| `library` | string | yes | library name |
+| `ng` | array | yes | each one's fingers, even, as [2, 4] for 1 : 2; at most one may have half as many that are odd |
+| `type` | string | yes | their kind |
+
 ### `layout_pcell_mos`
 
 Generates a transistor master from the process's rules (once per size) and returns its cell's name.
@@ -1689,6 +1790,7 @@ Generates the master of a matched pair (once per size) and returns its cell's na
 | `l` | number | yes | gate length, database units |
 | `library` | string | yes | library name |
 | `ng` | integer | yes | each one's fingers: 4, 8, ... |
+| `rows` | integer |  | 1 (default), or 2: B A A B below, so that a gradient up the page cancels too (ng 4, crossed over, or 8, 16, ...) |
 | `type` | string | yes | both transistors' kind |
 | `w` | number | yes | each one's total width, database units |
 
@@ -1724,6 +1826,21 @@ Adds a pin: a metal rectangle with its pin shape and a label naming the net. Ret
 | `metal` | string | yes | the metal, as Metal1 |
 | `name` | string | yes | the net |
 | `view` | string |  | the layout view (default "layout") |
+
+### `layout_route`
+
+Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in another's way (one undo step). In a layout generated about an axis, two nets whose devices mirror each other's get wires that do too (mirrors names the other). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `nets` | array |  | these nets only (default: all with something left to join) |
+| `shields` | object |  | quiet nets, each with the ground whose wires are to run along both sides of its own, wherever there is room: {"vref": "vss"} |
+| `step` | integer |  | the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower |
+| `top` | string |  | the highest metal to use (default Metal4); a terminal above it is still reached |
+| `view` | string |  | the layout view (default "layout") |
+| `widths_um` | object |  | wider wires, by net, as {"vdd": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width |
 
 ### `layout_route_chip`
 
@@ -1809,6 +1926,28 @@ Adds a via between a metal and the next one up at a point: its cuts and both met
 
 ## Implement (*app*)
 
+### `floorplan_view`
+
+Opens a run's floorplan as a tab, to change and build again: macros to drag, the die to size (the GUI's command). Returns it, as flow_floorplan does.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | an implementation run: <design>/run.N |
+
+### `floorplan_view_change`
+
+Moves or turns a macro in an open floorplan tab, sizes its die, or changes its power straps, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `die_um` | array |  | width and height |
+| `instance` | string |  | a macro's instance |
+| `orient` | string |  | R0, R180, MX or MY |
+| `power_grid` | object |  | its power straps, as flow_run's power_grid |
+| `run` | string | yes | an implementation run: <design>/run.N |
+| `x_um` | number |  | its lower left corner |
+| `y_um` | number |  | its lower left corner |
+
 ### `flow_explore_view`
 
 Opens an exploration as a tab: its points on a chart and in a table (the GUI's command).
@@ -1851,6 +1990,29 @@ The files an implementation run made, stage by stage: netlists, databases, const
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
 
+### `flow_cell_alternatives`
+
+The library cells a cell of a run could be swapped for (flow_eco): the same pins and function by their Liberty, smallest first, each with its area.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | a cell of its library, as sg13g2_nand2_1 |
+| `run` | string | yes | an implementation run: <design>/run.N |
+
+### `flow_eco`
+
+Changes a finished run's layout a little (an engineering change order), as a new run: cells swapped for others with the same pins, buffers put in, an input moved to another net, or timing repaired to a margin. Placement stays where it is but for what no longer fits; routing, fill, sign-off, DRC and LVS run again. The original is untouched. Names are the routed netlist's, as timing_analyze gives them. Check a change that should not alter the function with formal_equivalence.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `buffer` | array |  | [{cell, net}]: a buffer after the net's driver, or [{cell, pin}]: before one pin, as _123_/A |
+| `connect` | array |  | [{pin, net}]: an input pin moved to another net, which changes what the chip does |
+| `hold_margin_ns` | number |  | the same for hold |
+| `run` | string | yes | the run to change: <design>/run.N |
+| `setup_margin_ns` | number |  | repair timing until setup is met with this to spare, at the corner the flow closes timing at |
+| `swap` | array |  | [{instance, cell}]: another size or threshold |
+| `wait` | boolean |  | wait for the run (default true) |
+
 ### `flow_explore`
 
 Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). Returns the finished comparison (flow_explore_report), or with wait false starts it in the background and returns its record.
@@ -1865,9 +2027,10 @@ Builds one design at every combination of the values in sweep, several runs at o
 | `design` | string | yes | the runs' design name: letters, digits, _ |
 | `parallel` | integer |  | runs at once (default 3): each gets its share of the cores |
 | `platform` | string | yes | a platform of flow_platforms |
+| `runs` | integer |  | a budget: only this many of the combinations are built, chosen one after another by what the finished ones gave: first apart, then towards the best trades of speed, area and energy |
 | `scan_chains` | integer |  | as flow_run's |
 | `settings` | object |  | ORFS variables every run has |
-| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations |
+| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations, or 4096 with runs |
 | `top` | string | yes | the top module |
 | `verilog` | array | yes | the Verilog sources: absolute paths |
 | `wait` | boolean |  | wait for them all (default true) |
@@ -1884,6 +2047,14 @@ An exploration's points side by side: each one's values, run, state, and from it
 |---|---|---|---|
 | `explore` | string | yes | an exploration: <design>/explore.N |
 
+### `flow_floorplan`
+
+A run's floorplan: its die and core in um, each macro's instance, cell, place, size and pins (each over the macro's width and height, 0 to 1, as it is unturned), and the area its standard cells take. Change it and give it to flow_run (die_um, macros).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | an implementation run past its floorplan: <design>/run.N |
+
 ### `flow_import_layout`
 
 Brings a run's final GDS into a library of its own (<design>_run<N>, in the run's directory) with the platform's layer colours; returns the library and the top cell. A run already imported returns the same.
@@ -1894,7 +2065,7 @@ Brings a run's final GDS into a library of its own (<design>_run<N>, in the run'
 
 ### `flow_list`
 
-Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read).
+Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read), and whether a finished one is clean (runs made before this was kept do not say).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -1930,11 +2101,16 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 |---|---|---|---|
 | `block` | boolean |  | true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept |
 | `blocks` | array |  | finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module |
+| `clock_gating` | boolean |  | true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes |
 | `clock_period_ns` | number | yes | the clock's period in ns, on every platform |
 | `clock_port` | string |  | the clock's port (default clk) |
+| `core_margin_um` | number |  | with die_um: from the die's edge to the cells' rows (default 20) |
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |
 | `design` | string | yes | the run's design name: letters, digits, _ |
+| `die_um` | array |  | the die's width and height, in place of core_utilization |
+| `macros` | array |  | [{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others |
 | `platform` | string | yes | a platform of flow_platforms |
+| `power_grid` | object |  | the power grid's straps, by layer, where they are to differ from the platform's: {"TopMetal1": {"width_um": 5, "pitch_um": 40}}, offset_um the first one's place. Wider and closer straps lose less voltage (power_analyze) and leave less room for wires |
 | `scan_chains` | integer |  | above 0: scan registers in this many chains, for manufacturing test (dft_patterns) |
 | `settings` | object |  | more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings |
 | `top` | string | yes | the top module |
@@ -1972,6 +2148,24 @@ Stops a background run this session started, killing its tools' process group; t
 Returns each tool a flow run needs: found or missing, its path and version, and the variable that overrides it.
 
 ## Test (*app*)
+
+### `coverage_view`
+
+Opens what these tests exercise of their design's Verilog as a tab: how much by module, the source with how often each line ran, what never happened (the GUI's command). Returns its summary.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `runs` | array | yes | test runs of one design that counted coverage, each <name>/run.N |
+
+### `coverage_view_show`
+
+Shows a line of one of the design's files in an open coverage tab, as a click on what never happened does; returns the tab's file and line.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `file` | string | yes | one of the design's files |
+| `line` | integer | yes | the line |
+| `runs` | array | yes | test runs of one design that counted coverage, each <name>/run.N |
 
 ### `dft_view`
 
@@ -2032,13 +2226,16 @@ The pattern runs on disk, per design: each one's run, the implementation run it 
 
 ### `dft_patterns`
 
-Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
+Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, a testbench with its vectors, and the same test as STIL (IEEE 1450), which testers read.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `backtracks` | integer |  | how long to search for one fault before it goes to the SAT solver (default 200) |
 | `check` | boolean |  | run them on the netlist in Icarus (default true) |
 | `clock` | string |  | the clock input (default the run's) |
+| `faults` | string |  | stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks a period apart after the scan (launch on capture), the inputs held. bridge: two nets that run beside each other in the layout shorted together, each pulled to 0 or to 1 by the other |
+| `pairs` | integer |  | bridge: at most this many pairs, those with the most coupling first (default 1000) |
+| `period_ns` | number |  | transition: from launch to capture (default the run's clock period) |
 | `random_blocks` | integer |  | at most this many blocks of 64 random patterns (default 32) |
 | `run` | string | yes | an implementation run with scan: <design>/run.N |
 | `sample` | integer |  | faults to force in that check (default 24) |
@@ -2080,6 +2277,7 @@ Proves that a netlist does what its RTL says, for every input and without a test
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `clock` | string |  | the clock input (default the run's, or one of a usual name) |
+| `clock_gate` | string |  | the clock gate the netlist has and its ports, as CG EN:CK:GCK, and a test pin after a space where it has one (a run built with clock_gating: done by itself) |
 | `flow_run` | string |  | an implementation run: <design>/run.N |
 | `liberty` | array |  | the netlist's cells, without a run: Liberty files |
 | `macros` | array |  | black boxes both sides place, as memories: their Liberty files |
@@ -2123,11 +2321,11 @@ A formal run's record: its state and, once done, what formal_equivalence or form
 
 ### `lib_characterize`
 
-Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's, latch's or clock gate's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
+| `cell` | string | yes | a gate, flip-flop (scan too), latch or clock gate with a spice property |
 | `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
 | `library` | string | yes | the cell's library (pdk_install_cells) |
 | `loads` | array |  | output loads, pF, instead of the reference's |
@@ -2146,6 +2344,18 @@ A characterization run's result, as lib_characterize returned it when it finishe
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
+
+### `lib_variation`
+
+On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as ocv_sigma tables. For the cells a run uses, or those named.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cells` | array |  | or these cells |
+| `corner` | string |  | slow, typ (the default) or fast |
+| `flow_run` | string |  | an implementation run, <design>/run.N: every cell in it that has a delay |
+| `library` | string |  | the cells' library (default sg13g2_stdcell; pdk_install_cells) |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, job_stop) |
 
 ## Jobs
 
@@ -2206,10 +2416,12 @@ The electrical rule check: gates that nothing drives, wells with no tap, bulks o
 
 ### `verify_extract`
 
-Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. Capacitance only: no wire resistance or coupling yet.
+Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. unmeasured_um2 is metal LVS has on no net (between devices alike in series, which are one device to it). With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `coupling` | boolean |  | the capacitance between nets as such, not all to ground (default false) |
+| `resistance` | boolean |  | the wires' resistance too (default false) |
 | `run` | string | yes | a verification run: <library>_<cell>/drc.N or lvs.N |
 | `to` | string |  | the view to write (default "extracted") |
 
@@ -2259,6 +2471,16 @@ A verification run's state and findings, with its log's tail.
 
 ## Test
 
+### `test_coverage`
+
+How much of the design's Verilog the tests exercise, from runs made with test_run's coverage: the lines and branches that ran, the signal bits that went both ways, the conditions and the states of its state machines, in all and by module; and what never happened, by file and line. Several runs of one design are added up. With file, how often each line of it ran.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `file` | string |  | one of the design's files: add its lines, each with the least and most often any part of it ran |
+| `limit` | integer |  | how many of what never happened to return (default 200) |
+| `runs` | array | yes | test runs of the same design, each <name>/run.N |
+
 ### `test_firmware`
 
 Runs firmware on an implemented RISC-V core: level rtl, or level gate on its routed netlist with its layout's delays, in a testbench of the reference SoC's memory map. Returns its UART output and cycles; expect_uart makes wrong output a failure. Words come as a hex file, one 32-bit word per line.
@@ -2280,14 +2502,16 @@ The test runs on disk, per test oldest first: each one's run, level, state and w
 
 ### `test_run`
 
-Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
+Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout; the macros it places run on the PDK's models, and scan inputs the testbench leaves open rest at 0. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `cell` | string |  | level rtl: that chip's cell |
 | `corner` | string |  | level gate: the timing corner whose delays it runs with, as slow (default the flow's own) |
+| `coverage` | boolean |  | level rtl: count the lines, branches, signal bits, conditions and states it exercises, in Verilator (test_coverage; default false) |
 | `defines` | array |  | Verilog defines: NAME or NAME=VALUE |
 | `dut` | string |  | level gate: the design's instance, as tb.dut |
+| `engine` | string |  | level rtl: icarus (default; four-valued: it shows what is unknown) or verilator (compiled: many times faster on a long test, but two-valued) |
 | `flow_run` | string |  | an implementation run: <design>/run.N |
 | `level` | string | yes | rtl or gate |
 | `library` | string |  | level rtl: a chip's library, with cell: its schematic as Verilog and the models it needs (netlist_verilog) |
@@ -2331,6 +2555,7 @@ Runs the routed chip at transistor level on TreeSPICE: its layout's netlist with
 |---|---|---|---|
 | `clock_port` | string |  | the clock's port (default the run's) |
 | `corner` | string |  | slow, typ or fast: the MOS models, supply and temperature of that timing corner (default the device library's typical models at the platform's supply, 27 C) |
+| `coupling` | boolean |  | what the SPEF has between two nets, between them (default true); false puts it to ground |
 | `device_library` | string |  | the library holding the transistors (default sg13g2) |
 | `dut` | string | yes | the design's instance in the recording, as tb.dut |
 | `flow_run` | string | yes | an implementation run: <design>/run.N |
@@ -2384,12 +2609,13 @@ A config view as a netlist resolves it (a hierarchy editor's table): its top, vi
 
 ### `config_set`
 
-Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order views are tried in for each cell), and its bindings (a cell's view ahead of the list; the whole map, so one left out is unbound). What is not given stays. One undo step. Returns it as config_get does.
+Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order views are tried in for each cell), and its bindings (a cell's view ahead of the list, or one instance's ahead of both; the whole map, so one left out is unbound). What is not given stays. One undo step. Returns it as config_get does.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `bindings` | object |  | a cell's view ahead of the list: {"lib/cell": "view"} |
 | `cell` | string | yes | cell name |
+| `instances` | object |  | one instance's view ahead of both, by its path from the top: {"I1": "extracted", "I2/X3": "schematic"}; the whole map |
 | `library` | string | yes | library name |
 | `top` | string |  | the schematic it starts from: lib/cell/view |
 | `view` | string | yes | view name: a schematic, or a config naming one |
@@ -2422,6 +2648,7 @@ A run's power, and what its power grid makes of it. The power by kind of cell an
 | `cycle` | integer |  | with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest |
 | `dut` | string |  | the design's instance in that test, as tb.dut (default: as the test was run) |
 | `dynamic` | boolean |  | with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle |
+| `package` | object |  | with dynamic: {r_mohm, l_nh}, the resistance and inductance of each supply's way from the board to the die, its bond wires and leads together (default none: ideal at the die) |
 | `run` | string | yes | an implementation run: <design>/run.N |
 | `step_ps` | number |  | with dynamic: the time step (default 10) |
 | `supply_v` | number |  | the supply, in volts |
@@ -2605,6 +2832,7 @@ Static timing of a run's routed design through OpenSTA, in every mode at every c
 | `paths` | integer |  | how many paths per group (default 20) |
 | `rc` | object |  | per corner, what to multiply the extracted resistance and capacitance by, as {"slow": {"r": 1.15, "c": 1.1}}; a corner not named keeps what was extracted |
 | `run` | string | yes | an implementation run: <design>/run.N |
+| `variation` | number |  | on-chip variation from the cells' own mismatch (lib_variation, run first): each path is held to its mean delay and this many of its standard deviations, 3 say, the cells' independent spreads adding as squares |
 | `wait` | boolean |  | wait for it (default true) |
 
 ### `timing_report`
@@ -2622,6 +2850,27 @@ Opens an implementation run's timing as a tab (the GUI's command): its worst pat
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
+
+### `veriloga_get`
+
+A veriloga view's text.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `view` | string |  | the veriloga view (default veriloga) |
+
+### `veriloga_set`
+
+Writes a cell's behaviour in Verilog-A: the text of a veriloga view, made if need be, with its module's ports as the view's pins (symbol_generate makes a symbol from them). It is compiled (OpenVAF) and saved either way: errors holds what the compiler said, empty when it is good. A netlist takes the cell by it where a config's view list or binding says so, or when it has nothing else; an instance's parameters are the module's.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `source` | string | yes | the text: `include "disciplines.vams", then one module |
+| `view` | string |  | the veriloga view (default veriloga) |
 
 ### `workspace_libraries`
 

@@ -3,6 +3,7 @@
 #include "app/icons.h"
 #include "app/theme.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -246,6 +247,14 @@ TestRunView::TestRunView(Session& session, const QString& run, QWidget* parent) 
         QString why;
         if (!runTransistorLevel(&why)) verdict_->setText(why);
     });
+    coverage_ = new QPushButton("Coverage", central);
+    coverage_->setToolTip("What this test exercises of the design's Verilog, and what it never does");
+    coverage_->setProperty("api", "coverage_view");
+    connect(coverage_, &QPushButton::clicked, this, [this] {
+        const cmd::Result r = session_.call("coverage_view", {{"runs", QJsonArray{run_}}});
+        if (!r.ok) verdict_->setText(r.error);
+    });
+    top->addWidget(coverage_);
     corner_ = new QComboBox(central);
     corner_->setAccessibleName("Transistor corner");
     corner_->setToolTip("The corner the transistors run at: the MOS models, supply and temperature of that timing corner");
@@ -323,6 +332,7 @@ void TestRunView::refresh() {
     title_->setText(what);
     transistor_->setVisible(st.contains("flow_run") && st.contains("vcd") && state != "running");
     corner_->setVisible(transistor_->isVisible());
+    coverage_->setVisible(st["coverage"].toBool() && state == "done");
     if (st["kind"] == "spice") {
         title_->setText(run_ + " at transistor level" + (st.contains("corner") ? QString(", %1 (%2 V, %3 °C)").arg(st["corner"].toString()).arg(st["supply_v"].toDouble()).arg(st["temperature_c"].toDouble()) : QString()) +
                         ", " + QLocale().toString((qlonglong)st["transistors"].toDouble()) + " transistors, " +
@@ -408,6 +418,7 @@ class NewTestDialog : public QDialog {
 public:
     NewTestDialog(Session& session, QWidget* parent) : QDialog(parent), session_(session) {
         setWindowTitle("New test");
+        setMinimumWidth(680);  // the hints say what to type: whole
         auto* form = new QFormLayout(this);
         name_ = new QLineEdit(this);
         name_->setPlaceholderText("letters, digits and _");
@@ -455,6 +466,10 @@ public:
         limit_->setDecimals(0);
         limit_->setValue(1e6);
         limit_->setSuffix(" ns");
+        coverage_ = new QCheckBox("Count what it exercises: lines, branches, signals (Verilator)", this);
+        const auto rtlOnly = [this] { coverage_->setEnabled(level_->currentData() != "gate"); };
+        connect(level_, &QComboBox::currentIndexChanged, this, rtlOnly);
+        rtlOnly();
         form->addRow("Name", name_);
         form->addRow("Testbench", files_);
         auto* sources = new QHBoxLayout;
@@ -470,6 +485,7 @@ public:
         form->addRow("Design's instance", dut_);
         form->addRow("Passes when it prints", pattern_);
         form->addRow("Time limit", limit_);
+        form->addRow("Coverage", coverage_);
         for (auto [w, n] : std::initializer_list<std::pair<QWidget*, const char*>>{{name_, "Name"}, {path_, "Testbench path"}, {top_, "Its top module"}, {level_, "What runs"},
                                                                                 {chip_, "Chip"}, {extra_, "More Verilog"}, {defines_, "Defines"}, {run_, "Implementation run"},
                                                                                 {dut_, "Design's instance"}, {pattern_, "Passes when it prints"}, {limit_, "Time limit"}})
@@ -519,6 +535,7 @@ private:
         for (const QString& d : defines_->text().split(' ', Qt::SkipEmptyParts)) defines.append(d);
         if (!defines.isEmpty()) args["defines"] = defines;
         if (level_->currentData() == "gate") args["dut"] = dut_->text();
+        else if (coverage_->isChecked()) args["coverage"] = true;
         const cmd::Result r = session_.call("test_run", args);
         if (!r.ok) {
             error_->setText(r.error);
@@ -540,6 +557,7 @@ private:
     QComboBox* level_;
     QComboBox* run_;
     QDoubleSpinBox* limit_;
+    QCheckBox* coverage_;
     QLabel* error_;
 };
 

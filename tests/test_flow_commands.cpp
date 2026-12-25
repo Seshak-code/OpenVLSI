@@ -5,16 +5,19 @@
 // without them): gcd on asap7 from flow_run to flow_report, its LVS plainly unavailable, and a real run stopped.
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
+#include "flow/search.h"
 #include "oadb/oadb.h"
 
 #include <QJsonDocument>
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <signal.h>
 #include <string>
 #include <sys/wait.h>
@@ -308,6 +311,94 @@ int main() {
         check(call("flow_list", {{"design", "other"}}).value.toArray().isEmpty() && call("flow_list", {{"design", "d"}}).value.toArray().size() == 4, "flow_list by design");
     }
 
+    // ── a power grid changed by hand ──
+    {
+        const auto has = [](const std::string& text, const std::string& what) { return text.find(what) != std::string::npos; };
+        const std::string grid = "define_pdn_grid -name {grid}\nadd_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins \\\n  -extend_to_core_ring\nadd_pdn_stripe -grid {grid} -layer {TopMetal1} -width {2.200} -pitch {75.6} -offset {13.600} \\\n  -extend_to_core_ring\nadd_pdn_connect -grid {grid} -layers {Metal1 TopMetal1}\n";
+        const std::string wide = flow::withStraps(grid, {{"TopMetal1", {5, 40, 0}}});
+        check(has(wide, "-layer {TopMetal1} -width {5} -pitch {40} -offset {13.600} \\\n  -extend_to_core_ring\nadd_pdn_connect") && has(wide, "-layer {Metal1} -width {0.44} -pitch {7.56}"), "a layer's straps change, the rails and the rest stay");
+        std::string why;
+        try { flow::withStraps(grid, {{"Metal5", {5, 40, 0}}}); } catch (const std::exception& e) { why = e.what(); }
+        check(has(why, "no straps on Metal5") && has(why, "on TopMetal1"), "a layer without straps is refused, and those that have them are named");
+        QJsonObject narrow = good;
+        narrow["power_grid"] = QJsonObject{{"TopMetal1", QJsonObject{{"width_um", 5}, {"pitch_um", 8}}}};
+        const cmd::Result r = call("flow_run", narrow);
+        check(!r.ok && r.error.contains("pitch over twice the width"), "straps with no room for the other supply between them are refused");
+    }
+
+    // ── a floorplan by hand: what is refused before a run is made ──
+    {
+        const auto refused = [&](const QJsonObject& more, const char* why) {
+            QJsonObject a = good;
+            for (auto it = more.begin(); it != more.end(); ++it) a[it.key()] = it.value();
+            const cmd::Result r = call("flow_run", a);
+            return !r.ok && r.error.contains(why);
+        };
+        const auto macro = [](const QJsonObject& m) { return QJsonObject{{"macros", QJsonArray{m}}}; };
+        check(refused(macro({{"instance", "ram"}, {"x_um", 1}}), "x_um and y_um") && refused(macro({{"instance", "ram} ; exec x"}, {"x_um", 1}, {"y_um", 1}}), "a macro's place") && refused(macro({{"instance", "ram"}, {"x_um", 1}, {"y_um", 1}, {"orient", "R90"}}), "a macro's place") &&
+                  refused(macro({{"instance", "ram"}, {"x_um", -1}, {"y_um", 1}}), "a macro's place") && refused({{"die_um", QJsonArray{100}}}, "a width and a height") && refused({{"die_um", QJsonArray{30, 100}}}, "wider and higher"),
+              "a macro without a place, with a name that is Tcl, on its side or off the die, and a die smaller than its margins, are refused");
+    }
+
+    // ── choosing what to build: made-up designs of four settings with eight values each, their three costs smooth and pulling apart, a third of the points not passing ──
+    {
+        std::vector<std::vector<double>> space;
+        for (int k = 0; k < 4096; ++k) space.push_back({k % 8 / 7.0, k / 8 % 8 / 7.0, k / 64 % 8 / 7.0, k / 512 / 7.0});
+        std::vector<std::array<double, 3>> mixes;
+        for (int i = 0; i <= 6; ++i) for (int j = 0; i + j <= 6; ++j) mixes.push_back({i / 6.0, j / 6.0, (6 - i - j) / 6.0});
+        double chosen = 0, even = 0;
+        size_t different = 0;
+        for (int seed = 1; seed <= 10; ++seed) {
+            std::mt19937 g((unsigned)seed);
+            const auto u = [&] { return double(g()) / 2147483648.0 - 1; };
+            double lin[3][4], bend[3][4], centre[3][4], plane[4];
+            for (int j = 0; j < 3; ++j) for (int k = 0; k < 4; ++k) lin[j][k] = u(), bend[j][k] = std::max(0.0, u()), centre[j][k] = (u() + 1) / 2;
+            for (double& p : plane) p = u();
+            const auto side = [&](size_t c) { double f = 0; for (size_t k = 0; k < 4; ++k) f += plane[k] * space[c][k]; return f; };
+            std::vector<double> sides;
+            for (size_t c = 0; c < space.size(); ++c) sides.push_back(side(c));
+            std::nth_element(sides.begin(), sides.begin() + 2730, sides.end());
+            const auto build = [&](size_t c) {
+                flow::TriedPoint t{c, true, side(c) <= sides[2730], {}};
+                for (int j = 0; j < 3; ++j) {
+                    double v = 0;
+                    for (size_t k = 0; k < 4; ++k) v += lin[j][k] * space[c][k] + 1.5 * bend[j][k] * (space[c][k] - centre[j][k]) * (space[c][k] - centre[j][k]);
+                    t.costs.push_back(v);
+                }
+                return t;
+            };
+            // for every mix of the costs, how far the best passing run is from the best there is
+            const auto regret = [&](const std::vector<flow::TriedPoint>& tried) {
+                double sum = 0;
+                for (const auto& m : mixes) {
+                    const auto cost = [&](const flow::TriedPoint& t) { return t.passes ? m[0] * t.costs[0] + m[1] * t.costs[1] + m[2] * t.costs[2] : 5.0; };
+                    double best = 5, got = 5;
+                    for (size_t c = 0; c < space.size(); ++c) best = std::min(best, cost(build(c)));
+                    for (const auto& t : tried) got = std::min(got, cost(t));
+                    sum += got - best;
+                }
+                return sum / double(mixes.size());
+            };
+            const auto run = [&](size_t spread) {
+                std::vector<flow::TriedPoint> tried;
+                std::set<size_t> seen;
+                while (tried.size() < 24) tried.push_back(build(flow::nextPoint(space, tried, spread))), seen.insert(tried.back().candidate);
+                different += seen.size();
+                return regret(tried);
+            };
+            chosen += run(6) / 10, even += run(24) / 10;
+        }
+        check(different == 480 && chosen < 0.35 * even, "24 of 4,096 points, chosen by what the others gave, come " + std::to_string(even / chosen) + " times as near to the best trades as 24 spread evenly (" +
+                                                            std::to_string(chosen) + ", " + std::to_string(even) + "), over ten designs");
+        // one still being built keeps its neighbours from being chosen at once
+        std::vector<flow::TriedPoint> tried;
+        for (const size_t c : {0, 2000, 4095, 700}) tried.push_back({c, true, true, {space[c][0], 1 - space[c][1], space[c][2]}});
+        const size_t one = flow::nextPoint(space, tried, 2);
+        tried.push_back({one, false, false, {}});
+        const size_t two = flow::nextPoint(space, tried, 2);
+        check(one != two && one < space.size() && two < space.size(), "two at once are two different ones");
+    }
+
     // ── an exploration: every combination a run, each failing on its own (this tool leaves no reports) ──
     {
         QJsonObject sweep = good;
@@ -331,6 +422,14 @@ int main() {
         check(done.ok && all && runs.size() == 4 && rep["state"] == "done" && rep["best"].toObject().isEmpty(), "four points are four runs; none passed, so none is best: " + done.error.toStdString());
         const QJsonObject first = call("flow_status", {{"run", rep["points"].toArray()[0].toObject()["run"]}}).value.toObject();
         check(first["clock_period_ns"].toDouble() == 2 && first["settings"].toObject()["PLACE_DENSITY"].toDouble() == 0.5, "each run has its point's values");
+        QJsonObject few = sweep;
+        few["sweep"] = QJsonObject{{"clock_period_ns", many}, {"PLACE_DENSITY", QJsonArray{0.5, 0.6}}};
+        few["runs"] = 3;
+        const QJsonObject some = call("flow_explore", few).value.toObject();
+        std::set<QString> values;
+        for (const auto& p : some["points"].toArray()) values.insert(QString::fromUtf8(QJsonDocument(p.toObject()["values"].toObject()).toJson(QJsonDocument::Compact)));
+        few["runs"] = 0;
+        check(some["points"].toArray().size() == 3 && values.size() == 3 && some["state"] == "done" && some["runs"] == 3 && !call("flow_explore", few).ok, "with a budget, three of 130 combinations are built");
         check(call("flow_explore_list", {}).value.toArray().at(0).toObject()["points"] == 4 && !call("flow_explore_report", {{"explore", "d/explore.7"}}).ok, "flow_explore_list; a missing one is refused");
     }
 
@@ -389,8 +488,27 @@ int main() {
             check(finish["area_um2"].toDouble() > 10 && finish["area_um2"].toDouble() < 200 && finish["utilization"].toDouble() > 0.1 && finish["utilization"].toDouble() < 1, "asap7: area and utilization plausible");
             check(std::abs(finish["setup_slack_ns"].toDouble()) < 0.4, "asap7: the slack in ns, not ps");
             check(finish["power_w"].toDouble() > 1e-6 && finish["power_w"].toDouble() < 1e-1, "asap7: power in W");
+            // ── what a change to it is refused for, before anything starts ──
+            const auto refused = [&](QJsonObject a, const char* why) {
+                if (!a.contains("run")) a["run"] = start["run"];
+                const cmd::Result r = call("flow_eco", a);
+                return !r.ok && r.error.contains(why);
+            };
+            const auto list = [](const QJsonObject& o) { return QJsonArray{o}; };
+            check(refused({}, "no change was asked for") && refused({{"swap", list({{"instance", "a} ; exec b"}, {"cell", "c"}})}}, "without escapes") && refused({{"swap", list({{"instance", "a"}, {"size", "c"}})}}, "swap has no size") &&
+                      refused({{"buffer", list({{"cell", "c"}})}}, "a net or a pin") && refused({{"buffer", list({{"cell", "c"}, {"net", "n"}, {"pin", "a/A"}})}}, "a net or a pin") &&
+                      refused({{"run", "gcd/run.1"}, {"hold_margin_ns", 0.1}}, "stopped, not done") && refused({{"run", "gcd/run.77"}, {"hold_margin_ns", 0.1}}, "no implementation run"),
+                  "flow_eco refuses what is no change, a name that is Tcl, a buffer nowhere or in two places, a run that did not finish");
+            const QJsonArray others = call("flow_cell_alternatives", {{"run", start["run"]}, {"cell", "NAND2xp5_ASAP7_75t_R"}}).value.toObject()["alternatives"].toArray();
+            bool larger = false, others_ = false;
+            for (const auto& o : others) larger = larger || o.toObject()["cell"] == "NAND2x1_ASAP7_75t_R", others_ = others_ || !o.toObject()["cell"].toString().startsWith("NAND2x");
+            check(larger && !others_, "flow_cell_alternatives, from gzipped Liberty: a NAND2's other sizes and nothing else, " + std::to_string(others.size()));
             const QJsonObject lvs = reportStage(rep, "lvs");
             check(lvs["state"] == "unavailable" && lvs["error"].toString().contains("no open LVS deck") && !rep["clean"].toBool(), "asap7: LVS plainly unavailable, so never clean");
+            bool said = false;
+            for (const auto& v : call("flow_list", {}).value.toArray())
+                if (const QJsonObject r = v.toObject(); r["run"] == start["run"]) said = r["state"] == "done" && r["clean"].isBool() && !r["clean"].toBool();
+            check(said, "and flow_list says so of the finished run");
             std::string err;
             const fs::path results = fs::path(st["dir"].toString().toStdString()) / "results/asap7/gcd/base";
             const double fmin = staMinPeriodNs(results.string(), "asap7", tools, 0.0, err);

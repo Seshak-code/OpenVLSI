@@ -7,6 +7,8 @@
 #include "sch/schematic.h"
 
 #include <QJsonDocument>
+#include <QPoint>
+#include <QStringList>
 
 #include <cstdio>
 #include <filesystem>
@@ -137,6 +139,68 @@ int main() {
     check(just["A"] == "centerLeft" && just["Y"] == "centerRight" && just["[@cellName]"] == "centerCenter",
           "the generated labels are justified away from their pins");
 
+    // Buses: a four-bit register file's worth of inverters as one array between two buses, a tap, a bundle, and what is refused
+    {
+        using Names = std::vector<std::string>;
+        const auto wrong = [](const char* n) { try { sch::bits(n); return false; } catch (const std::exception&) { return true; } };
+        check(sch::bits("d<3:1>") == Names{"d<3>", "d<2>", "d<1>"} && sch::bits("d[0:1]") == Names{"d[0]", "d[1]"} && sch::bits("a,b<1:0>") == Names{"a", "b<1>", "b<0>"} && sch::bits("<*2>a,b") == Names{"a", "a", "b"} &&
+                  sch::bits("d<6:0:3>") == Names{"d<6>", "d<3>", "d<0>"} && sch::bits("r.out[9]$_DFF_") == Names{"r.out[9]$_DFF_"} && sch::bits("q[3]") == Names{"q[3]"},
+              "bus names read, and a synthesizer's own left alone");
+        check(wrong("d<3") && wrong("d<a>") && wrong("d<3:0>x") && wrong("a,") && wrong("<*0>a") && wrong("d<999999:0>") && wrong("d>1<"), "malformed ones refused");
+        must("cell_create", {{"library", "analog"}, {"cell", "inv4"}});
+        must("view_create", {{"library", "analog"}, {"cell", "inv4"}, {"view", "schematic"}, {"type", "schematic"}});
+        const QJsonObject bus{{"library", "analog"}, {"cell", "inv4"}, {"view", "schematic"}};
+        const auto on = [&](const char* what, QJsonObject extra) { for (auto it = bus.begin(); it != bus.end(); ++it) extra[it.key()] = it.value(); return call(what, extra); };
+        const auto netsOf = [&](QStringList* errors) {
+            std::map<std::string, std::string> got;
+            const QJsonObject k = on("schematic_check", {}).value.toObject();
+            for (const auto& n : k["nets"].toArray()) {
+                std::string& t = got[n.toObject()["name"].toString().toStdString()];
+                for (const auto& x : n.toObject()["terminals"].toArray()) t += (t.empty() ? "" : " ") + x.toObject()["instance"].toString().toStdString() + "." + x.toObject()["pin"].toString().toStdString();
+            }
+            for (const auto& e : k["errors"].toArray()) *errors << e.toString();
+            return got;
+        };
+        // the inverter's symbol: A at (-100, y) on its left, Y on its right
+        QPoint a, y;
+        for (const auto& p : sp) (p.toObject()["name"] == "A" ? a : y) = QPoint(p.toObject()["at"].toArray()[0].toInt(), p.toObject()["at"].toArray()[1].toInt());
+        on("instance_add", {{"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 0}, {"name", "I0<3:0>"}});
+        on("instance_add", {{"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 2000}, {"name", "I1"}});
+        on("instance_add", {{"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 4000}, {"name", "I2<1:0>"}});
+        on("pin_add", {{"name", "d<3:0>"}, {"direction", "input"}, {"x", -1000}, {"y", a.y()}});
+        on("pin_add", {{"name", "q<3:0>"}, {"direction", "output"}, {"x", 1500}, {"y", y.y()}});
+        on("wire_add", {{"points", QJsonArray{xy(-1000, a.y()), xy(a.x(), a.y())}}});
+        on("wire_add", {{"points", QJsonArray{xy(y.x(), y.y()), xy(1500, y.y())}}});
+        on("wire_add", {{"points", QJsonArray{xy(-800, a.y()), xy(-800, 2000 + a.y()), xy(a.x(), 2000 + a.y())}}});  // from the bus to one inverter: a tap once it is named
+        on("wire_add", {{"points", QJsonArray{xy(a.x(), 4000 + a.y()), xy(-900, 4000 + a.y())}}});                    // both of I2's inputs on one net
+        on("label_add", {{"name", "en"}, {"x", -900}, {"y", 4000 + a.y()}});
+        QStringList errors;
+        netsOf(&errors);
+        check(errors.size() == 1 && errors[0].contains("I1 pin A is 1 wide") && errors[0].contains("d<3:0> 4"), "a bus onto a pin of one bit is an error: " + errors.join("; ").toStdString());
+        on("label_add", {{"name", "d<2>"}, {"x", -800}, {"y", 1000}});
+        errors.clear();
+        auto got = netsOf(&errors);
+        check(errors.isEmpty() && got["d<3>"] == ".d<3> I0<3>.A" && got["d<2>"] == ".d<2> I0<2>.A I1.A" && got["q<0>"] == ".q<0> I0<0>.Y" && got["en"] == "I2<0>.A I2<1>.A" && got.size() == 12,
+              "an array on two buses, each bit its own; a tap by its name; one net to every one of an array (" + std::to_string(got.size()) + " nets) " + errors.join("; ").toStdString());
+        // two more on a bundle of what is there, unnamed between them
+        on("instance_add", {{"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 6000}, {"name", "I3<0:1>"}});
+        on("instance_add", {{"master_library", "analog"}, {"master_cell", "inv"}, {"x", 3000}, {"y", 6000}, {"name", "I4<0:1>"}});
+        on("wire_add", {{"points", QJsonArray{xy(y.x(), 6000 + y.y()), xy(2000, 6000 + y.y()), xy(2000, 7000), xy(2500, 7000), xy(2500, 6000 + a.y()), xy(3000 + a.x(), 6000 + a.y())}}});
+        on("wire_add", {{"points", QJsonArray{xy(a.x(), 6000 + a.y()), xy(-900, 6000 + a.y())}}});
+        on("label_add", {{"name", "en,d<0>"}, {"x", -900}, {"y", 6000 + a.y()}});
+        got = netsOf(&errors);
+        std::string between;
+        for (const auto& [n, t] : got) if (n.rfind("net", 0) == 0 && t.find("I4") != std::string::npos && t.find("A") != std::string::npos && t.find("I3") != std::string::npos) between += n.substr(n.size() - 3) + ": " + t + "; ";
+        check(errors.isEmpty() && got["en"] == "I2<0>.A I2<1>.A I3<0>.A" && got["d<0>"] == ".d<0> I0<0>.A I3<1>.A" && between == "<0>: I3<1>.Y I4<1>.A; <1>: I3<0>.Y I4<0>.A; ", "a bundle of nets, and an unnamed bus between two arrays: " + between + errors.join("; ").toStdString());
+        check(!on("label_add", {{"name", "d<2"}, {"x", -800}, {"y", 1000}}).ok && !on("pin_add", {{"name", "d<x>"}, {"direction", "input"}, {"x", 0}, {"y", 0}}).ok, "a malformed name is refused where it is given");
+        on("pin_add", {{"name", "d<2>"}, {"direction", "input"}, {"x", 0}, {"y", -3000}});
+        errors.clear();
+        netsOf(&errors);
+        check(errors.join(' ').contains("two pins d<2>"), "a bit that two pins hold is an error");
+        must("edit_undo", {{"library", "analog"}});
+        check(must("symbol_generate", {{"library", "analog"}, {"cell", "inv4"}}).toString() == "symbol" && str(on("schematic_check", {}).value.toObject()["warnings"]).find("differ") == std::string::npos, "its symbol has the buses as pins");
+    }
+
     // a floating instance: auto-named by its prefix, four floating pins; then undone
     auto m = inst(nullptr, "nmos", 800, 800, "R90");
     auto check2 = must("schematic_check", sc).toObject();
@@ -198,6 +262,48 @@ int main() {
         check(!call("objects_move", with({{"objects", objs}, {"dx", 5.}, {"dy", 0.}})).ok && exported() == moved,
               "a move naming a missing object moves nothing");
         check(call("edit_undo", {{"library", "analog"}}).ok && exported() == before, "one undo returns them all");
+    }
+
+    // Copies, and a rename that everything follows
+    {
+        const auto textOf = [&](const char* lib, const QString& cell) {  // that cell's part of the library's text, its name left out
+            QString all = must("library_export", {{"library", lib}}).toString(), out;
+            bool in = false;
+            for (const QString& line : all.split('\n', Qt::SkipEmptyParts)) {
+                if (line.startsWith("cell ")) { in = line == "cell " + cell; continue; }
+                if (in) out += line + "\n";
+            }
+            return out;
+        };
+        must("library_create", {{"library", "other"}, {"path", "other.oalib"}});
+        must("cell_prop_set", {{"library", "analog"}, {"cell", "inv"}, {"key", "cdl"}, {"value", ".SUBCKT inv A Y\n.ENDS\n.SUBCKT inv2 A\n.ENDS\n"}});
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_b"}});
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv"}, {"to_library", "other"}});
+        QString mine = textOf("analog", "inv");
+        check(mine.contains("instance MP prims/pmos/symbol") && mine == textOf("other", "inv") && mine.replace(".SUBCKT inv A", ".SUBCKT inv_b A") == textOf("analog", "inv_b"),
+              "a cell copied beside itself and into another library: the same views, objects and properties, its own netlist under its new name");
+        must("view_copy", {{"library", "analog"}, {"cell", "inv"}, {"view", "schematic"}, {"to_view", "schematic_old"}});
+        check(must("view_list", {{"library", "analog"}, {"cell", "inv"}}).toArray().size() == 3 && !call("view_copy", {{"library", "analog"}, {"cell", "inv"}, {"view", "schematic"}}).ok, "a view copied beside itself; onto itself it is refused");
+        // a testbench in the other library, a config and an ADE setup that name the inverter
+        must("cell_create", {{"library", "other"}, {"cell", "tb"}});
+        must("view_create", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"type", "schematic"}});
+        must("instance_add", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 0}});
+        must("instance_add", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"master_library", "other"}, {"master_cell", "inv"}, {"x", 900}, {"y", 0}});
+        must("view_create", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"type", "config"}});
+        must("prop_set", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "bindings"}, {"value", QJsonObject{{"analog/inv", "schematic"}, {"other/inv", "schematic"}}}});
+        must("prop_set", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "top"}, {"value", "analog/inv/schematic"}});
+        const QJsonObject moved = must("cell_rename", {{"library", "analog"}, {"cell", "inv"}, {"to", "not1"}}).toObject();
+        const QString tb = textOf("other", "tb");
+        check(moved["instances"].toInt() == 6, "a rename says how many instances moved: " + std::to_string(moved["instances"].toInt()));
+        check(tb.contains("instance I0 analog/not1/symbol") && tb.contains("instance I1 other/inv/symbol") && str(must("prop_get", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "bindings"}})).find("analog/not1") != std::string::npos &&
+                  must("prop_get", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "top"}}) == "analog/not1/schematic" && must("cell_prop_get", {{"library", "analog"}, {"cell", "not1"}, {"key", "cdl"}}).toString().startsWith(".SUBCKT not1 A"),
+              "renamed, its instances, a config's top and bindings and its own netlist follow; another library's cell of that name does not");
+        must("cell_rename", {{"library", "analog"}, {"cell", "not1"}, {"to", "inv"}});
+        check(textOf("other", "tb").contains("instance I0 analog/inv/symbol") && textOf("analog", "inv").contains("instance MP prims/pmos/symbol"), "and back");
+        check(!call("cell_rename", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_b"}}).ok && textOf("other", "tb").contains("instance I0 analog/inv/symbol"), "a name that is taken changes nothing");
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_c"}});
+        must("edit_undo", {{"library", "analog"}});
+        check(!must("cell_list", {{"library", "analog"}}).toArray().contains("inv_c"), "one undo takes a copy away");
     }
 
     // errors: a short, a label on nothing

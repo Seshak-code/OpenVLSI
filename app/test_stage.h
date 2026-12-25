@@ -85,6 +85,7 @@ private:
     DigitalWaves* waves_;
     QTimer* poll_;
     QPushButton* transistor_;
+    QPushButton* coverage_;
     QComboBox* corner_;  // the transistor-level run's corner: "" nominal
 };
 

@@ -3,18 +3,29 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/test_stage.h"
+#include "app/floorplan_view.h"
 #include "app/implement.h"
+#include "app/palette.h"
+#include "app/signoff.h"
 #include "app/shell.h"
+#include "flow/rtl_flow.h"
 
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QSettings>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -163,6 +174,95 @@ int main(int argc, char** argv) {
                 if (b->text() == "Show Source") b->click();
         check(session.call("rtl_view_state", {{"file", QString::fromStdString((dir / "gcd.v").string())}}).value.toObject()["line"] == 2, "Show Source opens the source at its line");
         check(session.call("formal_view", {{"run", "gcd/equivalence.1"}}).value.toString().startsWith("Not equivalent: 1 point differs") && !session.call("formal_view", {{"run", "gcd/equivalence.7"}}).ok, "an equivalence that fails says how many points differ; a missing run is refused");
+
+        // A floorplan, made here by OpenROAD: a memory and an inverter on a die of 1000 by 400
+        const auto tools = acutesim::compute::orchestration::RtlFlowTools::detect();
+        const fs::path pdk = fs::path(tools.flowDir) / "platforms" / "ihp-sg13g2" / "lef", odb = finished / "results" / "ihp-sg13g2" / "gcd" / "base" / "2_floorplan.odb";
+        if (tools.openroad.empty() || !fs::exists(pdk / "RM_IHPSG13_1P_64x64_c2_bm_bist.lef")) std::printf("  SKIP: no OpenROAD, or no memory of the platform's\n");
+        else {
+            fs::create_directories(odb.parent_path());
+            std::ofstream(dir / "fp.v") << "module fp();\n  RM_IHPSG13_1P_64x64_c2_bm_bist ram ();\n  sg13g2_inv_1 i0 ();\nendmodule\n";
+            std::ofstream(dir / "fp.tcl") << "read_lef " << (pdk / "sg13g2_tech.lef").string() << "\nread_lef " << (pdk / "sg13g2_stdcell.lef").string() << "\nread_lef " << (pdk / "RM_IHPSG13_1P_64x64_c2_bm_bist.lef").string() << "\nread_verilog " << (dir / "fp.v").string()
+                                          << "\nlink_design fp\ninitialize_floorplan -die_area {0 0 1000 400} -core_area {20 20 980 380} -site CoreSite\nplace_macro -macro_name ram -location {50 60} -orientation R0 -exact\nwrite_db " << odb.string() << "\n";
+            const int made = std::system((tools.openroad + " -no_init -no_splash -exit " + (dir / "fp.tcl").string() + " > " + (dir / "fp.log").string() + " 2>&1").c_str());
+            const QJsonObject plan = session.call("flow_floorplan", {{"run", "gcd/run.2"}}).value.toObject();
+            const QJsonObject ram = plan["macros"].toArray().at(0).toObject();
+            check(made == 0 && plan["die_um"] == QJsonArray{0.0, 0.0, 1000.0, 400.0} && ram["instance"] == "ram" && ram["x_um"] == 50.0 && ram["y_um"] == 60.0 && ram["pins"].toArray().size() == 343 && plan["cell_area_um2"].toDouble() > 5,
+                  "flow_floorplan reads the die, the memory where it stands, and its 343 pins");
+            check(session.call("floorplan_view", {{"run", "gcd/run.2"}}).ok && shell.tabTitles().contains("gcd run.2 floorplan"), "it opens as a tab");
+            auto* floor = shell.findChild<app::FloorplanView*>();
+            shell.resize(1400, 900);
+            shell.show();
+            QApplication::processEvents();
+            // dragged by its middle, 60 pixels up
+            app::FloorplanCanvas* canvas = floor->canvas();
+            const QRectF before = canvas->macroRect(0);
+            const QPointF from = before.center(), to = from - QPointF(0, 60);
+            const auto mouse = [&](QEvent::Type type, const QPointF& at, Qt::MouseButton button, Qt::MouseButtons held) {
+                QMouseEvent e(type, at, canvas->mapToGlobal(at), button, held, Qt::NoModifier);
+                QApplication::sendEvent(canvas, &e);
+            };
+            mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+            mouse(QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+            mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+            const double x = floor->plan()["macros"].toArray()[0].toObject()["x_um"].toDouble(), y = floor->plan()["macros"].toArray()[0].toObject()["y_um"].toDouble();
+            check(x == 50 && y > 70 && std::abs(canvas->macroRect(0).center().y() - to.y()) < 1 && floor->problem().isEmpty(), "dragging it 60 pixels up moves it there, to y " + std::to_string(y));
+            QKeyEvent turn(QEvent::KeyPress, Qt::Key_R, Qt::NoModifier), right(QEvent::KeyPress, Qt::Key_Right, Qt::ShiftModifier);
+            QApplication::sendEvent(canvas, &turn);
+            QApplication::sendEvent(canvas, &right);
+            const QJsonObject now = floor->plan()["macros"].toArray()[0].toObject();
+            check(now["orient"] == "MY" && now["x_um"] == 60.0, "R turns it, Shift and an arrow move it by ten");
+            const QJsonObject off = session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"instance", "ram"}, {"x_um", 300}}).value.toObject();
+            check(off["problem"].toString().contains("outside the core") && !floor->buildButton()->isEnabled() && session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"die_um", QJsonArray{1200, 400}}}).value.toObject()["problem"] == "" && floor->buildButton()->isEnabled(),
+                  "past the core it cannot be built, and in a wider die it can");
+            QJsonObject grid;
+            check(app::strapsFrom("TopMetal1=5/38 TopMetal2=4.4/37.8", &grid) && grid["TopMetal2"].toObject()["pitch_um"] == 37.8 && app::strapsText(grid) == "TopMetal1=5/38 TopMetal2=4.4/37.8" && !app::strapsFrom("TopMetal1=5", &grid) &&
+                      session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"power_grid", grid}}).value.toObject()["power_grid"] == grid && floor->findChild<QLineEdit*>()->text() == app::strapsText(grid),
+                  "power straps as one types them, and in the tab");
+            check(!session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"instance", "rom"}}).ok && !session.call("flow_floorplan", {{"run", "gcd/run.1"}}).ok, "a macro that is not there, or a run with no floorplan, is refused");
+        }
+
+        // Changing the finished layout from its timing: a right click on a path's cell offers the sizes it could be, and opens flow_eco's form filled in
+        fs::create_directories(finished / "signoff");
+        const QJsonObject path{{"slack_ns", 0.5}, {"corner", "typ"}, {"mode", ""}, {"startpoint", "a"}, {"endpoint", "b"}, {"steps", QJsonArray{
+            QJsonObject{{"instance", "_42_"}, {"cell", "sg13g2_nand2_1"}, {"pin", "_42_/Y"}, {"net", "n7"}, {"x_um", 1.0}, {"y_um", 2.0}, {"arrival_ns", 0.1}, {"slew_ns", 0.05}}}}};
+        fs::create_directories(finished / "results" / "ihp-sg13g2" / "gcd" / "base");
+        for (const char* f : {"6_final.odb", "6_final.sdc", "6_final.spef"}) std::ofstream(finished / "results" / "ihp-sg13g2" / "gcd" / "base" / f) << "x";
+        std::ofstream(finished / "signoff" / "timing.json") << QJsonDocument(QJsonObject{{"state", "done"}, {"analysis", QJsonObject{}}, {"corners", QJsonArray{}}, {"clocks", QJsonArray{}}, {"wns_ns", 0.0}, {"tns_ns", 0.0},
+            {"setup", QJsonArray{path}}, {"hold", QJsonArray{}}}).toJson().toStdString();
+        const cmd::Result sizes = session.call("flow_cell_alternatives", {{"run", "gcd/run.2"}, {"cell", "sg13g2_nand2_1"}});
+        if (!sizes.ok) std::printf("  SKIP: no platform files: %s\n", sizes.error.toStdString().c_str());
+        else {
+            check(sizes.value.toObject()["alternatives"].toArray().size() == 1 && !session.call("flow_cell_alternatives", {{"run", "gcd/run.2"}, {"cell", "nand"}}).ok, "a NAND2 comes in one other size; a cell the library lacks is refused");
+            check(session.call("timing_view", {{"run", "gcd/run.2"}}).ok, "the timing tab");
+            shell.resize(1400, 900);
+            shell.show();  // rows have places only once it has a size
+            QApplication::processEvents();
+            auto* timing = shell.findChild<app::SignoffView*>();
+            QStringList offered;
+            QString swap, buffer;
+            // the menu and the form each hold the event loop until answered
+            QTimer answer;
+            int turn = 0;
+            QObject::connect(&answer, &QTimer::timeout, [&] {
+                if (auto* form = qobject_cast<app::CommandForm*>(QApplication::activeModalWidget())) {
+                    const auto text = [&](const char* name) { auto* f = qobject_cast<QLineEdit*>(form->field(name)); return f ? f->text() : QString("?"); };
+                    (turn == 1 ? swap : buffer) = text("run") + " " + text(turn == 1 ? "swap" : "buffer");
+                    form->reject();
+                } else if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()); menu && !menu->property("answered").toBool()) {
+                    menu->setProperty("answered", true);
+                    auto* sizesMenu = menu->actions().value(0)->menu();
+                    if (offered.isEmpty()) for (auto* a : sizesMenu->actions()) offered << a->text();
+                    QAction* chosen = turn++ ? menu->actions().value(1) : sizesMenu->actions().value(0);
+                    QTimer::singleShot(0, menu, [chosen, menu] { chosen->trigger(); menu->close(); });  // not from in here: the form it opens needs this timer
+                }
+            });
+            answer.start(20);
+            for (int k = 0; k < 2; ++k) emit timing->detail()->customContextMenuRequested(timing->detail()->visualItemRect(timing->detail()->item(0, 0)).center());
+            answer.stop();
+            check(offered == QStringList{"sg13g2_nand2_2   10.8864 µm²"} && swap.startsWith("gcd/run.2 ") && swap.contains("\"_42_\"") && swap.contains("\"sg13g2_nand2_2\"") && buffer.contains("\"n7\""),
+                  "a right click on a path's cell (" + session.call("timing_report", {{"run", "gcd/run.2"}}).error.toStdString() + "): " + offered.join(", ").toStdString() + "; the form then holds " + swap.toStdString() + " and " + buffer.toStdString());
+        }
     }
     QSettings().clear();
     fs::remove_all(dir);

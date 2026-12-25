@@ -5,7 +5,9 @@
 // decks' reports; what is not there is an error in that stage's entry.
 #include "cmd/registry.h"
 #include "cmd/run_record.h"
+#include "flow/liberty.h"
 #include "flow/rtl_flow.h"
+#include "flow/search.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
 #include "sim/ade.h"
@@ -154,6 +156,8 @@ QJsonArray logTail(const fs::path& file, int n) {
     return out;
 }
 
+QJsonObject report(const fs::path& dir, const QJsonObject& rec);
+
 // Runs the flow and keeps the record: which stage (ORFS's numbered steps, grouped), each one's times, how it ended. On
 // any thread: it touches the run's directory only, never the workspace.
 void execute(const fs::path& dir, QJsonObject rec, const RtlFlowConfig& cfg, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
@@ -206,6 +210,15 @@ void execute(const fs::path& dir, QJsonObject rec, const RtlFlowConfig& cfg, con
     rec["finished"] = t;
     if (!error.isEmpty()) rec["error"] = error;
     current = -1;
+    if (error.isEmpty()) {  // the verdict is kept with the run: reading a large one's reports takes seconds, too long for a list
+        rec["stages"] = stages;
+        try {
+            const QJsonValue clean = report(dir, rec)["clean"];
+            rec["clean"] = clean;
+        } catch (const std::exception& e) {
+            log << "Whether the run is clean is not known: " << e.what() << std::endl;
+        }
+    }
     save();
 }
 
@@ -359,7 +372,26 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     if (a.contains("clock_port")) cfg.clockPort = s(a, "clock_port");
     if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
     cfg.scanChains = a["scan_chains"].toInt();
+    cfg.clockGating = a["clock_gating"].toBool();
+    const QJsonObject grid = a["power_grid"].toObject();
+    for (auto it = grid.begin(); it != grid.end(); ++it) {
+        const QJsonObject x = it.value().toObject();
+        for (const QString& k : x.keys())
+            if ((k != "width_um" && k != "pitch_um" && k != "offset_um") || !x[k].isDouble()) throw std::invalid_argument("power_grid is, by layer, {width_um, pitch_um, offset_um}");
+        cfg.powerGrid[it.key().toStdString()] = {x["width_um"].toDouble(), x["pitch_um"].toDouble(), x["offset_um"].toDouble()};
+    }
     cfg.block = a["block"].toBool();
+    for (const auto& v : a["macros"].toArray()) {
+        const QJsonObject m = v.toObject();
+        if (!m["x_um"].isDouble() || !m["y_um"].isDouble()) throw std::invalid_argument("a macro's place needs instance, x_um and y_um");
+        cfg.macros.push_back({s(m, "instance"), m["x_um"].toDouble(), m["y_um"].toDouble(), m.contains("orient") ? s(m, "orient") : "R0"});
+    }
+    if (const QJsonArray die = a["die_um"].toArray(); !die.isEmpty()) {
+        if (die.size() != 2) throw std::invalid_argument("die_um is a width and a height");
+        cfg.dieWidth = die[0].toDouble(), cfg.dieHeight = die[1].toDouble();
+        cfg.settings.erase("DIE_AREA"), cfg.settings.erase("CORE_AREA");  // a run's own, changed by hand
+    }
+    if (a.contains("core_margin_um")) cfg.coreMargin = a["core_margin_um"].toDouble();
     for (const auto& v : a["blocks"].toArray()) {
         static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
         const std::string run = v.toString().toStdString();
@@ -397,7 +429,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     for (const auto& v : cfg.verilog) verilog.append(q(v));
     const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
                           {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"power_grid", a["power_grid"].toObject()}, {"macros", a["macros"].toArray()}, {"die_um", a["die_um"].toArray()}, {"core_margin_um", cfg.coreMargin}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
                           {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
                           {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
     if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
@@ -406,7 +438,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
 
 // An exploration: one design at every combination of the values given, each an ordinary run. Its record, <design>/explore.N/run.json,
 // lists the points: the values, the run, how it went.
-constexpr size_t kMostPoints = 64;
+constexpr size_t kMostPoints = 64, kMostChosenFrom = 4096;  // built all; or chosen from, with a budget of runs
 
 // a with a point's values in place: the clock and the utilization are flow_run's own parameters, the rest ORFS variables
 QJsonObject atPoint(QJsonObject a, const QJsonObject& values) {
@@ -423,7 +455,7 @@ QJsonObject atPoint(QJsonObject a, const QJsonObject& values) {
     return a;
 }
 
-std::vector<QJsonObject> grid(const QJsonObject& sweep) {
+std::vector<QJsonObject> grid(const QJsonObject& sweep, size_t most = kMostPoints) {
     std::vector<QJsonObject> points{{}};
     for (auto it = sweep.begin(); it != sweep.end(); ++it) {
         const QJsonArray values = it.value().toArray();
@@ -436,11 +468,13 @@ std::vector<QJsonObject> grid(const QJsonObject& sweep) {
                 more.push_back(one);
             }
         points = std::move(more);
-        if (points.size() > kMostPoints) throw std::invalid_argument("the sweep has over " + std::to_string(kMostPoints) + " points: fewer values, or several explorations");
+        if (points.size() > most) throw std::invalid_argument("the sweep has over " + std::to_string(most) + " points: fewer values, " + (most == kMostPoints ? "or a budget of runs to choose among them (runs)" : "or several explorations"));
     }
     if (sweep.isEmpty()) throw std::invalid_argument("sweep names at least one setting and its values");
     return points;
 }
+
+QJsonObject comparison(const fs::path& root, const QJsonObject& rec);
 
 // Runs the points, `parallel` at a time, each tool chain on its share of the machine
 void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const QJsonObject& a, const RtlFlowTools& tools, int parallel, const std::atomic<bool>* cancel) {
@@ -459,13 +493,56 @@ void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const Q
     };
     std::atomic<int> next{0};
     const int count = int(rec["points"].toArray().size());
+    // With a budget, the points are chosen one at a time, each knowing what the finished ones gave; the record holds those chosen
+    const QJsonArray space = a["points"].toArray();
+    const int budget = a.contains("runs") ? std::min(a["runs"].toInt(), int(space.size())) : count;
+    std::vector<std::vector<double>> where;
+    std::vector<size_t> chosen;
+    std::mutex choosing;
+    if (a.contains("runs")) {
+        const QJsonObject sweep = a["sweep"].toObject();
+        for (const auto& p : space) {
+            std::vector<double> at;
+            for (auto it = sweep.begin(); it != sweep.end(); ++it) {
+                const QJsonArray values = it.value().toArray();
+                int index = 0;
+                while (index < values.size() && values[index] != p.toObject()[it.key()]) ++index;
+                at.push_back(values.size() > 1 ? double(index) / double(values.size() - 1) : 0.5);
+            }
+            where.push_back(at);
+        }
+    }
+    const auto choose = [&] {  // the next run's point, put in the record: its place there
+        std::lock_guard<std::mutex> one(choosing);
+        std::vector<flow::TriedPoint> tried;
+        QJsonObject so_far;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            so_far = rec;
+        }
+        const QJsonArray known = comparison(root, so_far)["points"].toArray();
+        for (int j = 0; j < known.size(); ++j) {
+            const QJsonObject p = known[j].toObject();
+            flow::TriedPoint t{chosen[size_t(j)], p["state"] != "pending" && p["state"] != "running", p["passes"].toBool(), {}};
+            if (p["energy_pj"].isDouble()) t.costs = {p["shortest_period_ns"].toDouble(), p["die_area_um2"].toDouble(), p["energy_pj"].toDouble()};
+            tried.push_back(std::move(t));
+        }
+        chosen.push_back(flow::nextPoint(where, tried, size_t(std::max(parallel, budget / 4))));
+        std::lock_guard<std::mutex> lock(m);
+        QJsonArray points = rec["points"].toArray();
+        points.append(QJsonObject{{"values", space[int(chosen.back())]}, {"state", "pending"}});
+        rec["points"] = points;
+        writeRecord(dir, rec);
+        return int(points.size()) - 1;
+    };
     std::vector<std::thread> workers;
-    for (int w = 0; w < std::min(parallel, count); ++w)
+    for (int w = 0; w < std::min(parallel, budget); ++w)
         workers.emplace_back([&] {
-            for (int k; (k = next++) < count;) {
-                if (cancel && *cancel) return patch(k, {{"state", "stopped"}});
+            for (int k; (k = next++) < budget;) {
+                if (cancel && *cancel) return where.empty() ? patch(k, {{"state", "stopped"}}) : void();
+                if (!where.empty()) k = choose();
                 try {
-                    const QJsonObject args = atPoint(a, a["points"].toArray()[k].toObject());
+                    const QJsonObject args = atPoint(a, where.empty() ? space[k].toObject() : [&] { std::lock_guard<std::mutex> one(choosing); return space[int(chosen[size_t(k)])].toObject(); }());
                     RtlFlowConfig cfg = configOf(root, args, tools);
                     cfg.threads = std::max(1, (int(std::thread::hardware_concurrency()) - 2) / parallel);
                     const Run run = newRun(root, args, cfg);
@@ -634,6 +711,13 @@ void addFlowCommands(Registry& r) {
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "percent of the core the cells fill, within (0, 100) (default 40)")},
                    {"scan_chains", param("integer", "above 0: scan registers in this many chains, for manufacturing test (dft_patterns)")},
+                   {"die_um", QJsonObject{{"type", "array"}, {"description", "the die's width and height, in place of core_utilization"}, {"items", QJsonObject{{"type", "number"}}}}},
+                   {"core_margin_um", param("number", "with die_um: from the die's edge to the cells' rows (default 20)")},
+                   {"macros", QJsonObject{{"type", "array"}, {"description", "[{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others"},
+                                          {"items", QJsonObject{{"type", "object"}}}}},
+                   {"power_grid", param("object", "the power grid's straps, by layer, where they are to differ from the platform's: {\"TopMetal1\": {\"width_um\": 5, \"pitch_um\": 40}}, offset_um the first one's place. Wider and closer straps "
+                                                  "lose less voltage (power_analyze) and leave less room for wires")},
+                   {"clock_gating", param("boolean", "true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes")},
                    {"block", param("boolean", "true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"settings", param("object", "more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings")},
@@ -650,6 +734,147 @@ void addFlowCommands(Registry& r) {
                return QJsonValue(shown(run.rec));
            },
            true});
+    r.add({"flow_floorplan", "A run's floorplan: its die and core in um, each macro's instance, cell, place, size and pins (each over the macro's width and height, 0 to 1, as it is unturned), and the area its standard cells take. Change it and give it to flow_run (die_um, macros).",
+           object({{"run", param("string", "an implementation run past its floorplan: <design>/run.N")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               const fs::path dir = root(c) / s(a, "run");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(dir)) throw std::invalid_argument("no implementation run '" + s(a, "run") + "'");
+               const QJsonObject rec = readRecord(dir);
+               const fs::path db = fs::absolute(dir) / "results" / s(rec, "platform") / s(rec, "design") / "base" / "2_floorplan.odb";
+               if (!fs::exists(db)) throw std::runtime_error("this run has no floorplan yet");
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               if (tools.openroad.empty()) throw std::runtime_error("OpenROAD is needed");
+               const fs::path script = fs::temp_directory_path() / ("openvlsi-floorplan-" + std::to_string(QCoreApplication::applicationPid()) + ".tcl");
+               std::ofstream(script) << "read_db {" << db.string() << "}\n" << R"TCL(set b [ord::get_db_block]
+set u [expr { double([$b getDbUnitsPerMicron]) }]
+proc box { what r } { global u; puts "$what\t[expr { [$r xMin] / $u }]\t[expr { [$r yMin] / $u }]\t[expr { [$r xMax] / $u }]\t[expr { [$r yMax] / $u }]" }
+box die [$b getDieArea]
+box core [$b getCoreArea]
+# where a macro's signals go in and out, over its width and height as it is drawn unturned
+proc macro_pins { m } {
+  set pins {}
+  foreach t [$m getMTerms] {
+    if { [$t getSigType] eq "POWER" || [$t getSigType] eq "GROUND" } { continue }
+    set r [$t getBBox]
+    lappend pins [format "%.4f,%.4f" [expr { ([$r xMin] + [$r xMax]) / 2.0 / [$m getWidth] }] [expr { ([$r yMin] + [$r yMax]) / 2.0 / [$m getHeight] }]]
+  }
+  puts "pins\t[join $pins { }]"
+}
+set cells 0
+foreach i [$b getInsts] {
+  set m [$i getMaster]
+  if { [$m isBlock] } { macro_pins $m; box "macro\t[string map {"\\" ""} [$i getName]]\t[$m getName]\t[$i getOrient]" [$i getBBox] } elseif { [$m isCore] } { set cells [expr { $cells + [$m getWidth] / $u * [$m getHeight] / $u }] }
+}
+puts "cells\t$cells"
+)TCL";
+               acutesim::orchestration::Subprocess p(tools.openroad, {"-no_init", "-no_splash", "-exit", script.string()});
+               p.setTimeout(std::chrono::seconds(60));
+               const auto r = p.run();
+               std::error_code ignored;
+               fs::remove(script, ignored);
+               const auto box = [](const QStringList& v, int at) { return QJsonArray{v[at].toDouble(), v[at + 1].toDouble(), v[at + 2].toDouble(), v[at + 3].toDouble()}; };
+               QJsonObject out{{"run", a["run"]}};
+               QJsonArray macros, pins;
+               for (const QString& line : q(r.stdout_output).split('\n')) {
+                   const QStringList v = line.split('\t');
+                   if (v.size() == 5 && (v[0] == "die" || v[0] == "core")) out[v[0] + "_um"] = box(v, 1);
+                   if (v.size() == 2 && v[0] == "pins") {
+                       pins = {};
+                       for (const QString& at : v[1].split(' ', Qt::SkipEmptyParts)) pins.append(QJsonArray{at.section(',', 0, 0).toDouble(), at.section(',', 1).toDouble()});
+                   }
+                   if (v.size() == 8 && v[0] == "macro") macros.append(QJsonObject{{"pins", pins}, {"instance", v[1]}, {"cell", v[2]}, {"orient", v[3]}, {"x_um", v[4].toDouble()}, {"y_um", v[5].toDouble()}, {"width_um", v[6].toDouble() - v[4].toDouble()}, {"height_um", v[7].toDouble() - v[5].toDouble()}});
+                   if (v.size() == 2 && v[0] == "cells") out["cell_area_um2"] = v[1].toDouble();
+               }
+               if (r.exit_code != 0 || !out.contains("die_um") || !out.contains("cell_area_um2")) throw std::runtime_error("OpenROAD does not read the floorplan: " + (r.stdout_output + r.stderr_output).substr(0, 300));
+               out["macros"] = macros;
+               return QJsonValue(out);
+           },
+           true});
+    r.add({"flow_eco", "Changes a finished run's layout a little (an engineering change order), as a new run: cells swapped for others with the same pins, buffers put in, an input moved to another net, or timing "
+                       "repaired to a margin. Placement stays where it is but for what no longer fits; routing, fill, sign-off, DRC and LVS run again. The original is untouched. Names are the routed "
+                       "netlist's, as timing_analyze gives them. Check a change that should not alter the function with formal_equivalence.",
+           object({{"run", param("string", "the run to change: <design>/run.N")}},
+                  {{"swap", QJsonObject{{"type", "array"}, {"description", "[{instance, cell}]: another size or threshold"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"buffer", QJsonObject{{"type", "array"}, {"description", "[{cell, net}]: a buffer after the net's driver, or [{cell, pin}]: before one pin, as _123_/A"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"connect", QJsonObject{{"type", "array"}, {"description", "[{pin, net}]: an input pin moved to another net, which changes what the chip does"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"setup_margin_ns", param("number", "repair timing until setup is met with this to spare, at the corner the flow closes timing at")},
+                   {"hold_margin_ns", param("number", "the same for hold")},
+                   {"wait", param("boolean", "wait for the run (default true)")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(root(c) / s(a, "run"))) throw std::invalid_argument("no implementation run '" + s(a, "run") + "' to change");
+               const QJsonObject parent = readRecord(root(c) / s(a, "run"));
+               if (parent["state"] != "done") throw std::invalid_argument("the run to change is " + s(parent, "state") + ", not done");
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               RtlFlowConfig cfg = configOf(root(c), parent, tools);
+               acutesim::compute::orchestration::Eco eco;
+               eco.from = fs::absolute(root(c) / s(a, "run")).string();
+               const auto each = [&](const char* list, std::initializer_list<const char*> allowed, const std::function<void(const QJsonObject&)>& take) {
+                   for (const auto& v : a[list].toArray()) {
+                       const QJsonObject o = v.toObject();
+                       for (const auto& k : o.keys())
+                           if (std::none_of(allowed.begin(), allowed.end(), [&](const char* x) { return k == x; }) || !o[k].isString()) throw std::invalid_argument(std::string(list) + " has no " + k.toStdString() + ", or it is not a string");
+                       take(o);
+                   }
+               };
+               each("swap", {"instance", "cell"}, [&](const QJsonObject& o) { eco.swaps.push_back({s(o, "instance"), s(o, "cell")}); });
+               each("buffer", {"cell", "net", "pin"}, [&](const QJsonObject& o) { eco.buffers.push_back({s(o, "cell"), s(o, "net"), s(o, "pin")}); });
+               each("connect", {"pin", "net"}, [&](const QJsonObject& o) { eco.connects.push_back({s(o, "pin"), s(o, "net")}); });
+               eco.repair = a.contains("setup_margin_ns") || a.contains("hold_margin_ns");
+               eco.setupMargin = a["setup_margin_ns"].toDouble(), eco.holdMargin = a["hold_margin_ns"].toDouble();
+               cfg.eco = eco;
+               if (const std::string e = rtlFlowConfigError(cfg, tools); !e.empty()) throw std::invalid_argument(e);
+               Run run = newRun(root(c), parent, cfg);
+               QJsonObject changes;
+               for (const char* k : {"swap", "buffer", "connect", "setup_margin_ns", "hold_margin_ns"}) if (a.contains(k)) changes[k] = a[k];
+               run.rec["eco_of"] = a["run"], run.rec["eco"] = changes;
+               writeRecord(run.dir, run.rec);
+               if (!a.contains("wait") || a["wait"].toBool()) {
+                   execute(run.dir, run.rec, run.cfg, tools, nullptr);
+                   return QJsonValue(shown(readRecord(run.dir)));
+               }
+               jobs(c).start(run.dir.string(), [run, tools](const std::atomic<bool>& cancel) { execute(run.dir, run.rec, run.cfg, tools, &cancel); });
+               return QJsonValue(shown(run.rec));
+           },
+           true});
+    r.add({"flow_cell_alternatives", "The library cells a cell of a run could be swapped for (flow_eco): the same pins and function by their Liberty, smallest first, each with its area.",
+           object({{"run", param("string", "an implementation run: <design>/run.N")}, {"cell", param("string", "a cell of its library, as sg13g2_nand2_1")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(root(c) / s(a, "run"))) throw std::invalid_argument("no implementation run '" + s(a, "run") + "'");
+               const flow::Platform* pdk = flow::findPlatform(s(readRecord(root(c) / s(a, "run")), "platform"));
+               if (!pdk) throw std::runtime_error("the run's platform is not known");
+               std::vector<std::string> files;
+               for (const auto& f : flow::libertyFor(*pdk, "")) files.push_back(flow::platformFile(*pdk, RtlFlowTools::detect().flowDir, f));
+               struct Cell { double area; std::string does; };
+               std::map<std::string, Cell> cells;
+               for (const auto& [cell, group] : flow::libertyCells(files)) {
+                   std::string does;  // what its pins are and do, and what it holds
+                   for (const auto& g : group.groups) {
+                       if (g.type == "pin" || g.type == "bus") {
+                           does += g.arg + ":";
+                           for (const char* key : {"direction", "function", "three_state", "clock"})
+                               if (const auto it = g.attrs.find(key); it != g.attrs.end()) does += it->second + ",";
+                       } else if (g.type == "ff" || g.type == "latch" || g.type == "statetable" || g.type == "test_cell") {
+                           does += g.type + "(" + g.arg + ")";
+                           for (const auto& [key, value] : g.attrs) does += key + "=" + value + ",";
+                       }
+                       does += ";";
+                   }
+                   const auto area = group.attrs.find("area");
+                   cells[cell] = {area == group.attrs.end() ? 0 : std::atof(area->second.c_str()), does};
+               }
+               const auto own = cells.find(s(a, "cell"));
+               if (own == cells.end()) throw std::invalid_argument("the run's libraries have no cell " + s(a, "cell"));
+               std::vector<std::pair<double, std::string>> same;
+               for (const auto& [cell, x] : cells) if (cell != own->first && x.does == own->second.does) same.push_back({x.area, cell});
+               std::sort(same.begin(), same.end());
+               QJsonArray out;
+               for (const auto& [area, cell] : same) out.append(QJsonObject{{"cell", q(cell)}, {"area_um2", area}});
+               return QJsonValue(QJsonObject{{"cell", a["cell"]}, {"area_um2", own->second.area}, {"alternatives", out}});
+           },
+           true});
     r.add({"flow_explore", "Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). "
                            "Returns the finished comparison (flow_explore_report), or with wait false starts it in the background and returns its record.",
            object({{"design", param("string", "the runs' design name: letters, digits, _")},
@@ -657,18 +882,21 @@ void addFlowCommands(Registry& r) {
                    {"top", param("string", "the top module")},
                    {"platform", param("string", "a platform of flow_platforms")},
                    {"clock_period_ns", param("number", "the clock's period in ns, where the sweep does not name it")},
-                   {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations")}},
+                   {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations, or 4096 with runs")}},
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "as flow_run's (default 40)")},
                    {"scan_chains", param("integer", "as flow_run's")},
                    {"block", param("boolean", "as flow_run's")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "as flow_run's"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"settings", param("object", "ORFS variables every run has")},
+                   {"runs", param("integer", "a budget: only this many of the combinations are built, chosen one after another by what the finished ones gave: first apart, then towards the best trades of speed, area and energy")},
                    {"parallel", param("integer", "runs at once (default 3): each gets its share of the cores")},
                    {"wait", param("boolean", "wait for them all (default true)")}}),
            [](Context& c, const QJsonObject& given) {
                QJsonObject a = given;
-               const std::vector<QJsonObject> points = grid(a["sweep"].toObject());
+               const bool search = a.contains("runs");
+               if (search && a["runs"].toInt() < 1) throw std::invalid_argument("runs is at least 1");
+               const std::vector<QJsonObject> points = grid(a["sweep"].toObject(), search ? kMostChosenFrom : kMostPoints);
                const int parallel = a["parallel"].toInt(3);
                if (parallel < 1) throw std::invalid_argument("parallel is at least 1");
                const RtlFlowTools tools = RtlFlowTools::detect();
@@ -676,11 +904,11 @@ void addFlowCommands(Registry& r) {
                for (const QJsonObject& p : points) {  // every point is checked before any starts
                    configOf(root(c), atPoint(a, p), tools);
                    list.append(p);
-                   records.append(QJsonObject{{"values", p}, {"state", "pending"}});
+                   if (!search) records.append(QJsonObject{{"values", p}, {"state", "pending"}});
                }
                a["points"] = list;
                const auto [dir, n] = numberedDirectory(root(c) / s(a, "design"), "explore.");
-               const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]},
+               const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]}, {"runs", search ? QJsonValue(std::min(a["runs"].toInt(), int(points.size()))) : QJsonValue()},
                                      {"points", records}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
                if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the exploration's record in " + dir.string());
                if (a["wait"].toBool(true)) {
@@ -744,7 +972,7 @@ void addFlowCommands(Registry& r) {
                return QJsonValue(QJsonObject{{"run", a["run"]}, {"state", "stopping"}});
            },
            true});
-    r.add({"flow_list", "Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read).",
+    r.add({"flow_list", "Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read), and whether a finished one is clean (runs made before this was kept do not say).",
            object({}, {{"design", param("string", "only this design's runs")}}),
            [](Context& c, const QJsonObject& a) {
                std::vector<std::pair<std::string, int>> runs;
@@ -765,6 +993,7 @@ void addFlowCommands(Registry& r) {
                        const QJsonObject rec = shown(readRecord(root(c) / design / ("run." + std::to_string(n))));
                        QJsonObject e{{"run", run}, {"design", rec["design"]}, {"platform", rec["platform"]}, {"state", rec["state"]}};
                        if (rec.contains("elapsed_s")) e["elapsed_s"] = rec["elapsed_s"];
+                       if (rec["clean"].isBool()) e["clean"] = rec["clean"].toBool();
                        out.append(e);
                    } catch (const std::exception& err) {
                        out.append(QJsonObject{{"run", run}, {"error", err.what()}});

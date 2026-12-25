@@ -21,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <unistd.h>
 
 namespace cmd {
 
@@ -114,7 +115,7 @@ Cell mos(const std::string& name, bool p, const std::string& model, QJsonArray m
     return c;
 }
 
-const std::vector<std::string> kMosSections = {"mos_tt", "mos_ss", "mos_ff", "mos_sf", "mos_fs", "mos_tt_stat", "mos_tt_mismatch"};
+const std::vector<std::string> kMosSections = {"mos_tt", "mos_ss", "mos_ff", "mos_sf", "mos_fs", "mos_tt_stat", "mos_tt_mismatch", "mos_ss_mismatch", "mos_ff_mismatch"};
 
 // OpenVLSI's MOS corner file over the PDK's cornerMOS<kind>.lib: each of its sections, and mos_tt_stat_mismatch, which
 // IHP does not ship: its process statistics (mos_tt_stat) with the mismatch model (mos_tt_mismatch's), so one
@@ -265,7 +266,7 @@ struct CdlCell {
 
 std::vector<CdlCell> readCdl(const fs::path& file) {
     std::ifstream in(file);
-    if (!in) throw std::invalid_argument("pdk_install_cells: cannot read " + file.string());
+    if (!in) throw std::invalid_argument("cannot read " + file.string());
     std::vector<std::string> logical;
     for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -304,8 +305,30 @@ std::vector<CdlCell> readCdl(const fs::path& file) {
 }
 
 // A cell's symbol from its ports: inputs on the left, outputs on the right, its supplies (B ports named like one) on top and
-// below, other bidirectional ports on the right under the outputs
-Cell portSymbol(const CdlCell& cdl) {
+// below, other bidirectional ports on the right under the outputs. A bus's ports, d[0] to d[31], are one pin d[31:0]
+Cell portSymbol(const CdlCell& given) {
+    CdlCell cdl;
+    cdl.name = given.name;
+    struct Bus { int low, high; size_t bits = 0; char dir; bool alike = true; };
+    std::map<std::string, Bus> buses;
+    static const std::regex bit(R"((.+)\[(\d{1,5})\])");
+    const auto dirOf = [&](const std::string& p) { const auto d = given.dirs.find(p); return d == given.dirs.end() ? 'B' : d->second; };
+    std::smatch m;
+    for (const auto& p : given.ports)
+        if (std::regex_match(p, m, bit)) {
+            const int n = std::stoi(m[2]);
+            Bus& b = buses.try_emplace(m[1], Bus{n, n, 0, dirOf(p)}).first->second;
+            b.low = std::min(b.low, n), b.high = std::max(b.high, n), ++b.bits;
+            b.alike = b.alike && b.dir == dirOf(p);
+        }
+    for (const auto& p : given.ports) {
+        std::string name = p;
+        if (std::regex_match(p, m, bit))  // whole, and one way: else its bits stay pins of their own
+            if (const Bus& b = buses.at(m[1]); b.alike && b.bits > 1 && b.bits == size_t(b.high - b.low + 1)) name = m[1].str() + "[" + std::to_string(b.high) + ":" + std::to_string(b.low) + "]";
+        if (std::find(cdl.ports.begin(), cdl.ports.end(), name) != cdl.ports.end()) continue;
+        cdl.ports.push_back(name);
+        cdl.dirs[name] = dirOf(p);
+    }
     std::vector<std::string> left, right, top, bottom;
     for (const auto& p : cdl.ports) {
         std::string up = p;
@@ -501,7 +524,7 @@ QJsonObject routeChip(Context& c, const std::string& lib, const std::string& cel
     struct SPad { std::string name, master, pad, core, corePin; };
     std::vector<SPad> pads;
     std::string blockLib, blockCell, blockInst;
-    for (const auto& i : l.instances(cell, "schematic")) {
+    for (const auto& i : sch::instances(l, cell, "schematic")) {
         const auto nets = k.instanceNets.count(i.name) ? k.instanceNets.at(i.name) : std::map<std::string, std::string>{};
         oadb::Library& m = c.workspace.library(i.lib);
         if (m.cellProp(i.cell, "abstract")) {
@@ -715,7 +738,198 @@ QJsonObject routeChip(Context& c, const std::string& lib, const std::string& cel
     return QJsonObject{{"routed", routed}, {"shapes", shapesAdded}};
 }
 
+namespace {
+
+// Subcircuits of a CDL or SPICE file as cells of a library, each a schematic whose devices are the workspace's own cells, and a symbol of its ports
+QJsonObject importNetlist(Context& c, oadb::Library& into, const fs::path& file, const std::set<std::string>& only) {
+    const auto lower = [](std::string t) {
+        for (auto& ch : t) ch = (char)std::tolower((unsigned char)ch);
+        return t;
+    };
+    std::set<std::string> globals;  // .GLOBAL, wherever it stands
+    {
+        std::ifstream in(file);
+        for (std::string line; std::getline(in, line);)
+            if (lower(line.substr(0, 7)) == ".global") {
+                std::istringstream words(line.substr(7));
+                for (std::string w; words >> w;) globals.insert(w.back() == '!' ? w.substr(0, w.size() - 1) : w);
+            }
+    }
+    std::vector<CdlCell> cells;
+    for (auto& cell : readCdl(file)) if (only.empty() || only.count(cell.name)) cells.push_back(std::move(cell));
+    for (const auto& name : only) if (std::none_of(cells.begin(), cells.end(), [&](const auto& x) { return x.name == name; })) throw std::invalid_argument(file.string() + " has no .SUBCKT " + name);
+    if (cells.empty()) throw std::invalid_argument(file.string() + " has no .SUBCKT");
+    const auto net = [&](std::string n) {
+        for (auto& ch : n) if (ch == '/') ch = '.';  // a hierarchy's name for a net: / parts a library's
+        const std::string plain = n.back() == '!' ? n.substr(0, n.size() - 1) : n;
+        return n == "0" ? std::string("gnd!") : n.back() == '!' || globals.count(plain) ? plain + "!" : n;
+    };
+
+    // The cells there are to place, by name in any case: the file's own, then every one in the workspace that a netlist can use
+    struct Master { std::string lib, cell; std::vector<std::string> pins; std::map<std::string, std::string> params; };  // params: lower case -> as the cell writes it
+    std::map<std::string, Master> masters;
+    for (const auto& cell : cells) masters[lower(cell.name)] = {into.name(), cell.name, cell.ports, {}};
+    const auto master = [&](const std::string& name) -> const Master* {
+        const std::string key = lower(name);
+        if (const auto at = masters.find(key); at != masters.end()) return &at->second;
+        for (const auto& lib : c.workspace.libraries()) {
+            oadb::Library& l = c.workspace.library(lib);
+            for (const auto& cell : l.cells()) {
+                if (lower(cell) != key) continue;
+                const auto views = l.views(cell);
+                if (std::none_of(views.begin(), views.end(), [](const auto& v) { return v.name == "symbol"; })) continue;
+                Master m{lib, cell, {}, {}};
+                const auto json = [](const std::optional<std::string>& t) { return QJsonDocument::fromJson(QByteArray::fromStdString("[" + t.value_or("null") + "]")).array().at(0); };
+                if (const std::string cdl = json(l.cellProp(cell, "cdl")).toString().toStdString(); !cdl.empty()) {  // a cell with its own netlist: its ports' order is there
+                    const fs::path tmp = fs::temp_directory_path() / ("import_" + std::to_string(::getpid()) + ".cdl");
+                    std::ofstream(tmp) << cdl;
+                    for (const auto& x : readCdl(tmp)) if (x.name == cell) m.pins = x.ports;
+                    fs::remove(tmp);
+                } else if (const std::string tmpl = json(l.cellProp(cell, "spice")).toObject()["template"].toString().toStdString(); !tmpl.empty()) {
+                    static const std::regex pin("\\[\\|((?:[^\\[\\]]|\\[[^\\]]*\\])+)\\]");
+                    for (std::sregex_iterator it(tmpl.begin(), tmpl.end(), pin), end; it != end; ++it) m.pins.push_back((*it)[1]);
+                } else {
+                    continue;
+                }
+                const QJsonObject defaults = json(l.cellProp(cell, "params")).toObject();
+                for (auto it = defaults.begin(); it != defaults.end(); ++it) m.params[lower(it.key().toStdString())] = it.key().toStdString();
+                return &(masters[key] = std::move(m));
+            }
+        }
+        return nullptr;
+    };
+
+    struct Element { std::string name; const Master* master; std::vector<std::string> nodes; std::map<std::string, std::string> params; };
+    std::map<std::string, std::vector<Element>> made;
+    std::map<std::string, int> leftOut;
+    std::set<std::string> unknown;
+    QJsonArray open;
+    for (const auto& cell : cells)
+        for (const auto& raw : cell.lines) {
+            std::vector<std::string> words;  // comments ($...) and the / before a subcircuit's name gone, "w = 1u" as one
+            for (const auto& w : raw) {
+                if (w == "$" || w[0] == ';') break;  // SPICE's comment to the line's end; CDL's are words: $[nmos], $SUB=VSS
+                if (w[0] == '$' || w == "/") continue;
+                if (!words.empty() && (w[0] == '=' || words.back().back() == '=')) words.back() += w;
+                else words.push_back(w);
+            }
+            std::vector<std::string> plain;
+            std::map<std::string, std::string> given;
+            for (size_t k = 1; k < words.size(); ++k)
+                if (const size_t eq = words[k].find('='); eq == std::string::npos) plain.push_back(words[k]);
+                else given[lower(words[k].substr(0, eq))] = words[k].substr(eq + 1);
+            const std::string what = cell.name + "'s " + words[0];
+            const char letter = (char)std::toupper((unsigned char)words[0][0]);
+            Element e;
+            // MM1 is M1, XI0 is I0: the element's letter is the netlister's to put
+            e.name = words[0].size() > 1 && std::isalpha((unsigned char)words[0][1]) ? words[0].substr(1) : words[0];
+            for (auto& ch : e.name) if (ch == '/') ch = '.';
+            e.master = plain.empty() ? nullptr : master(plain.back());
+            if (e.master && plain.size() >= 2) {
+                e.nodes.assign(plain.begin(), plain.end() - 1);
+            } else if (std::string("RCLVI").find(letter) != std::string::npos && plain.size() >= 2) {  // an ideal one: a value, or r=, c=, l=
+                static const std::map<char, std::pair<const char*, const char*>> ideal{{'R', {"res", "r"}}, {'C', {"cap", "c"}}, {'L', {"ind", "l"}}, {'V', {"vdc", "vdc"}}, {'I', {"idc", "idc"}}};
+                const auto& [name, param] = ideal.at(letter);
+                std::string value = given.count(param) ? given[param] : "";
+                if (plain.size() == 3) value = plain[2];
+                else if (plain.size() == 4 && lower(plain[2]) == "dc") value = plain[3];
+                if (value.empty() || plain.size() > 4 || !(std::isdigit((unsigned char)value[0]) || value[0] == '-' || value[0] == '.')) {
+                    unknown.insert(plain.size() == 3 ? plain[2] : words[0] + " in " + cell.name);
+                    continue;
+                }
+                e.master = master(name);
+                if (!e.master) throw std::invalid_argument(what + " is an ideal device, and the workspace has no analogLib (pdk_install)");
+                e.nodes = {plain[0], plain[1]};
+                given = {{param, value}};
+            } else {
+                unknown.insert(plain.empty() ? words[0] + " in " + cell.name : plain.back());
+                continue;
+            }
+            if (e.nodes.size() > e.master->pins.size()) throw std::invalid_argument(what + " has " + std::to_string(e.nodes.size()) + " nodes, and " + e.master->cell + " " + std::to_string(e.master->pins.size()) + " pins");
+            for (size_t k = e.nodes.size(); k < e.master->pins.size(); ++k) open.append(q(cell.name + "/" + e.name + "." + e.master->pins[k]));
+            for (const auto& [k, v] : given) {
+                const auto known = e.master->params.find(k == "nf" || k == "fingers" ? "ng" : k);
+                if (known == e.master->params.end()) ++leftOut[k];
+                else e.params[known->second] = v;
+            }
+            made[cell.name].push_back(std::move(e));
+        }
+    if (!unknown.empty()) {
+        std::string all;
+        for (const auto& u : unknown) all += (all.empty() ? "" : ", ") + u;
+        throw std::invalid_argument("the workspace has no cell, with a symbol and a netlist, for " + all);
+    }
+
+    int placed = 0;
+    into.change("import " + file.filename().string(), [&] {
+        for (const auto& cell : cells) {
+            into.createCell(cell.name);
+            const Cell sym = portSymbol(cell);
+            into.createView(cell.name, "symbol", "symbol");
+            for (const auto& x : sym.pins) into.addPin(cell.name, "symbol", x);
+            for (const auto& x : sym.shapes) into.addShape(cell.name, "symbol", x);
+        }
+        for (const auto& cell : cells) {
+            into.createView(cell.name, "schematic", "schematic");
+            // p-devices in the upper rows, n-devices in the lower, all else between; every pin on a stub with its net's name
+            auto& all = made[cell.name];
+            const auto level = [&](const Element& e) {
+                const std::string n = lower(e.master->cell);
+                return n.find("pmos") != std::string::npos || n.find("pfet") != std::string::npos ? 0 : n.find("nmos") != std::string::npos || n.find("nfet") != std::string::npos ? 2 : 1;
+            };
+            std::stable_sort(all.begin(), all.end(), [&](const Element& x, const Element& y) { return level(x) < level(y); });
+            int64_t wide = 200, high = 200;
+            for (const auto& e : all)
+                for (const auto& p : c.workspace.library(e.master->lib).pins(e.master->cell, "symbol")) wide = std::max(wide, 2 * std::abs(p.at.x)), high = std::max(high, 2 * std::abs(p.at.y));
+            const int columns = std::max(4, (int)std::ceil(std::sqrt(double(all.size()))));
+            int col = 0, row = 0, was = all.empty() ? 0 : level(all[0]);
+            for (const auto& e : all) {
+                if (level(e) != was || col == columns) col = 0, ++row, was = level(e);
+                const Point at{col++ * (wide + 600), -row * (high + 500)};
+                into.addInstance(cell.name, "schematic", {0, e.name, e.master->lib, e.master->cell, "symbol", at, "R0", e.params});
+                ++placed;
+                std::map<std::string, std::string> on;
+                for (size_t k = 0; k < e.nodes.size(); ++k) on[e.master->pins[k]] = net(e.nodes[k]);
+                for (const auto& p : c.workspace.library(e.master->lib).pins(e.master->cell, "symbol")) {
+                    std::string name;  // a bus's pin: its bits' nets
+                    for (const auto& bit : sch::bits(p.name)) if (on.count(bit)) name += (name.empty() ? "" : ",") + on[bit];
+                    if (name.empty()) continue;
+                    const Point from{at.x + p.at.x, at.y + p.at.y}, to = std::abs(p.at.x) >= std::abs(p.at.y) ? Point{from.x + (p.at.x < 0 ? -100 : 100), from.y} : Point{from.x, from.y + (p.at.y < 0 ? -100 : 100)};
+                    into.addWire(cell.name, "schematic", {0, {from, to}});
+                    into.addLabel(cell.name, "schematic", {0, name, to});
+                }
+            }
+            int64_t y = 0;
+            for (const auto& p : cell.ports) {
+                const auto d = cell.dirs.find(p);
+                into.addPin(cell.name, "schematic", {0, net(p), d == cell.dirs.end() || d->second == 'B' ? "inputOutput" : d->second == 'I' ? "input" : "output", {-wide - 1000, y}});
+                y -= 200;
+            }
+        }
+    });
+    QJsonArray names;
+    for (const auto& cell : cells) names.append(q(cell.name));
+    QJsonObject left;
+    for (const auto& [k, n] : leftOut) left[q(k)] = n;
+    return {{"cells", names}, {"instances", placed}, {"parameters_left_out", left}, {"open_pins", open}};
+}
+
+}  // namespace
+
 void addPdkCommands(Registry& r) {
+    r.add({"netlist_import", "Makes schematics of a CDL or SPICE file: a cell in the library for each .SUBCKT, with a symbol of its ports (its *.PININFO their directions) and a schematic of its devices, each net by name on its "
+                             "pins. A device is the workspace's cell of its model's name (sg13_lv_nmos), or analogLib's res, cap, ind, vdc or idc where it has a value; a subcircuit is the file's own, or a cell of any library. "
+                             "Nothing is made when one is not to be found. Returns the cells, how many instances, the parameters that were left out as the cells have none of that name (areas and perimeters), and pins the file "
+                             "leaves open. One undo step.",
+           object({{"library", param("string", "the library to make them in")}, {"file", param("string", "the netlist: an absolute path")}},
+                  {{"cells", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "these subcircuits alone (default all)"}}}}),
+           [](Context& c, const QJsonObject& a) {
+               const fs::path file = a["file"].toString().toStdString();
+               if (!file.is_absolute()) throw std::invalid_argument("file is an absolute path");
+               std::set<std::string> only;
+               for (const auto& v : a["cells"].toArray()) only.insert(v.toString().toStdString());
+               return QJsonValue(importNetlist(c, c.workspace.library(a["library"].toString().toStdString()), file, only));
+           }});
     r.add({"flow_make_macro", "Makes a design the flow built into a cell to place by hand (a hard macro): its layout from the run's final GDS, placing the "
                               "standard cells of sg13g2_stdcell (pdk_install_cells) rather than copies, its own via and fill cells named <cell>__<name>; a "
                               "symbol from its Verilog ports; its CDL as LVS's reference; a netlist on the standard cells' for simulation. Returns the "

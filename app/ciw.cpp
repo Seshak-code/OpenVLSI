@@ -5,6 +5,9 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/coverage_view.h"
+#include "app/floorplan_view.h"
+#include "app/palette.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -58,19 +61,19 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
     });
 
     session_.addCommand({"editor_open", "Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, "
-                                        "the Verifier, the hierarchy editor on a config view, or an extracted view's netlist; returns the view's type.",
+                                        "the Verifier, the hierarchy editor on a config view, an extracted view's netlist, or a veriloga view's text; returns the view's type.",
                          cmd::object({{"library", cmd::param("string", "library name")}, {"cell", cmd::param("string", "cell name")},
                                       {"view", cmd::param("string", "view name")}}),
                          [this](cmd::Context& c, const QJsonObject& a) {
                              const QString lib = a["library"].toString(), cell = a["cell"].toString(), view = a["view"].toString();
                              const std::string type = c.workspace.library(lib.toStdString()).viewType(cell.toStdString(), view.toStdString());
-                             if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted")
-                                 throw std::runtime_error("no tool for a " + type + " view yet (schematic, symbol, maestro, layout, verifier, config and extracted)");
+                             if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted" && type != "veriloga")
+                                 throw std::runtime_error("no tool for a " + type + " view yet (schematic, symbol, maestro, layout, verifier, config, extracted and veriloga)");
                              QPointer<QWidget>& e = editors_[lib + "/" + cell + "/" + view];
                              if (!e && type == "maestro") e = new AdeExplorer(session_, lib, cell, view, this);
                              else if (!e && type == "layout") e = new LayoutViewer(session_, lib, cell, view, this);
                              else if (!e && type == "verifier") e = new Verifier(session_, lib, cell, view, this);
-                             else if (!e && (type == "config" || type == "extracted")) e = new NetlistView(session_, lib, cell, view, this);
+                             else if (!e && (type == "config" || type == "extracted" || type == "veriloga")) e = new NetlistView(session_, lib, cell, view, this);
                              else if (!e) e = new ViewEditor(session_, lib, cell, view, this);
                              present(e);
                              return QJsonValue(QString::fromStdString(type));
@@ -171,6 +174,72 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                          },
                          true});
 
+    const QJsonObject kFloorRun = cmd::param("string", "an implementation run: <design>/run.N");
+    session_.addCommand({"floorplan_view", "Opens a run's floorplan as a tab, to change and build again: macros to drag, the die to size (the GUI's command). Returns it, as flow_floorplan does.",
+                         cmd::object({{"run", kFloorRun}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const QString run = a["run"].toString();
+                             const cmd::Result known = session_.call("flow_floorplan", {{"run", run}});
+                             if (!known.ok) throw std::runtime_error(known.error.toStdString());
+                             auto& view = floorplanViews_[run];
+                             if (!view) view = new FloorplanView(session_, run, this);
+                             present(view);
+                             return QJsonValue(view->plan());
+                         },
+                         true});
+    session_.addCommand({"floorplan_view_change", "Moves or turns a macro in an open floorplan tab, sizes its die, or changes its power straps, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.",
+                         cmd::object({{"run", kFloorRun}}, {{"instance", cmd::param("string", "a macro's instance")}, {"x_um", cmd::param("number", "its lower left corner")}, {"y_um", cmd::param("number", "its lower left corner")},
+                                                            {"orient", cmd::param("string", "R0, R180, MX or MY")}, {"power_grid", cmd::param("object", "its power straps, as flow_run's power_grid")}, {"die_um", QJsonObject{{"type", "array"}, {"description", "width and height"}, {"items", QJsonObject{{"type", "number"}}}}}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const auto it = floorplanViews_.find(a["run"].toString());
+                             if (it == floorplanViews_.end() || !it->second) throw std::runtime_error("no floorplan tab is open for " + a["run"].toString().toStdString() + " (floorplan_view)");
+                             FloorplanView& v = *it->second;
+                             if (const QJsonArray die = a["die_um"].toArray(); die.size() == 2) v.setDie(die[0].toDouble(), die[1].toDouble());
+                             if (a.contains("power_grid")) v.setStraps(a["power_grid"].toObject());
+                             if (a.contains("instance")) {
+                                 QJsonObject now;
+                                 for (const auto& m : v.plan()["macros"].toArray()) if (m.toObject()["instance"] == a["instance"]) now = m.toObject();
+                                 if (now.isEmpty()) throw std::runtime_error("the floorplan has no macro " + a["instance"].toString().toStdString());
+                                 v.move(a["instance"].toString(), a["x_um"].toDouble(now["x_um"].toDouble()), a["y_um"].toDouble(now["y_um"].toDouble()), a["orient"].toString());
+                             }
+                             QJsonObject out = v.plan();
+                             out["problem"] = v.problem();
+                             return QJsonValue(out);
+                         },
+                         true});
+
+    // A design has one coverage tab, whichever of its tests is asked for
+    const QJsonObject kRuns{{"type", "array"}, {"description", "test runs of one design that counted coverage, each <name>/run.N"}, {"items", QJsonObject{{"type", "string"}}}};
+    const auto coverageOf = [this](const QJsonArray& runs) -> QPointer<CoverageView>& {
+        const cmd::Result r = session_.call("test_coverage", {{"runs", runs}, {"limit", 0}});
+        if (!r.ok) throw std::runtime_error(r.error.toStdString());
+        QStringList files;
+        for (const auto& f : r.value.toObject()["files"].toArray()) files << f.toString();
+        return coverageViews_[files.join('\n')];
+    };
+    session_.addCommand({"coverage_view", "Opens what these tests exercise of their design's Verilog as a tab: how much by module, the source with how often each line ran, what never happened (the GUI's command). "
+                                          "Returns its summary.",
+                         cmd::object({{"runs", kRuns}}),
+                         [this, coverageOf](cmd::Context&, const QJsonObject& a) {
+                             auto& view = coverageOf(a["runs"].toArray());
+                             QStringList runs;
+                             for (const auto& r : a["runs"].toArray()) runs << r.toString();
+                             if (view) view->setRuns(runs);
+                             else view = new CoverageView(session_, runs, this);
+                             present(view);
+                             return QJsonValue(view->summary());
+                         },
+                         true});
+    session_.addCommand({"coverage_view_show", "Shows a line of one of the design's files in an open coverage tab, as a click on what never happened does; returns the tab's file and line.",
+                         cmd::object({{"runs", kRuns}, {"file", cmd::param("string", "one of the design's files")}, {"line", cmd::param("integer", "the line")}}),
+                         [coverageOf](cmd::Context&, const QJsonObject& a) {
+                             auto& view = coverageOf(a["runs"].toArray());
+                             if (!view) throw std::runtime_error("no coverage tab is open for these tests (coverage_view)");
+                             if (!view->showLine(a["file"].toString(), a["line"].toInt())) throw std::runtime_error("the design has no file " + a["file"].toString().toStdString());
+                             return QJsonValue(QJsonObject{{"file", view->file()}, {"line", view->line()}});
+                         },
+                         true});
+
     session_.addCommand({"formal_view", "Opens a formal run as a tab: its properties and the waveform of what breaks them, or what differs (the GUI's command).",
                          cmd::object({{"run", cmd::param("string", "a formal run: <design>/properties.N or <design>/equivalence.N")}}),
                          [this](cmd::Context&, const QJsonObject& a) {
@@ -204,11 +273,16 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      if (layout.ok) session_.call("editor_open", layout.value.toObject());
                                      else runLine("flow_stage_layout " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
                                  });
-                                 connect(view, &FlowRunView::patternsRequested, this, [this](const QString& r) {
-                                     const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"wait", false}});
+                                 connect(view, &FlowRunView::patternsRequested, this, [this](const QString& r, const QString& faults) {
+                                     const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"faults", faults}, {"wait", false}});
                                      if (p.ok) session_.call("dft_view", {{"run", p.value.toObject()["run"]}});
                                      else note(p.error, true);
                                  });
+                                 connect(view, &FlowRunView::floorplanRequested, this, [this](const QString& r) {
+                                     const cmd::Result f = session_.call("floorplan_view", {{"run", r}});
+                                     if (!f.ok) note(f.error, true);
+                                 });
+                                 connect(view, &FlowRunView::ecoRequested, this, [this](const QString& r) { changeLayout(r, {}); });
                                  connect(view, &FlowRunView::equivalenceRequested, this, [this](const QString& r) {
                                      const cmd::Result e = session_.call("formal_equivalence", {{"flow_run", r}, {"wait", false}});
                                      if (e.ok) session_.call("formal_view", {{"run", e.value.toObject()["run"]}});
@@ -416,9 +490,25 @@ RtlEditor* Ciw::rtlEditor(const QString& file, const QString& design) {
     return view;
 }
 
+void Ciw::changeLayout(const QString& run, const QJsonObject& change) {
+    QJsonObject prefill = change;
+    prefill["run"] = run, prefill["wait"] = false;  // in the background: its tab follows it
+    CommandForm form(*session_.registry().find("flow_eco"), prefill, this);
+    if (form.exec() != QDialog::Accepted) return;
+    QJsonObject args;
+    QString error;
+    if (!form.arguments(&args, &error)) return note(error, true);
+    const cmd::Result r = session_.call("flow_eco", args);
+    if (r.ok) session_.call("flow_view", {{"run", r.value.toObject()["run"]}});
+    else note(r.error, true);
+}
+
 SignoffView* Ciw::signoffView(const QString& run, SignoffView::Kind kind) {
     auto& view = signoffViews_[run + (kind == SignoffView::Kind::Timing ? "/timing" : "/power")];
-    if (!view) view = new SignoffView(session_, run, kind, this);
+    if (!view) {
+        view = new SignoffView(session_, run, kind, this);
+        connect(view, &SignoffView::changeRequested, this, &Ciw::changeLayout);
+    }
     present(view);
     return view;
 }

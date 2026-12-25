@@ -28,6 +28,8 @@ class ExploreView;
 class FlowRunView;
 class FormalView;
 class PatternsView;
+class CoverageView;
+class FloorplanView;
 class TestRunView;
 class RtlEditor;
 
@@ -52,6 +54,7 @@ public:
     RtlEditor* rtlEditor(const QString& file, const QString& design);  // opened, and shown, if need be
     SignoffView* signoffView(const QString& run, SignoffView::Kind kind);  // opened, and shown, if need be
     WaveformViewer* viewer(const QString& run) const;  // the open viewer on a run directory, or null
+    void changeLayout(const QString& run, const QJsonObject& change);  // flow_eco's form, filled in with it
     WaveformViewer* openViewer(cmd::Context& c, const QString& run);  // that viewer, opened if need be, in front
 
 private:
@@ -67,6 +70,8 @@ private:
     std::map<QString, QPointer<ExploreView>> exploreViews_;
     std::map<QString, QPointer<FormalView>> formalViews_;
     std::map<QString, QPointer<PatternsView>> patternsViews_;
+    std::map<QString, QPointer<FloorplanView>> floorplanViews_;
+    std::map<QString, QPointer<CoverageView>> coverageViews_;  // by the design files their tests are of
     std::map<QString, QPointer<TestRunView>> testViews_;
     std::map<QString, QPointer<RtlEditor>> rtlEditors_;
     std::map<QString, QPointer<SignoffView>> signoffViews_;

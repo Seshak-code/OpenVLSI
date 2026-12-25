@@ -4,6 +4,7 @@
 #include "sim/calc.h"
 #include "sim/netlist.h"
 #include "sim/run.h"
+#include "sim/veriloga.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -70,7 +71,9 @@ QJsonObject configJson(oadb::Workspace& ws, const std::string& lib, const std::s
         else o["error"] = q(entry.error);
         cells.append(o);
     }
-    return {{"top", q(info.top)}, {"viewList", list}, {"bindings", bindings}, {"cells", cells}};
+    QJsonObject instances;
+    for (const auto& [path, v] : info.instances) instances[q(path)] = q(v);
+    return {{"top", q(info.top)}, {"viewList", list}, {"bindings", bindings}, {"instances", instances}, {"cells", cells}};
 }
 
 }  // namespace
@@ -89,6 +92,46 @@ std::string runDirectory(Context& c, const std::string& run) {
 }
 
 void addSimulationCommands(Registry& r) {
+    const QJsonObject kVa = param("string", "the veriloga view (default veriloga)");
+    r.add({"veriloga_set", "Writes a cell's behaviour in Verilog-A: the text of a veriloga view, made if need be, with its module's ports as the view's pins (symbol_generate makes a symbol from them). It is compiled (OpenVAF) and "
+                           "saved either way: errors holds what the compiler said, empty when it is good. A netlist takes the cell by it where a config's view list or binding says so, or when it has nothing else; an instance's "
+                           "parameters are the module's.",
+           object({{"library", kLib}, {"cell", kCell}, {"source", param("string", "the text: `include \"disciplines.vams\", then one module")}}, {{"view", kVa}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library& l = c.workspace.library(s(a, "library"));
+               const std::string cell = s(a, "cell"), view = a.contains("view") ? s(a, "view") : "veriloga", source = s(a, "source");
+               std::string errors;
+               sim::VerilogA module;
+               try {
+                   module = sim::readVerilogA(source);
+                   sim::compileVerilogA(source, (fs::absolute(fs::path(c.workspace.file()).parent_path()) / "veriloga" / (l.name() + "_" + cell)).string());
+               } catch (const std::exception& e) { errors = e.what(); }
+               l.change("write " + cell + "/" + view, [&] {
+                   const auto views = l.views(cell);
+                   const auto at = std::find_if(views.begin(), views.end(), [&](const auto& v) { return v.name == view; });
+                   if (at == views.end()) l.createView(cell, view, "veriloga");
+                   else if (at->type != "veriloga") throw std::invalid_argument(cell + "/" + view + " is a " + at->type + " view");
+                   const QByteArray text = QJsonDocument(QJsonArray{a["source"]}).toJson(QJsonDocument::Compact);
+                   l.setProp(cell, view, "source", text.mid(1, text.size() - 2).toStdString());
+                   if (module.module.empty()) return;  // not to be read yet: the pins stay
+                   for (const auto& p : l.pins(cell, view)) l.deleteObject(cell, view, "pin", std::to_string(p.id));
+                   int64_t y = 0;
+                   for (const auto& p : module.ports) l.addPin(cell, view, {0, p.name, p.direction, {0, y -= 100}});
+               });
+               QJsonArray ports, parameters;
+               for (const auto& p : module.ports) ports.append(QJsonObject{{"name", q(p.name)}, {"direction", q(p.direction)}});
+               for (const auto& p : module.parameters) parameters.append(q(p));
+               return QJsonValue(QJsonObject{{"view", q(view)}, {"module", q(module.module)}, {"ports", ports}, {"parameters", parameters}, {"errors", q(errors)}});
+           }});
+    r.add({"veriloga_get", "A veriloga view's text.", object({{"library", kLib}, {"cell", kCell}}, {{"view", kVa}}),
+           [](Context& c, const QJsonObject& a) {
+               const std::string view = a.contains("view") ? s(a, "view") : "veriloga";
+               oadb::Library& l = c.workspace.library(s(a, "library"));
+               if (l.viewType(s(a, "cell"), view) != "veriloga") throw std::invalid_argument(s(a, "cell") + "/" + view + " is not a veriloga view");
+               const auto text = l.prop(s(a, "cell"), view, "source");
+               return text ? QJsonDocument::fromJson(QByteArray::fromStdString("[" + *text + "]")).array().at(0) : QJsonValue("");
+           },
+           true});
     r.add({"netlist", "Returns a schematic's (or a config view's) hierarchy as SPICE for TreeSPICE.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}}),
            [](Context& c, const QJsonObject& a) { return QJsonValue(q(sim::netlist(c.workspace, s(a, "library"), s(a, "cell"), s(a, "view")))); },
@@ -100,12 +143,13 @@ void addSimulationCommands(Registry& r) {
            [](Context& c, const QJsonObject& a) { return QJsonValue(configJson(c.workspace, s(a, "library"), s(a, "cell"), s(a, "view"))); },
            true});
     r.add({"config_set", "Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order "
-                         "views are tried in for each cell), and its bindings (a cell's view ahead of the list; the whole map, so one left out is unbound). What is not "
+                         "views are tried in for each cell), and its bindings (a cell's view ahead of the list, or one instance's ahead of both; the whole map, so one left out is unbound). What is not "
                          "given stays. One undo step. Returns it as config_get does.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}},
                   {{"top", param("string", "the schematic it starts from: lib/cell/view")},
                    {"viewList", QJsonObject{{"type", "array"}, {"description", "view names in the order tried, as [\"extracted\", \"schematic\", \"spice\"]"}, {"items", QJsonObject{{"type", "string"}}}}},
-                   {"bindings", QJsonObject{{"type", "object"}, {"description", "a cell's view ahead of the list: {\"lib/cell\": \"view\"}"}}}}),
+                   {"bindings", QJsonObject{{"type", "object"}, {"description", "a cell's view ahead of the list: {\"lib/cell\": \"view\"}"}}},
+                   {"instances", QJsonObject{{"type", "object"}, {"description", "one instance's view ahead of both, by its path from the top: {\"I1\": \"extracted\", \"I2/X3\": \"schematic\"}; the whole map"}}}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = c.workspace.library(s(a, "library"));
                const std::string cell = s(a, "cell"), view = s(a, "view");
@@ -130,13 +174,17 @@ void addSimulationCommands(Registry& r) {
                for (auto it = bindings.begin(); it != bindings.end(); ++it)
                    if (it.key().split('/').size() != 2 || !it.value().isString() || it.value().toString().isEmpty())
                        throw std::invalid_argument("a binding is \"lib/cell\": \"view\", and '" + it.key().toStdString() + "' is not");
+               const QJsonObject instances = a["instances"].toObject();
+               for (auto it = instances.begin(); it != instances.end(); ++it)
+                   if (it.key().isEmpty() || it.key().startsWith('/') || it.key().endsWith('/') || !it.value().isString() || it.value().toString().isEmpty())
+                       throw std::invalid_argument("an instance's binding is \"I1/X2\": \"view\", and '" + it.key().toStdString() + "' is not");
                const auto text = [](const QJsonValue& v) {
                    const QByteArray j = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
                    return j.mid(1, j.size() - 2).toStdString();
                };
                l.change("config " + cell + "/" + view, [&] {
                    if (!exists) l.createView(cell, view, "config");
-                   for (const char* key : {"top", "viewList", "bindings"})
+                   for (const char* key : {"top", "viewList", "bindings", "instances"})
                        if (a.contains(key)) l.setProp(cell, view, key, text(a[key]));
                });
                return QJsonValue(configJson(c.workspace, s(a, "library"), cell, view));

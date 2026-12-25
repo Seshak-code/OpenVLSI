@@ -8,6 +8,8 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/coverage_view.h"
+#include "app/floorplan_view.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -34,6 +36,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSaveFile>
@@ -63,9 +66,9 @@ QString iconOf(QWidget* tool) {
     if (qobject_cast<WaveformViewer*>(tool)) return "waveform";
     if (qobject_cast<LayoutViewer*>(tool)) return "layout";
     if (qobject_cast<Verifier*>(tool)) return "verifier";
-    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) return "implement";
+    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool) || qobject_cast<FloorplanView*>(tool)) return "implement";
     if (qobject_cast<FormalView*>(tool)) return "verify";
-    if (qobject_cast<PatternsView*>(tool)) return "test";
+    if (qobject_cast<PatternsView*>(tool) || qobject_cast<CoverageView*>(tool)) return "test";
     if (qobject_cast<TestRunView*>(tool)) return "test";
     if (qobject_cast<SignoffView*>(tool)) return "verify";
     if (qobject_cast<RtlEditor*>(tool)) return "rtl";
@@ -83,6 +86,8 @@ QString tabTitle(QWidget* tool) {
     if (auto* x = qobject_cast<ExploreView*>(tool)) return x->name().replace('/', ' ');
     if (auto* v = qobject_cast<FormalView*>(tool)) return v->run().replace('/', ' ');
     if (auto* v = qobject_cast<PatternsView*>(tool)) return v->run().replace('/', ' ') + " patterns";
+    if (auto* v = qobject_cast<FloorplanView*>(tool)) return v->run().replace('/', ' ') + " floorplan";
+    if (auto* v = qobject_cast<CoverageView*>(tool)) return v->runs().value(0).replace('/', ' ') + " coverage";
     if (auto* v = qobject_cast<TestRunView*>(tool)) return v->run().replace('/', ' ');
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return QFileInfo(e->file()).fileName();
     if (auto* o = qobject_cast<SignoffView*>(tool)) return o->run().section('/', 0, 0) + (o->kind() == SignoffView::Kind::Timing ? " timing" : " power");
@@ -100,6 +105,8 @@ QString crumbOf(QWidget* tool) {
     if (auto* v = qobject_cast<FormalView*>(tool)) return "Verify  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
     if (auto* x = qobject_cast<ExploreView*>(tool)) return "Implement  ›  " + x->name().section('/', 0, 0) + "  ›  " + x->name().section('/', 1);
     if (auto* f = qobject_cast<FlowRunView*>(tool)) return "Implement  ›  " + f->design() + "  ›  " + f->run().section('/', 1);
+    if (auto* v = qobject_cast<FloorplanView*>(tool)) return "Implement  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1) + "  ›  floorplan";
+    if (auto* v = qobject_cast<CoverageView*>(tool)) return "Test  ›  " + v->runs().value(0).section('/', 0, 0) + "  ›  coverage";
     if (auto* v = qobject_cast<TestRunView*>(tool)) return "Test  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return "RTL  ›  " + (e->design().isEmpty() ? QString() : e->design() + "  ›  ") + QFileInfo(e->file()).fileName();
     if (auto* o = qobject_cast<SignoffView*>(tool)) return "Sign-off  ›  " + o->run().section('/', 0, 0) + "  ›  " + o->run().section('/', 1) + (o->kind() == SignoffView::Kind::Timing ? "  ›  timing" : "  ›  power");
@@ -292,6 +299,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     fileMenu_->addAction("New View…", this, [this] { runForm("view_create", context()); });
     fileMenu_->addAction("Open Cellview…", QKeySequence::Open, this, [this] { runForm("editor_open", context()); });
     fileMenu_->addSeparator();
+    fileMenu_->addAction("Import Netlist…", this, [this] { runForm("netlist_import", context()); });
     fileMenu_->addAction("Import GDS…", this, [this] { runForm("layout_import_gds", context()); });
     fileMenu_->addAction("Export GDS…", this, [this] { runForm("layout_export_gds", context()); });
     fileMenu_->addSeparator();
@@ -312,6 +320,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     toolsMenu_->addAction("Run LVS…", this, [this] { runForm("verify_lvs", context()); });
     toolsMenu_->addAction("Netlist as Verilog…", this, [this] { runForm("netlist_verilog", context()); });
     toolsMenu_->addAction("Characterize Cell…", this, [this] { runForm("lib_characterize", context()); });
+    toolsMenu_->addAction("Characterize Variation…", this, [this] { runForm("lib_variation", context()); });
     optionsMenu_ = new QMenu("&Options", this);
     themeMenu_ = optionsMenu_->addMenu("Appearance");
     auto* group = new QActionGroup(this);
@@ -344,9 +353,9 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     api_ = new ApiServer(session_, this);
     if (!api_->listening()) qWarning("OpenVLSI API: %s", qPrintable(api_->error()));
     bindActions(this, {{"New Library…", "library_create"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Open Cellview…", "editor_open"},
-                       {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
+                       {"Import Netlist…", "netlist_import"}, {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
                        {"Close Tab", "ui_tab_close"}, {"Quit", "ui_quit"}, {"Command Palette", "api_list"}, {"Command Window", "ui_console"}, {"Jobs", "ui_jobs"}, {"Tcl Console", "console_open"}, {"Python Console", "console_open"}, {"Run DRC…", "verify_drc"},
-                       {"Run LVS…", "verify_lvs"}, {"Netlist as Verilog…", "netlist_verilog"}, {"Characterize Cell…", "lib_characterize"}, {"EDA Tools…", "ui_help"}, {"Keyboard Shortcuts…", "ui_shortcuts"},
+                       {"Run LVS…", "verify_lvs"}, {"Netlist as Verilog…", "netlist_verilog"}, {"Characterize Cell…", "lib_characterize"}, {"Characterize Variation…", "lib_variation"}, {"EDA Tools…", "ui_help"}, {"Keyboard Shortcuts…", "ui_shortcuts"},
                        {"User Guide", "ui_help"}, {"Command Reference", "ui_help"}, {"About OpenVLSI", "ui_help"}, {"Side Panel", "ui_panel"}, {"Design", "ui_stage"},
                        {"RTL", "ui_stage"}, {"Simulate", "ui_stage"}, {"Implement", "ui_stage"}, {"Verify", "ui_stage"}, {"Test", "ui_stage"}, {"Library Manager", "ui_library_manager"},
                        {"Match the system", "ui_theme"}, {"Light", "ui_theme"}, {"Dark", "ui_theme"}});
@@ -508,10 +517,11 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
                          },
                          true});
 
-    session_.addCommand({"ui_grab", "Saves a picture of the window to a PNG file; returns its size in pixels.",
+    session_.addCommand({"ui_grab", "Saves a picture of the window to a PNG file, or of the dialog open in front of it; returns its size in pixels.",
                          cmd::object({{"path", cmd::param("string", "the PNG file to write")}}),
                          [this](cmd::Context&, const QJsonObject& a) {
-                             const QPixmap shot = grab();
+                             QWidget* dialog = QApplication::activeModalWidget();
+                             const QPixmap shot = dialog ? dialog->grab() : grab();
                              if (!shot.save(a["path"].toString(), "PNG")) throw std::runtime_error("cannot write " + a["path"].toString().toStdString());
                              return QJsonValue(QJsonArray{shot.width(), shot.height()});
                          },
@@ -592,9 +602,9 @@ void Shell::host(QWidget* tool) {
     connect(close, &QToolButton::clicked, this, [this, tool] { closeTab(tabs_->indexOf(tool)); });
     tabs_->tabBar()->setTabButton(index, QTabBar::RightSide, close);
     tabs_->setCurrentIndex(index);
-    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) showStage(stageIndex("implement"));
+    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool) || qobject_cast<FloorplanView*>(tool)) showStage(stageIndex("implement"));
     if (qobject_cast<FormalView*>(tool)) showStage(stageIndex("verify"));
-    if (qobject_cast<PatternsView*>(tool)) showStage(stageIndex("test"));
+    if (qobject_cast<PatternsView*>(tool) || qobject_cast<CoverageView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<TestRunView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<RtlEditor*>(tool)) showStage(stageIndex("rtl"));
     if (auto* e = qobject_cast<ViewEditor*>(tool)) noteRecent(e->library() + "/" + e->cell() + "/" + e->view());
@@ -604,9 +614,28 @@ void Shell::host(QWidget* tool) {
     if (auto* n = qobject_cast<NetlistView*>(tool)) noteRecent(n->library() + "/" + n->cell() + "/" + n->view());
 }
 
+// Text typed and not saved: saved or let go, as the person says; false to stay
+bool Shell::unsaved(QWidget* tool) {
+    auto* rtl = qobject_cast<RtlEditor*>(tool);
+    auto* text = qobject_cast<NetlistView*>(tool);
+    return (rtl && rtl->modified()) || (text && text->modified());
+}
+
+bool Shell::mayClose(QWidget* tool) {
+    if (discard_ || !unsaved(tool)) return true;
+    auto* rtl = qobject_cast<RtlEditor*>(tool);
+    auto* text = qobject_cast<NetlistView*>(tool);
+    const auto answer = QMessageBox::question(this, "Unsaved text", tabTitle(tool) + " has changes that are not saved.", QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (answer == QMessageBox::Save) {
+        if (rtl) return rtl->save();
+        text->save();  // saved, whether it compiles or not
+    }
+    return answer != QMessageBox::Cancel;
+}
+
 void Shell::closeTab(int index) {
     QWidget* w = tabs_->widget(index);
-    if (!w || w == start_) return;
+    if (!w || w == start_ || !mayClose(w)) return;
     tabs_->removeTab(index);
     w->deleteLater();
 }
@@ -873,7 +902,7 @@ CommandPalette* Shell::newPalette() {
             const QString cell = c.key();
             for (const auto& v : c.value().toArray()) {
                 const QString view = v.toObject()["view"].toString(), type = v.toObject()["type"].toString();
-                if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted") continue;
+                if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted" && type != "veriloga") continue;
                 entries.push_back({cell + " " + view, lib + "/" + cell + "/" + view + " (" + type + ")", type, [this, lib, cell, view] {
                                        session_.call("editor_open", {{"library", lib}, {"cell", cell}, {"view", view}});
                                    }});
@@ -896,6 +925,8 @@ void Shell::openPalette() {
 }
 
 void Shell::closeEvent(QCloseEvent* e) {
+    for (int k = 0; k < tabs_->count(); ++k)
+        if (!mayClose(tabs_->widget(k))) return e->ignore();
     QMainWindow::closeEvent(e);
     qApp->quit();
 }

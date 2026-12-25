@@ -410,6 +410,27 @@ std::map<std::string, std::string> Library::props(const std::string& cell, const
     return out;
 }
 
+std::map<std::string, std::string> Library::cellProps(const std::string& cell) const {
+    std::map<std::string, std::string> out;
+    Stmt q(db_, "SELECT key, value FROM cellprops WHERE cell_id = ?1");
+    q.bind(1, cellId(cell));
+    while (q.step()) out[q.text(0)] = q.text(1);
+    return out;
+}
+
+int Library::moveMasters(const std::string& fromLib, const std::string& fromCell, const std::string& toLib, const std::string& toCell) {
+    int moved = 0;
+    change("place " + toLib + "/" + toCell + " for " + fromLib + "/" + fromCell, [&] {
+        for (const std::string table : {"instances", "linsts"}) {
+            // a layout's master with no library is this one's own, and stays so
+            Stmt(db_, "UPDATE " + table + " SET master_lib = CASE WHEN master_lib = '' AND ?3 = ?5 THEN '' ELSE ?3 END, master_cell = ?4 WHERE master_cell = ?2 AND (master_lib = ?1 OR (master_lib = '' AND ?1 = ?5))")
+                .bind(1, fromLib).bind(2, fromCell).bind(3, toLib).bind(4, toCell).bind(5, name_).step();
+            moved += sqlite3_changes(db_);
+        }
+    });
+    return moved;
+}
+
 std::string Library::viewType(const std::string& cell, const std::string& view) const {
     Stmt s(db_, "SELECT type FROM views WHERE id = ?1");
     s.bind(1, viewId(cell, view)).step();
@@ -465,7 +486,7 @@ int64_t Library::addPin(const std::string& cell, const std::string& view, Pin p)
     need(validDirection(p.direction), "oadb: pin direction '" + p.direction + "' is not input, output or inputOutput");
     int64_t id = 0;
     change("add pin " + p.name + " to " + cell + "/" + view, [&] {
-        needIn(viewType(cell, view), {"symbol", "schematic"}, "pins");
+        needIn(viewType(cell, view), {"symbol", "schematic", "veriloga"}, "pins");
         const int64_t v = viewId(cell, view);
         Stmt q(db_, "SELECT 1 FROM pins WHERE view_id = ?1 AND name = ?2");
         need(!q.bind(1, v).bind(2, p.name).step(), "oadb: " + cell + "/" + view + " already has a pin " + p.name);
@@ -573,6 +594,17 @@ void Library::moveInstance(const std::string& cell, const std::string& view, con
     change("move " + name, [&] {
         Stmt u(db_, "UPDATE instances SET x = ?1, y = ?2, orient = ?3 WHERE view_id = ?4 AND name = ?5");
         u.bind(1, at.x).bind(2, at.y).bind(3, orient).bind(4, viewId(cell, view)).bind(5, name).step();
+        need(sqlite3_changes(db_) == 1, "oadb: no instance " + name + " in " + cell + "/" + view);
+    });
+}
+
+void Library::renameInstance(const std::string& cell, const std::string& view, const std::string& name, const std::string& to) {
+    need(validName(to), "oadb: '" + to + "' is not a valid instance name");
+    change("rename " + name + " to " + to, [&] {
+        const int64_t v = viewId(cell, view);
+        Stmt q(db_, "SELECT 1 FROM instances WHERE view_id = ?1 AND name = ?2");
+        need(!q.bind(1, v).bind(2, to).step(), "oadb: " + cell + "/" + view + " already has an instance " + to);
+        Stmt(db_, "UPDATE instances SET name = ?1 WHERE view_id = ?2 AND name = ?3").bind(1, to).bind(2, v).bind(3, name).step();
         need(sqlite3_changes(db_) == 1, "oadb: no instance " + name + " in " + cell + "/" + view);
     });
 }

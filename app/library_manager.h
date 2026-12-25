@@ -21,6 +21,7 @@ public:
     bool createCell(const QString& name);                          // in the selected library
     bool createView(const QString& name, const QString& type);    // in the selected cell
     bool renameCell(const QString& to);                           // the selected cell
+    bool copyCell(const QString& to);
     bool deleteSelected();                                        // the selected view, else the selected cell
     bool openSelected();                                          // the selected view's editor (a double-click)
     bool undo();                                                  // in the selected library

@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -110,7 +111,7 @@ const std::vector<Platform>& platforms() {
          {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
          "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"},
          // its 84 standard cells' transistors in an AC run at 1.2 V, inputs at random: 3.6 to 10.9, the median 7.1; the two decap cells 12.5 and 12.6
-         7.1, 12.5, 80},
+         7.1, 12.5, 80, "sg13g2_lgcp_1 GATE:CLK:GCLK", "sg13g2_slgcp_1 GATE:CLK:GCLK SCE"},
         // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
         {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
          "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",
@@ -148,6 +149,39 @@ const std::vector<std::string>& libertyFor(const Platform& p, const std::string&
         known += (known.empty() ? "" : ", ") + name;
     }
     throw std::invalid_argument(p.name + " has no corner '" + corner + "' (it has " + known + ")");
+}
+
+std::string withStraps(const std::string& grid, const std::map<std::string, Straps>& by) {
+    // add_pdn_stripe ... to the end of its line, continued lines taken in; the rails (followpins) are the cells' own
+    static const std::regex stripe("add_pdn_stripe\\b(?:[^\\n\\\\]|\\\\\\n|\\\\.)*"), layerOf("-layer\\s+\\{?\\s*([A-Za-z0-9_]+)");
+    std::map<std::string, int> changed;
+    std::string out, known;
+    auto from = grid.cbegin();
+    for (std::smatch m; std::regex_search(from, grid.cend(), m, stripe); from = m.suffix().first) {
+        std::string text = m[0];
+        out += m.prefix();
+        std::smatch l;
+        if (text.find("-followpins") == std::string::npos && std::regex_search(text, l, layerOf)) {
+            const std::string layer = l[1];
+            if ((" " + known + " ").find(" " + layer + " ") == std::string::npos) known += (known.empty() ? "" : " ") + layer;
+            if (const auto at = by.find(layer); at != by.end()) {
+                ++changed[layer];
+                const auto put = [&](const char* option, double value) {
+                    if (!(value > 0)) return;
+                    std::ostringstream number;
+                    number << value;
+                    const std::regex old(std::string(option) + "\\s+(\\{[^}]*\\}|\\S+)");
+                    if (std::regex_search(text, old)) text = std::regex_replace(text, old, std::string(option) + " {" + number.str() + "}");
+                    else text += std::string(" ") + option + " {" + number.str() + "}";
+                };
+                put("-width", at->second.width), put("-pitch", at->second.pitch), put("-offset", at->second.offset);
+            }
+        }
+        out += text;
+    }
+    out.append(from, grid.cend());
+    for (const auto& [layer, x] : by) if (!changed.count(layer)) throw std::invalid_argument("the power grid has no straps on " + layer + " (it has them on " + (known.empty() ? "none" : known) + ")");
+    return out;
 }
 
 std::string knownPlatforms() {
@@ -338,8 +372,10 @@ std::string plainNames(const std::string& v) {
     return out;
 }
 
-// `wire delayed_A, delayed_B;` -> the wires plus `assign delayed_A = A; ...`
-std::string aliasDelayed(const std::string& cells) {
+// `wire delayed_A, delayed_B;` -> the wires plus `assign delayed_A = A; ...`; a memory's `wire [5:0] A_DELAY;` alike
+std::string aliasDelayed(const std::string& given) {
+    static const std::regex after(R"((wire\s+(?:\[[^\]]*\]\s*)?(\w+)_DELAY\s*;))");
+    const std::string cells = std::regex_replace(given, after, "$1 assign $2_DELAY = $2;");
     static const std::regex declRe(R"(wire (delayed_[\w, ]*);)");
     std::string out;
     auto it = cells.cbegin();
@@ -360,6 +396,49 @@ std::string aliasDelayed(const std::string& cells) {
 
 std::string functionalCellModels(const std::string& cells) { return aliasDelayed(cells); }
 
+std::string sdfForIcarus(const std::string& sdf) {
+    static const std::regex escaped(R"(\\(.))"), noTypical(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), triple(R"(\((-?[\d.]+):(-?[\d.]+):(-?[\d.]+)\))");
+    std::istringstream lines(std::regex_replace(std::regex_replace(sdf, escaped, "_"), noTypical, "($1:$2:$2)"));
+    std::string out, path;           // the path the last line gives, while it is a bus's
+    std::array<std::string, 3> most; // its longest delays: min, typ, max
+    size_t at = 0;                   // where it starts in out
+    bool checks = false;
+    for (std::string line; std::getline(lines, line);) {
+        const std::string word = line.substr(std::min(line.find_first_not_of(' '), line.size()));
+        if (word == "(TIMINGCHECK") checks = true;
+        if (checks) {
+            checks = word != ")";
+            continue;
+        }
+        const size_t io = line.find("(IOPATH "), bit = io == std::string::npos ? io : line.find('[', io);
+        const std::sregex_iterator first(line.begin(), line.end(), triple), end;
+        if (bit == std::string::npos || first == end) {
+            path.clear();
+            out += line + "\n";
+            continue;
+        }
+        std::string ports;
+        for (size_t i = 0; i < (size_t)first->position(); ++i) {
+            if (i > io && line[i] == '[') i = line.find(']', i);
+            else ports += line[i];
+        }
+        if (ports == path) out.erase(at);
+        else most = {(*first)[1], (*first)[2], (*first)[3]};
+        std::string delays;
+        size_t rest = 0;
+        for (auto t = first; t != end; rest = size_t(t->position() + t->length()), ++t) {
+            for (size_t k = 0; k < 3; ++k)
+                if (std::atof((*t)[k + 1].str().c_str()) > std::atof(most[k].c_str())) most[k] = (*t)[k + 1];
+            delays += " ";
+        }
+        std::string both;
+        for (size_t k = 0; k < delays.size(); ++k) both += (k ? " (" : "(") + most[0] + ":" + most[1] + ":" + most[2] + ")";
+        path = ports, at = out.size();
+        out += ports + both + line.substr(rest) + "\n";
+    }
+    return out;
+}
+
 RtlFlowTools RtlFlowTools::detect() {
     RtlFlowTools t;
     const std::string eda = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/eda";
@@ -378,6 +457,7 @@ RtlFlowTools RtlFlowTools::detect() {
     if (executable(eda + "/bin/pmap")) t.binDir = eda + "/bin";
     t.iverilog = pick("IVERILOG_EXE", "", "iverilog");
     t.vvp = pick("VVP_EXE", "", "vvp");
+    t.verilator = pick("VERILATOR_EXE", "", "verilator");
     return t;
 }
 
@@ -410,6 +490,30 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (!std::regex_match(key, settingName)) return "the flow setting '" + key + "' is not an ORFS variable's name";
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
+    }
+    {
+        static const std::set<std::string> orients = {"R0", "R180", "MX", "MY"};  // R90 and the like would turn a memory's wires against the layers'
+        for (const auto& m : cfg.macros)
+            if (m.instance.empty() || m.instance.find_first_of("{}\\ \t\r\n;\"") != std::string::npos || !orients.count(m.orient) || !(m.x >= 0 && m.y >= 0)) return "a macro's place is its instance, x and y in um from 0, and R0, R180, MX or MY: '" + m.instance + "'";
+        const bool sized = cfg.dieWidth != 0 || cfg.dieHeight != 0;
+        if (sized && !(cfg.dieWidth > 2 * cfg.coreMargin && cfg.dieHeight > 2 * cfg.coreMargin && cfg.coreMargin >= 0)) return "a die is wider and higher than twice the core's margin";
+        if (sized && (cfg.settings.count("DIE_AREA") || cfg.settings.count("CORE_AREA"))) return "the die's size is given twice: as DIE_AREA or CORE_AREA too";
+    }
+    for (const auto& [layer, x] : cfg.powerGrid)
+        if (!(x.width >= 0 && x.pitch >= 0 && x.offset >= 0) || (x.width == 0 && x.pitch == 0 && x.offset == 0) || (x.pitch > 0 && x.pitch <= 2 * x.width)) return "the power grid's straps on " + layer + " need a width or a pitch, in um, the pitch over twice the width: a supply and a ground strap lie in it";
+    if (cfg.clockGating) {
+        if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && p->clockGate.empty()) return "no clock gate is known on " + cfg.platform;
+        if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && cfg.scanChains && p->scanClockGate.empty()) return "no clock gate that a test can hold open is known on " + cfg.platform + ": clock gating or scan chains, not both";
+    }
+    if (cfg.eco) {
+        // braces and backslashes would end or escape a Tcl word; a newline another command
+        const auto plain = [](const std::string& n) { return !n.empty() && n.find_first_of("{}\\ \t\r\n;\"") == std::string::npos; };
+        bool named = true;
+        for (const auto& c : cfg.eco->swaps) named = named && plain(c.instance) && plain(c.cell);
+        for (const auto& c : cfg.eco->buffers) named = named && plain(c.cell) && c.net.empty() != c.pin.empty() && plain(c.net + c.pin);
+        for (const auto& c : cfg.eco->connects) named = named && plain(c.pin) && plain(c.net);
+        if (!named) return "a change names an instance and a cell, a buffer's cell and a net or a pin, or a pin and a net: names as in the routed netlist, without escapes";
+        if (cfg.eco->swaps.empty() && cfg.eco->buffers.empty() && cfg.eco->connects.empty() && !cfg.eco->repair) return "no change was asked for";
     }
     if (cfg.block || !cfg.blocks.empty()) {
         const flow::Platform* p = flow::findPlatform(cfg.platform);
@@ -454,6 +558,196 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (!std::regex_match(name, fileName)) return "RTL flow: a source's file name may use only letters, digits and _ . + -: '" + name + "'";
         if (!names.insert(name).second) return "RTL flow: two sources are named " + name;
     }
+    return "";
+}
+
+// OpenROAD links a scan chain by name, and its scan_opt does nothing yet: here, once the registers have places, each chain takes a short way through them. Its first net
+// and its last register stay (the ports are theirs); any order shifts alike, and the pattern generator reads the chain from the netlist.
+// ponytail: nearest neighbour, then 2-opt, in Tcl: past 3,000 registers in a chain only the first (about 1.3 times the best way)
+static const char* kScanOrder = R"TCL(proc chain_place { inst } {
+  set b [$inst getBBox]
+  return [list [expr { ([$b xMin] + [$b xMax]) / 2 }] [expr { ([$b yMin] + [$b yMax]) / 2 }]]
+}
+proc chain_far { a b } { expr { abs([lindex $a 0] - [lindex $b 0]) + abs([lindex $a 1] - [lindex $b 1]) } }
+proc chain_length { places } {
+  set sum 0
+  foreach a [lrange $places 0 end-1] b [lrange $places 1 end] { incr sum [chain_far $a $b] }
+  return $sum
+}
+proc chain_order { port } {
+  set first [$port getNet]
+  # past the port's buffers: cells of one input and one output
+  while { 1 } {
+    set sinks {}
+    foreach t [$first getITerms] { if { [$t isInputSignal] } { lappend sinks $t } }
+    if { [llength $sinks] != 1 } { break }
+    set ins {}
+    set drives {}
+    foreach t [[[lindex $sinks 0] getInst] getITerms] {
+      if { [$t isInputSignal] } { lappend ins $t }
+      if { [$t isOutputSignal] } { lappend drives $t }
+    }
+    if { [llength $ins] != 1 || [llength $drives] != 1 } { break }
+    set first [[lindex $drives 0] getNet]
+  }
+  set net $first
+  set pin ""
+  set insts {}
+  set outs {}
+  # along the chain: from a net to the scan input on it, whose name the first one tells, to that register's outputs
+  while { 1 } {
+    set next ""
+    foreach n $net {
+      foreach t [$n getITerms] {
+        set name [[$t getMTerm] getName]
+        if { [$t isInputSignal] && ($pin eq "" || $name eq $pin) && [lsearch -exact $insts [$t getInst]] < 0 } { set next $t; set through $n; set pin $name; break }
+      }
+      if { $next ne "" } { break }
+    }
+    if { $next eq "" } { break }
+    if { [llength $insts] } { lappend outs $through }
+    lappend insts [$next getInst]
+    set net {}
+    foreach t [[$next getInst] getITerms] { if { [$t isOutputSignal] && [$t getNet] ne "NULL" } { lappend net [$t getNet] } }
+  }
+  set count [llength $insts]
+  if { $count < 4 } { return }
+  set b [$port getBBox]
+  set places [list [list [$b xMin] [$b yMin]]]
+  foreach i $insts { lappend places [chain_place $i] }
+  set was [chain_length $places]
+  # 0 is the port, count the last register: both stay
+  set order {0}
+  set here [lindex $places 0]
+  for { set k 1 } { $k < $count } { incr k } { set left($k) 1 }
+  while { [array size left] } {
+    set best -1
+    foreach k [array names left] {
+      set d [chain_far $here [lindex $places $k]]
+      if { $best < 0 || $d < $best } { set best $d; set at $k }
+    }
+    lappend order $at
+    set here [lindex $places $at]
+    unset left($at)
+  }
+  lappend order $count
+  set tour {}
+  foreach k $order { lappend tour [lindex $places $k] }
+  for { set better 1; set pass 0 } { $better && $pass < 20 && $count <= 3000 } { incr pass } {
+    set better 0
+    for { set i 1 } { $i < $count - 1 } { incr i } {
+      set a [lindex $tour [expr { $i - 1 }]]
+      set b [lindex $tour $i]
+      set ab [chain_far $a $b]
+      for { set j [expr { $i + 1 }] } { $j < $count } { incr j } {
+        set c [lindex $tour $j]
+        set ac [chain_far $a $c]
+        if { $ac >= $ab } { continue }
+        set d [lindex $tour [expr { $j + 1 }]]
+        if { $ac + [chain_far $b $d] < $ab + [chain_far $c $d] } {
+          set tour [concat [lrange $tour 0 [expr { $i - 1 }]] [lreverse [lrange $tour $i $j]] [lrange $tour [expr { $j + 1 }] end]]
+          set order [concat [lrange $order 0 [expr { $i - 1 }]] [lreverse [lrange $order $i $j]] [lrange $order [expr { $j + 1 }] end]]
+          set b [lindex $tour $i]
+          set ab [chain_far $a $b]
+          set better 1
+        }
+      }
+    }
+  }
+  set now [chain_length $tour]
+  set um [expr { double([[ord::get_db_block] getDbUnitsPerMicron]) }]
+  if { $now < $was } {
+    set from $first
+    foreach k [lrange $order 1 end] {
+      set t [[lindex $insts [expr { $k - 1 }]] findITerm $pin]
+      $t disconnect
+      $t connect $from
+      if { $k < $count } { set from [lindex $outs [expr { $k - 1 }]] }
+    }
+  } else { set now $was }
+  puts [format "Scan chain at %s: %d registers, %.0f um of wire by name, %.0f by place" [$port getName] $count [expr { $was / $um }] [expr { $now / $um }]]
+}
+foreach port [[ord::get_db_block] getBTerms] { if { [regexp {^scan_in_[0-9]+$} [$port getName]] && [$port getNet] ne "NULL" } { chain_order $port } }
+)TCL";
+
+// The changes, run just before global routing on the placement they are made on
+static std::string ecoTcl(const Eco& eco) {
+    std::ostringstream t;
+    t << R"TCL(proc eco_plain { name } { return [string map {"\\" ""} $name] }
+foreach i [get_cells *] { set ::eco_cell([eco_plain [get_full_name $i]]) $i }
+foreach n [get_nets *] { set ::eco_net([eco_plain [get_full_name $n]]) $n }
+proc eco_the { kind name } {
+  upvar #0 eco_$kind all
+  if { ![info exists all($name)] } { error "The change cannot be made: the design has no $kind $name" }
+  return $all($name)
+}
+proc eco_lib { name } {
+  set found [get_lib_cells -quiet */$name]
+  if { [llength $found] == 0 } { error "The change cannot be made: the libraries have no cell $name" }
+  return [lindex $found 0]
+}
+proc eco_pin { name } {
+  set at [string last / $name]
+  set i [eco_the cell [string range $name 0 [expr { $at - 1 }]]]
+  foreach p [get_pins -of_objects $i] {
+    if { [string range $name $at end] eq [string range [get_full_name $p] [string last / [get_full_name $p]] end] } { return $p }
+  }
+  error "The change cannot be made: the design has no pin $name"
+}
+proc eco_swap { name cell } {
+  set i [eco_the cell $name]
+  set was [get_property $i ref_name]
+  if { ![replace_cell $i [eco_lib $cell]] } { error "The change cannot be made: $name, a $was, cannot become a $cell: their pins differ" }
+  puts "ECO: $name was a $was, is a $cell"
+}
+proc eco_connect { name net } {
+  set p [eco_pin $name]
+  set was [lindex [get_nets -quiet -of_objects $p] 0]
+  if { [get_property $p direction] ne "input" } { error "The change cannot be made: $name is not an input" }
+  if { $was ne "" && $was ne "NULL" } { disconnect_pin $was $p }
+  connect_pin [eco_the net $net] $p
+  puts "ECO: $name was on [expr { $was eq "" || $was eq "NULL" ? "nothing" : [eco_plain [get_full_name $was]] }], is on $net"
+}
+)TCL";
+    for (const auto& c : eco.swaps) t << "eco_swap {" << c.instance << "} {" << c.cell << "}\n";
+    for (const auto& c : eco.connects) t << "eco_connect {" << c.pin << "} {" << c.net << "}\n";
+    int n = 0;
+    for (const auto& c : eco.buffers) {
+        t << "insert_buffer -buffer_cell [eco_lib {" << c.cell << "}] " << (c.net.empty() ? "-load_pins [list [eco_pin {" + c.pin + "}]]" : "-net [eco_the net {" + c.net + "}]") << " -buffer_name eco_buffer_" << ++n
+          << "\nputs \"ECO: a " << c.cell << " " << (c.net.empty() ? "before " + c.pin : "driving " + c.net) << "\"\n";
+    }
+    // the cells that no longer fit move; the rest stay
+    t << "set_placement_padding -global -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)\ndetailed_placement_helper\ncheck_placement -verbose\n";
+    return t.str();
+}
+
+// A finished run's stages up to its repaired placement, in work: make then has routing left to do. "", or what is missing.
+static std::string startFrom(const fs::path& from, const fs::path& work, const fs::path& tail) {
+    if (!fs::exists(from / "results" / tail / "5_1_grt.odb")) return "the run to change has no placement left (" + (from / "results" / tail / "5_1_grt.odb").string() + ")";
+    std::error_code ec;
+    std::vector<fs::path> made;
+    for (const char* kind : {"results", "objects", "reports", "logs"}) {
+        const fs::path source = from / kind / tail, into = work / kind / tail;
+        for (fs::recursive_directory_iterator it(source, ec), end; it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            const fs::path to = into / fs::relative(it->path(), source);
+            if (it->is_directory()) continue;
+            // routing's own, and what comes after it
+            if (std::string(kind) != "objects" && (name[0] == '5' || name[0] == '6' || name == "route.guide" || name == "maze.log")) continue;
+            fs::create_directories(to.parent_path(), ec);
+            fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing, ec);
+            if (ec) return "cannot copy " + it->path().string() + ": " + ec.message();
+            made.push_back(to);
+        }
+    }
+    for (const char* f : {".odb", ".sdc"}) {
+        const fs::path to = work / "results" / tail / (std::string("4_cts") + f);
+        fs::copy_file(from / "results" / tail / (std::string("5_1_grt") + f), to, fs::copy_options::overwrite_existing, ec);
+        if (ec) return "cannot copy the placement: " + ec.message();
+        made.push_back(to);
+    }
+    const auto now = fs::file_time_type::clock::now();  // all of one age, so that none is out of date by another
+    for (const auto& f : made) fs::last_write_time(f, now, ec);
     return "";
 }
 
@@ -571,13 +865,17 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
            << "\nexport PLATFORM = " << cfg.platform << "\nexport VERILOG_FILES =" << verilog
            << "\nexport SDC_FILE = " << sdc.string();
     // A floorplan of its own (DIE_AREA and CORE_AREA: a block sized to its macros) replaces the utilization: ORFS takes one or the other
-    if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA")) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
+    if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA") && !(cfg.dieWidth > 0)) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
     mkFile << "\nexport PLACE_DENSITY_LB_ADDON = 0.2\nexport TNS_END_PERCENT = 100\n";
     for (const auto& line : pdk.orfsConfig) mkFile << "export " << line << "\n";
     if (cfg.scanChains) {
         // Scan registers for the others and the chains through them, right after synthesis: the chains' ports are then placed with the rest
-        // ponytail: chained by name, not by place; OpenROAD's scan_opt after placement is the upgrade
-        std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n";
+        std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n"
+                                          << (cfg.clockGating ? std::string("# the scan enable opens every clock gate, so that the chains shift\nset block [ord::get_db_block]\nset enable [[$block findBTerm scan_enable_0] getNet]\n"
+                                                                            "foreach inst [$block getInsts] {\n  if { [[$inst getMaster] getName] ne \"") + pdk.scanClockGate.substr(0, pdk.scanClockGate.find(' ')) +
+                                                                    "\" } { continue }\n  set pin [$inst findITerm " + pdk.scanClockGate.substr(pdk.scanClockGate.rfind(' ') + 1) + "]\n  $pin disconnect\n  $pin connect $enable\n}\n" : "");
+        std::ofstream(src / "scan_order.tcl") << kScanOrder;
+        mkFile << "export POST_GLOBAL_PLACE_TCL = " << (src / "scan_order.tcl").string() << "\n";
         // OpenROAD bfac054's timing-driven placement crashes on a netlist with chains
         mkFile << "export POST_SYNTH_TCL = " << (src / "scan.tcl").string() << "\nexport GPL_TIMING_DRIVEN = 0\n";
     }
@@ -617,14 +915,60 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     } catch (const std::exception& e) {
         return fail(std::string("RTL flow: ") + e.what());
     }
+    if (!cfg.powerGrid.empty()) try {
+        // the design's own grid, or blocks', else the platform's
+        std::string file = settings.count("PDN_TCL") ? settings["PDN_TCL"] : std::string();
+        if (file.empty()) {
+            static const std::regex own("PDN_TCL\\s*\\?=\\s*\\$\\(PLATFORM_DIR\\)/(\\S+)");
+            std::smatch m;
+            const std::string config = slurp(flow::platformFile(pdk, tools.flowDir, "config.mk"));
+            if (!std::regex_search(config, m, own)) return fail("RTL flow: the platform " + pdk.name + " names no power grid to change");
+            file = flow::platformFile(pdk, tools.flowDir, m[1]);
+        }
+        const std::string grid = flow::withStraps(slurp(file), cfg.powerGrid);
+        std::ofstream(src / "straps.tcl") << grid;
+        settings["PDN_TCL"] = (src / "straps.tcl").string();
+    } catch (const std::exception& e) {
+        return fail(std::string("RTL flow: ") + e.what());
+    }
+    if (cfg.dieWidth > 0) {
+        std::ostringstream die, core;
+        die << "0 0 " << cfg.dieWidth << " " << cfg.dieHeight;
+        core << cfg.coreMargin << " " << cfg.coreMargin << " " << cfg.dieWidth - cfg.coreMargin << " " << cfg.dieHeight - cfg.coreMargin;
+        settings["DIE_AREA"] = die.str(), settings["CORE_AREA"] = core.str();
+    }
+    if (!cfg.macros.empty()) {
+        std::ofstream places(src / "macros.tcl");
+        for (const auto& m : cfg.macros) places << "place_macro -macro_name {" << m.instance << "} -location {" << m.x << " " << m.y << "} -orientation " << m.orient << "\n";
+        settings["MACRO_PLACEMENT_TCL"] = (src / "macros.tcl").string();
+    }
+    if (cfg.clockGating) {  // worth its cell from about four registers on
+        settings["INFER_CLKGATES"] = "1";
+        const std::string& scan = pdk.scanClockGate;
+        settings["POS_CLKGATE_AND_PORTS"] = (cfg.scanChains ? scan.substr(0, scan.rfind(' ')) + " -tie_lo " + scan.substr(scan.rfind(' ') + 1) : pdk.clockGate) + " -min_net_size 4";
+    }
+    if (cfg.eco) {
+        std::ofstream(src / "eco.tcl") << ecoTcl(*cfg.eco);
+        settings["PRE_GLOBAL_ROUTE_TCL"] = (src / "eco.tcl").string();
+        settings["SKIP_INCREMENTAL_REPAIR"] = cfg.eco->repair ? "0" : "1";  // what was not asked for stays as it was
+        if (cfg.eco->repair) {
+            settings["SETUP_SLACK_MARGIN"] = std::to_string(cfg.eco->setupMargin / pdk.nsPerTimeUnit);
+            settings["HOLD_SLACK_MARGIN"] = std::to_string(cfg.eco->holdMargin / pdk.nsPerTimeUnit);
+        }
+    }
     for (const auto& [key, value] : settings) mkFile << "export " << key << " = " << value << "\n";
     mkFile.close();
+    if (cfg.eco)
+        if (const std::string e = startFrom(cfg.eco->from, work, fs::path(cfg.platform) / cfg.design / "base"); !e.empty()) return fail("RTL flow: " + e);
 
     const std::string threads = std::to_string(cfg.threads > 0 ? cfg.threads : std::max(1, (int)std::thread::hardware_concurrency() - 2));
+    std::string refused, complaint;  // why a change to a layout could not be made; the last thing a tool called an error
     // Runs one tool, streaming whole lines to the log (and ORFS's stages to `stage`)
     auto runTool = [&](const std::string& exe, const std::vector<std::string>& args, std::string* output = nullptr) {
         return run(tools, work, exe, args, cancel, res.error, output, [&](const std::string& line) {
             if (log) log(line, false);
+            if (refused.empty() && line.rfind("The change cannot be made: ", 0) == 0) refused = line;
+            if (line.rfind("[ERROR ", 0) == 0) complaint = line;
             static const std::regex stageRe(R"(flow\.sh ([1-6])_(\S+))");
             std::smatch m;
             if (stage && std::regex_search(line, m, stageRe)) {
@@ -639,7 +983,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     if (!runTool(tools.make, {"-C", tools.flowDir, "DESIGN_CONFIG=" + mk.string(), "WORK_HOME=" + work.string(),
                               "YOSYS_EXE=" + tools.yosys, "OPENROAD_EXE=" + tools.openroad, "KLAYOUT_CMD=" + tools.klayout,
                               "NUM_CORES=" + threads, "finish"}))
-        return fail("RTL flow: " + res.error);
+        return fail(!refused.empty() ? refused : "RTL flow: " + (complaint.empty() ? res.error : complaint));
 
     const fs::path tail = fs::path(cfg.platform) / cfg.design / "base";
     const fs::path results = work / "results" / tail, reports = work / "reports" / tail, logs = work / "logs" / tail;
@@ -890,9 +1234,7 @@ static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTool
             error = "SDF " + error;
             return false;
         }
-        // Icarus splits escaped names on '.', so the netlist and the SDF get the same plain names;
-        // it ignores "min::max" delays, so they become min:max:max
-        std::string sdf = std::regex_replace(std::regex_replace(slurp(raw), std::regex(R"(\\(.))"), "_"), std::regex(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), "($1:$2:$2)");
+        std::string sdf = sdfForIcarus(slurp(raw));
         const std::string text = plainNames(slurp(from / "6_final.v"));
         netlist << text << "\n";
         placed[name];
@@ -944,6 +1286,15 @@ static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTool
     std::ofstream(work / "cells.v") << patched;
     sources = {(work / "cells.v").string()};
     for (size_t i = 1; i < pdk->cellVerilog.size(); ++i) sources.push_back(file(pdk->cellVerilog[i]));
+    // The platform's models of the macros it places, their delayed pins too
+    const std::string text = slurp(work / "netlist.v");
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(tools.flowDir) / "platforms" / pdk->name / "verilog", ec)) {
+        const std::string cell = e.path().stem().string();
+        if (e.path().extension() != ".v" || text.find("\n " + cell + " ") == std::string::npos) continue;
+        std::ofstream(work / (cell + ".v")) << aliasDelayed(slurp(e.path()));
+        sources.push_back((work / (cell + ".v")).string());
+    }
     sources.push_back((work / "netlist.v").string());
     return true;
 }
@@ -1020,6 +1371,7 @@ FirmwareSimResult runFirmware(const FirmwareSimConfig& cfg, const RtlFlowTools& 
     if (!tool(tools.iverilog, args)) return fail("firmware sim: iverilog " + res.error);
     std::string out;
     if (!tool(tools.vvp, {"-n", (work / "sim.vvp").string()}, &out)) return fail("firmware sim: vvp " + res.error);
+    if (out.find("SDF ERROR") != std::string::npos) return fail("firmware sim: Icarus could not read all of the layout's delays (design.sdf)");
     std::stringstream lines(out);
     for (std::string line; std::getline(lines, line);) {
         if (line.rfind("UART ", 0) == 0) res.uart += (char)std::atoi(line.c_str() + 5);
@@ -1045,7 +1397,10 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     if (cfg.testbench.empty()) return finish("testbench: no testbench files");
     if (!(cfg.timeLimitNs > 0)) return finish("testbench: the time limit must be > 0");
     if (cfg.passPattern.empty()) return finish("testbench: a pass pattern is required, so that a testbench that says nothing does not pass");
-    if (tools.iverilog.empty() || tools.vvp.empty()) return finish("testbench: missing Icarus Verilog (iverilog, vvp)");
+    const bool gate = cfg.rtl.empty(), verilator = cfg.verilator || cfg.coverage;
+    if (verilator && gate) return finish("testbench: Verilator runs the RTL: the routed netlist's delays need Icarus");
+    if (verilator && tools.verilator.empty()) return finish("testbench: missing Verilator (verilator), which runs the RTL and counts its coverage");
+    if (!verilator && (tools.iverilog.empty() || tools.vvp.empty())) return finish("testbench: missing Icarus Verilog (iverilog, vvp)");
     for (const auto& d : cfg.defines)
         if (d.find_first_of(" \n\t;") != std::string::npos) return finish("testbench: define '" + d + "' has a space or separator");
     const fs::path work = fs::absolute(cfg.workDir);
@@ -1055,7 +1410,6 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
 
     std::vector<std::string> sources;
     std::vector<std::pair<std::string, std::string>> delays;  // SDF files, and the instance under the design each is of
-    const bool gate = cfg.rtl.empty();
     if (gate) {
         const flow::Platform* pdk = flow::findPlatform(cfg.platform);
         if (!pdk) return finish("testbench: unknown platform '" + cfg.platform + "' (known: " + flow::knownPlatforms() + ")");
@@ -1074,23 +1428,42 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     }
     // A second top module beside the testbench: it records every signal, annotates the layout's delays and ends a run that
     // never finishes on its own
+    std::string atRest;
+    if (gate) for (const auto& p : cfg.atRest) atRest += "    if (" + cfg.dut + "." + p + " === 1'bz) force " + cfg.dut + "." + p + " = 1'b0;\n";
     std::ofstream(work / "harness.v") << "`timescale 1ns/1ps\nmodule openvlsi_harness;\n  initial begin\n"
                                          "    $dumpfile(\"dump.vcd\");\n    $dumpvars(0, " << cfg.top << ");\n"
-                                      << annotations(delays, cfg.dut, "")
-                                      << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n";
+                                      << annotations(delays, cfg.dut, "") << atRest
+                                      << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n"
+                                      << (verilator ? "bind " + cfg.top + " openvlsi_harness openvlsi_harness();\n" : "");  // it takes one top module
     std::vector<std::string> args{"-g2012", "-s", cfg.top, "-s", "openvlsi_harness", "-o", (work / "sim.vvp").string()};
+    fs::path built;  // tens of megabytes for one run; make cannot work under a path with a space, which a workspace may have
+    struct Remove { fs::path& dir; ~Remove() { std::error_code ignored; if (!dir.empty()) fs::remove_all(dir, ignored); } } removeBuilt{built};
+    if (verilator) {
+        std::string made = (fs::temp_directory_path() / "openvlsi-verilator-XXXXXX").string();
+        if (!mkdtemp(made.data())) return finish("testbench: cannot make a directory in " + fs::temp_directory_path().string());
+        built = made;
+        args = {"--binary", "--timing", "--trace-vcd", "--timescale", "1ns/1ps", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-Wno-BADVLTPRAGMA", "-j", "0", "--top-module", cfg.top, "--Mdir", built.string(), "-o", "sim"};
+    }
+    if (cfg.coverage) args.insert(args.begin(), "--coverage");
     if (gate) args.insert(args.begin(), "-gspecify");
     for (const auto& d : cfg.defines) args.push_back("-D" + d);
     args.push_back((work / "harness.v").string());
-    args.insert(args.end(), cfg.testbench.begin(), cfg.testbench.end());
+    const auto theirs = [&](const std::string& f) {  // a macro's model that the gate level brings itself
+        return gate && std::any_of(sources.begin(), sources.end(), [&](const std::string& s) { return fs::path(s).filename() == fs::path(f).filename() && f.find("/platforms/") != std::string::npos; });
+    };
+    std::copy_if(cfg.testbench.begin(), cfg.testbench.end(), std::back_inserter(args), [&](const std::string& f) { return !theirs(f); });
     args.insert(args.end(), sources.begin(), sources.end());
     std::string why;
-    if (!run(tools, work, tools.iverilog, args, cancel, why, nullptr, lines)) return finish("the testbench or design does not compile: " + why);
+    if (!run(tools, work, verilator ? tools.verilator : tools.iverilog, args, cancel, why, nullptr, lines)) return finish("the testbench or design does not compile: " + why);
     res.ran = true;
     std::string out;
-    if (!run(tools, work, tools.vvp, {"-n", (work / "sim.vvp").string()}, cancel, why, &out, lines)) return finish("vvp: " + why);
+    const bool ended = verilator ? run(tools, work, (built / "sim").string(), {}, cancel, why, &out, lines) : run(tools, work, tools.vvp, {"-n", (work / "sim.vvp").string()}, cancel, why, &out, lines);
+    std::smatch broken;  // a failed assertion stops Verilator's program
+    if (verilator && std::regex_search(out, broken, std::regex(R"(%Error: (\S+): Assertion failed in ([^:\s]+))"))) return finish("the assertion " + broken[2].str() + " failed (" + fs::path(broken[1].str()).filename().string() + ")");
+    if (!ended) return finish((verilator ? "Verilator's simulation: " : "vvp: ") + why);
     res.output = out;
     res.vcd = (work / "dump.vcd").string();
+    if (out.find("SDF ERROR") != std::string::npos) return finish("Icarus could not read all of the layout's delays (design.sdf): the run says nothing about its timing");
     if (out.find("OPENVLSI_TIME_LIMIT") != std::string::npos) return finish("it reached the time limit of " + std::to_string(cfg.timeLimitNs) + " ns without finishing");
     static const std::regex bad(R"((^|\n)\s*(FATAL|FAIL|ERROR)\b)");
     if (std::regex_search(out, bad)) return finish("the testbench reported a failure");
