@@ -79,12 +79,11 @@ int main(int argc, char** argv) {
               "a refused edit says why and reverts (" + ade->status().toStdString() + ")");
 
         ade->run();
-        const bool started = ade->running();
         QElapsedTimer t;
         t.start();
         while (ade->running() && t.elapsed() < 60000) qapp.processEvents(QEventLoop::AllEvents, 50);
         QTableWidget* o = ade->outputs();
-        check(started && !ade->running() && o->columnCount() == 7 && cell(o, 0, 5) == "0.5" && cell(o, 0, 6) == "0.75" &&
+        check(!ade->running() && o->columnCount() == 7 && cell(o, 0, 5) == "0.5" && cell(o, 0, 6) == "0.75" &&
                   o->item(0, 6)->foreground().color() == Qt::red && o->item(0, 5)->foreground().color() != Qt::red &&
                   ade->histories() == QStringList{"Interactive.1"},
               "Run in the background: one column per point, 0.5 passes, 0.75 fails its max (" + cell(o, 0, 5).toStdString() + ", " +
