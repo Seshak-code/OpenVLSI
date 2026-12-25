@@ -13,6 +13,7 @@ Steps:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,6 +104,102 @@ class Mcp:
             return text
 
 
+GCD3 = """// The greatest common divisor of three numbers: one gcd block's result, with the third number, into another
+module gcd3 (input clk, input reset, input [15:0] a, input [15:0] b, input [15:0] c, input start, output busy, output [15:0] y, output done);
+  reg [15:0] held;
+  reg waiting;
+  wire rdy1, rdy2, val1;
+  wire [15:0] mid;
+  gcd first  (.clk(clk), .reset(reset), .req_msg({a, b}), .req_val(start & ~waiting), .req_rdy(rdy1), .resp_msg(mid), .resp_val(val1), .resp_rdy(rdy2));
+  gcd second (.clk(clk), .reset(reset), .req_msg({mid, held}), .req_val(val1), .req_rdy(rdy2), .resp_msg(y), .resp_val(done), .resp_rdy(1'b1));
+  always @(posedge clk)
+    if (reset) waiting <= 1'b0;
+    else if (start & rdy1 & ~waiting) begin held <= c; waiting <= 1'b1; end
+    else if (done) waiting <= 1'b0;
+  assign busy = waiting;
+endmodule
+"""
+GCD3_TB = """`timescale 1ns/1ps
+module tb;
+  reg clk = 0, reset = 1, start = 0;
+  reg [15:0] a = 0, b = 0, c = 0;
+  wire busy, done;
+  wire [15:0] y;
+  integer errors = 0;
+  gcd3 dut (.clk(clk), .reset(reset), .a(a), .b(b), .c(c), .start(start), .busy(busy), .y(y), .done(done));
+  always #(`PERIOD / 2.0) clk = ~clk;
+  task check(input [15:0] p, input [15:0] q, input [15:0] r, input [15:0] expected);
+    integer waited;
+    begin
+      @(negedge clk); a = p; b = q; c = r; start = 1;
+      @(negedge clk); start = 0; waited = 0;
+      while (done !== 1'b1 && waited < 2000) begin @(negedge clk); waited = waited + 1; end
+      if (done !== 1'b1 || y !== expected) begin $display("mismatch: gcd(%0d, %0d, %0d) gave %0d, wanted %0d", p, q, r, y, expected); errors = errors + 1; end
+      repeat (3) @(negedge clk);
+    end
+  endtask
+  initial begin
+    repeat (5) @(negedge clk);
+    reset = 0;
+    check(12, 18, 27, 3);
+    check(1071, 462, 98, 7);
+    check(360, 840, 600, 120);
+    if (errors == 0) $display("PASS"); else $display("FAIL");
+    $finish;
+  end
+endmodule
+"""
+
+
+def step_blocks(m, a, gcd, work):
+    """Hierarchy: the design built as a block, and a design that places two: clean, timed, proven and simulated through them."""
+    print("A block, and a design that places two", flush=True)
+    block = m("flow_run", design="gcd_block", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=4.0, block=True)
+    rep = m("flow_report", run=block["run"])
+    base = os.path.join(block["dir"], "results", a.platform, "gcd_block", "base")
+    views = [f for f in ("gcd.lef", "gcd_slow.lib", "gcd_typ.lib", "gcd_fast.lib") if os.path.isfile(os.path.join(base, f))]
+    check(rep["clean"] and len(views) == 4, f"{block['run']}, built as a block, is clean {rep['not_clean']}, and has its outline and its timing at three corners: {views}")
+    top, tb = os.path.join(work, "gcd3.v"), os.path.join(work, "gcd3_tb.v")
+    open(top, "w").write(GCD3)
+    open(tb, "w").write(GCD3_TB)
+    args = dict(design="gcd3", top="gcd3", platform=a.platform, clock_period_ns=5.0)
+    plain = next((r["run"] for r in m("flow_list") if r["design"] != "gcd_block" and not r.get("block")), None)
+    def refused(**more):
+        try:
+            m("flow_run", verilog=[top], **more, **args)
+        except RuntimeError as e:
+            return str(e)
+        return ""
+    if plain:
+        check("not built as a block" in refused(blocks=[plain]), f"{plain}, not built as a block, cannot be placed as one")
+    # the block's own source is there too: what is placed is the block as built
+    chip = m("flow_run", verilog=[top, gcd], blocks=[block["run"]], **args)
+    rep = m("flow_report", run=chip["run"])
+    synth = next(s for s in rep["stages"] if s["stage"] == "synth")
+    check(rep["clean"], f"{chip['run']}: two blocks and the logic between them: timing met, DRC clean, LVS matched, no ERC finding {rep['not_clean']} {chip.get('error', '')}")
+    netlist = open(os.path.join(chip["dir"], "results", a.platform, "gcd3", "base", "6_final.v")).read()
+    check(len(re.findall(r"^ gcd \w+ \(", netlist, re.M)) == 2, "its netlist holds two gcd instances, not their cells")
+    t = m("timing_analyze", run=chip["run"])
+    libs = {c["corner"]: c["liberty"] for c in t["corners"]}
+    through = [p for p in t["setup"] if any(s["cell"] == "gcd" for s in p.get("steps", []))]
+    check(set(libs) == {"slow", "typ", "fast"} and all(f"gcd_{k}.lib" in v for k, v in libs.items()) and through,
+          f"timing at three corners reads the block's own at each; {len(through)} of its worst paths go through a block")
+    e = m("formal_equivalence", flow_run=chip["run"])
+    check(e["equivalent"] and e["points"] > 0, f"the routed netlist is proven to do what gcd3 says, the blocks by their pins: {e['points']} points {e['differ'][:2]}")
+    swapped = os.path.join(work, "gcd3_swapped.v")
+    at = netlist.index(" gcd second")
+    body = netlist[at:netlist.index(");", at)]
+    bits = re.search(r"\.req_msg\(\{(.*?)\}\)", body, re.S).group(1)
+    first, second, rest = bits.split(",", 2)
+    open(swapped, "w").write(netlist[:at] + body.replace(bits, ",".join([second, first, rest])) + netlist[at + len(body):])
+    wrong = m("formal_equivalence", flow_run=chip["run"], netlist=swapped)
+    check(not wrong["equivalent"] and wrong["differ"] == ["second.req_msg"], f"and with two wires into a block traded it is not: {wrong['differ']}")
+    good = m("test_run", name="gcd3", testbench=[tb], top="tb", dut="tb.dut", level="gate", flow_run=chip["run"], defines=["PERIOD=8.0"])
+    check(good["passed"], f"simulated with the layout's delays, the blocks' own inside them, it gives the right answers at 8 ns {good.get('error', '')}")
+    bad = m("test_run", name="gcd3", testbench=[tb], top="tb", dut="tb.dut", level="gate", flow_run=chip["run"], defines=["PERIOD=1.6"])
+    check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mcp", required=True)
@@ -115,6 +212,7 @@ def main():
     p.add_argument("--spice-ns", type=float, default=300.0)
     p.add_argument("--spice-fail-ns", type=float, default=18.0)
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
+    p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
     p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
@@ -309,6 +407,8 @@ def main():
     check(counts["place"]["shapes"] < counts["route"]["shapes"], f"routing adds its wires: place {counts['place']['shapes']} shapes, route {counts['route']['shapes']}")
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
+    if a.blocks:
+        step_blocks(m, a, gcd, work)
     if a.scan:
         print("Manufacturing test: the design with a scan chain, and patterns for its stuck-at faults", flush=True)
         scan = m("flow_run", design="gcd_scan", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, scan_chains=1)

@@ -1831,6 +1831,8 @@ Builds one design at every combination of the values in sweep, several runs at o
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `block` | boolean |  | as flow_run's |
+| `blocks` | array |  | as flow_run's |
 | `clock_period_ns` | number | yes | the clock's period in ns, where the sweep does not name it |
 | `clock_port` | string |  | the clock's port (default clk) |
 | `core_utilization` | number |  | as flow_run's (default 40) |
@@ -1900,6 +1902,8 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `block` | boolean |  | true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept |
+| `blocks` | array |  | finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module |
 | `clock_period_ns` | number | yes | the clock's period in ns, on every platform |
 | `clock_port` | string |  | the clock's port (default clk) |
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |

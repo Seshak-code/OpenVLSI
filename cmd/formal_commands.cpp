@@ -214,7 +214,9 @@ QJsonObject equivalence(const QJsonObject& a, RunRecord& job) {
         const std::string file = f.toString().toStdString(), text = slurp(file);
         gate += "read_liberty -lib " + quoted(file) + "\n";
         static const std::regex cell("\\bcell\\s*\\(\\s*\"?([A-Za-z_][A-Za-z0-9_$]*)\"?\\s*\\)");
-        for (std::sregex_iterator it(text.begin(), text.end(), cell), end; it != end; ++it) boxes.insert((*it)[1]);
+        for (std::sregex_iterator it(text.begin(), text.end(), cell), end; it != end; ++it)
+            if (boxes.insert((*it)[1]).second) gold += "delete =" + (*it)[1].str() + "\n";  // the RTL's own, whole or empty, gives way to the box the netlist has: the same pins on both sides
+        gold += "read_liberty -lib " + quoted(file) + "\n";
     }
     const std::string netlist = s(a, "netlist");
     if (!fs::is_regular_file(netlist)) throw std::invalid_argument("no netlist " + netlist);
@@ -534,7 +536,9 @@ void addFormalCommands(Registry& r) {
                    if (!a.contains("netlist")) a["netlist"] = q(routed.string());
                    QJsonArray liberty, macros = a["macros"].toArray();
                    for (const auto& f : pdk->liberty) liberty.append(q(flow::platformFile(*pdk, flowDir, f)));
-                   std::istringstream more(rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString());
+                   // its memories and its blocks (a run from before the flow listed them: those of its settings)
+                   for (const auto& f : flow::macrosOf(*pdk, (dir / "results" / s(rec, "platform") / design / "base").string()).liberty) macros.append(q(f));
+                   std::istringstream more(macros.isEmpty() ? rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString() : std::string());
                    for (std::string f; more >> f;) macros.append(q(f));
                    a["liberty"] = liberty;
                    a["macros"] = macros;

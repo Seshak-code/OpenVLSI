@@ -13,6 +13,9 @@
   - Layout: `layout_guard_ring` (Shift+G), `layout_chop` (Shift+S).
   - S-parameters: TreeSPICE `.sp` (its PR from `mac/sp`: merge it first), analogLib's `port`, ADE's `sp`, the calculator's `SP`/`YP`/`ZP`/`SPN`, a Smith chart;
     m2_gate step 9 (SG13G2 against ngspice to 1.4e-7), 40/40. `waveform_cursor`; the viewer's commands had never found a viewer once it was a tab (fixed).
+  - Matched pairs: `constraint_add` (Shift+M), drawn A B B A by `layout_generate` (`layout_pcell_pair`); m3_gate 92/92.
+  - LVS holds the top's pins to the schematic's by name (`flow::pinsByName`): the decks compare shape alone, so a pair with its inputs traded had matched.
+  - Hierarchy: `flow_run {block}` and `{blocks}`; a run's `6_macros.txt` (`flow::macrosOf`) says what else its timing, proof and gate-level test must read. m5_gate `--blocks` 8/8.
 - **Learned:**
   - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
   - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.
@@ -21,6 +24,8 @@
   - A flip-flop's leakage falls like 1/t: 100 ns reads double; it settles by 10 us.
   - ngspice steps `.sp` and `.noise` by exact decades but refits `.ac`'s: compare by frequency, not by index. Its noise figure's reference is the
     circuit's temperature (ours is 290 K, the definition): they agree at 16.85 C.
+  - ORFS's IHP config sets FILL_CONFIG after a design's: only make's `override` stands. A block must not fill the top metals its parent fills.
+  - IHP's NW.d reports a row end on a supply rail beside a macro by 0.14 nm: seat the macro so the cut ends on ground rails.
 - **Not run with real mouse events yet:** the new tabs and buttons (offscreen tests only).
 - **Next:** docs/rebuild.md, "Order".
 

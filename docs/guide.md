@@ -171,6 +171,15 @@ chains, so that a tester can load and read them all. Then **Test Patterns** on t
 
 A memory hides what is around it, as the scan neither sets nor reads its contents: the report counts those faults apart.
 
+## A design of blocks
+
+A large chip builds faster, and more surely, from blocks built on their own.
+
+1. Build each block as a run with **Build as a block** (`flow_run` with `block`). Its wires stop at Metal4 and its power grid at Metal5, leaving the top metals to the chip. The run keeps its outline and its timing at every corner.
+2. Build the design that uses them with their runs in **Blocks** (`blocks`: `uart/run.3 cpu/run.1`). Each is placed whole wherever the Verilog has an instance of its top module. Only clean runs are taken: around a block, DRC sees its shapes, but LVS sees only its pins.
+
+Timing reads each block's own at every corner; a gate-level test simulates each block's gates with its own layout's delays; `formal_equivalence` compares what goes into every block. Power is the exception: a block's is in its own run. A block must be at least 80 um each way, or the power grid over it may miss a supply. So far on IHP SG13G2 only.
+
 ## An analog design
 
 - **Schematic and symbol** (Design stage): the keys are Virtuoso's: I instance, W wire, L wire name, P pin, M move, Q properties, X check, Shift+E descend.

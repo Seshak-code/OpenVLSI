@@ -23,6 +23,78 @@ namespace fs = std::filesystem;
 
 namespace flow {
 
+namespace {
+// IHP's power grid for a block, after ORFS's i2c-gpio-expander: a ring and straps on Metal4 and Metal5, under the chip's top metals
+constexpr const char* kIhpBlockGrid = R"(add_global_connection -net {VDD} -pin_pattern {^VDD$} -power
+add_global_connection -net {VDD} -pin_pattern {^VDDPE$}
+add_global_connection -net {VDD} -pin_pattern {^VDDCE$}
+add_global_connection -net {VSS} -pin_pattern {^VSS$} -ground
+add_global_connection -net {VSS} -pin_pattern {^VSSE$}
+global_connect
+set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
+define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {Metal4 Metal5}
+add_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins
+add_pdn_ring -grid {grid} -layers {Metal4 Metal5} -widths {3.0} -spacings {2.0} -core_offsets {4.5}
+add_pdn_stripe -grid {grid} -layer {Metal4} -width {2.0} -pitch {40.0} -offset {10.0} -extend_to_core_ring
+add_pdn_stripe -grid {grid} -layer {Metal5} -width {2.0} -pitch {40.0} -offset {10.0} -extend_to_core_ring
+add_pdn_connect -grid {grid} -layers {Metal1 Metal4}
+add_pdn_connect -grid {grid} -layers {Metal4 Metal5}
+)";
+constexpr const char* kIhpOverBlocks = R"(source $::env(PLATFORM_DIR)/pdn.tcl
+define_pdn_grid -name {blocks} -voltage_domains {CORE} -macro -cells {BLOCKS} -grid_over_boundary
+add_pdn_connect -grid {blocks} -layers {Metal4 TopMetal1}
+add_pdn_connect -grid {blocks} -layers {Metal5 TopMetal1}
+)";
+// The rows cut around a block must end on ground rails above and below it: on a supply rail the N well turns a corner 0.31 um from a well tie,
+// which IHP's deck reports by a tenth of a nanometre (NW.d). A block moves by routing tracks, at most a row, to where both do.
+constexpr const char* kIhpSeat = R"(set block [ord::get_db_block]
+set dbu [$block getDbUnitsPerMicron]
+set halo [expr {2 * $dbu}]
+set row [lindex [$block getRows] 0]
+set height [[$row getSite] getHeight]
+set base [[$row getBBox] yMin]
+set ground [expr {[$row getOrient] eq "R0" ? 0 : 1}]
+set step [expr {round(0.42 * $dbu)}]
+foreach inst [$block getInsts] {
+  if { ![$inst isBlock] } { continue }
+  lassign [$inst getLocation] x y
+  set box [$inst getBBox]
+  set tall [expr {[$box yMax] - [$box yMin]}]
+  for {set k 0} {$k < 20} {incr k} {
+    set dy [expr {($k % 2 ? 1 : -1) * (($k + 1) / 2) * $step}]
+    set below [expr {int(floor(double($y + $dy - $halo - $base) / $height))}]
+    set above [expr {int(ceil(double($y + $dy + $tall + $halo - $base) / $height))}]
+    if { abs($below) % 2 == $ground && abs($above) % 2 == $ground } { break }
+  }
+  if { $k == 20 } { set dy 0 }
+  set was [$inst getPlacementStatus]
+  $inst setPlacementStatus PLACED
+  $inst setLocation $x [expr {$y + $dy}]
+  $inst setPlacementStatus $was
+  puts "seated [$inst getName]: moved [expr {double($dy) / $dbu}] um"
+}
+cut_rows -halo_width_x 2 -halo_width_y 2
+)";
+
+// A fill configuration (ORFS's fill.json) without these layers: each is an object under its name
+std::string withoutFill(std::string json, const std::vector<std::string>& layers) {
+    for (const auto& layer : layers) {
+        std::smatch key;
+        const bool there = std::regex_search(json, key, std::regex("\"" + layer + "\"\\s*:\\s*\\{"));
+        const size_t at = there ? (size_t)key.position(0) : 0;
+        if (!there) throw std::runtime_error("the platform's fill configuration has no layer " + layer);
+        size_t end = json.find('{', at);
+        for (int depth = 0; end < json.size(); ++end)
+            if ((json[end] == '{' && ++depth) || (json[end] == '}' && --depth == 0)) { if (!depth) break; }
+        size_t from = at;
+        if (const size_t next = json.find_first_not_of(" \t\r\n", end + 1); next != std::string::npos && json[next] == ',') end = next;
+        else from = json.rfind(',', at);  // the last one: the comma before it
+        json.erase(from, end - from + 1);
+    }
+    return json;
+}
+}  // namespace
+
 const std::vector<Platform>& platforms() {
     static const std::vector<Platform> all = {
         {"ihp-sg13g2", "1ns", 1.0, "drc/sg13g2_maximal.lydrc",
@@ -35,7 +107,8 @@ const std::vector<Platform>& platforms() {
          {{"slow", {"lib/sg13g2_stdcell_slow_1p08V_125C.lib"}}, {"typ", {"lib/sg13g2_stdcell_typ_1p20V_25C.lib"}}, {"fast", {"lib/sg13g2_stdcell_fast_1p32V_m40C.lib"}}},
          "lef/sg13g2_tech.lef",
          // its Liberty corners' conditions (sg13g2_stdcell_slow_1p08V_125C and so on) on the matching MOS sections
-         {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}},
+         {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
+         "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"}, 80},
         // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
         {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
          "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",
@@ -84,6 +157,29 @@ std::string knownPlatforms() {
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file) {
     if (file.rfind("~/", 0) == 0) return std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + file.substr(1);
     return (fs::path(flowDir) / "platforms" / p.name / file).string();
+}
+
+static std::string nominalCorner(const Platform& p) {
+    for (const auto& [name, files] : p.corners) if (files == p.liberty) return name;
+    return p.corners.empty() ? "typ" : p.corners.front().first;
+}
+
+Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner) {
+    Macros m;
+    const std::string wanted = corner.empty() ? nominalCorner(p) : corner;
+    std::ifstream in(fs::path(results) / "6_macros.txt");  // a run from before it was written: none known
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line);
+        std::string kind, first, second;
+        words >> kind >> first >> second;
+        if (kind == "liberty") m.liberty.push_back(first);
+        if (kind != "block") continue;
+        m.blocks.push_back({first, second});
+        const fs::path lib = fs::path(second) / (first + "_" + wanted + ".lib");
+        if (!fs::exists(lib)) throw std::runtime_error("the block " + first + " has no timing at " + wanted + ": " + lib.string());
+        m.liberty.push_back(lib.string());
+    }
+    return m;
 }
 
 std::string pinsByName(std::string deck) {
@@ -290,6 +386,23 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
     }
+    if (cfg.block || !cfg.blocks.empty()) {
+        const flow::Platform* p = flow::findPlatform(cfg.platform);
+        if (p && p->blockTop.empty()) return "RTL flow: no recipe for blocks on " + p->name + " yet";
+        for (const char* key : {"PDN_TCL", "TAPCELL_TCL", "MAX_ROUTING_LAYER", "FILL_CONFIG", "SYNTH_BLACKBOXES"})
+            if (cfg.settings.count(key)) return std::string("the flow setting ") + key + " is what blocks use";
+        std::set<std::string> cells;
+        for (const auto& b : cfg.blocks) {
+            if (!cells.insert(b.cell).second) return "RTL flow: two blocks are named " + b.cell;
+            if (b.cell == cfg.top) return "RTL flow: the design and a block of it are both named " + b.cell;
+            const std::string lef = slurp(fs::path(b.results) / (b.cell + ".lef"));
+            static const std::regex size(R"(SIZE\s+([\d.]+)\s+BY\s+([\d.]+))");
+            std::smatch m;
+            if (!std::regex_search(lef, m, size)) return "RTL flow: " + b.cell + " was not built as a block (no outline in " + b.results + "): flow_run with block";
+            if (p && std::min(std::stod(m[1]), std::stod(m[2])) < p->blockLeast)
+                return "RTL flow: the block " + b.cell + " is " + m[1].str() + " by " + m[2].str() + " um: under " + std::to_string((int)p->blockLeast) + " um the power grid over it may miss a supply";
+        }
+    }
     if (cfg.scanChains < 0 || cfg.scanChains > 64) return "RTL flow: 0 to 64 scan chains";
     if (cfg.scanChains)
         for (const char* key : {"POST_SYNTH_TCL", "GPL_TIMING_DRIVEN"})
@@ -443,7 +556,43 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
         // OpenROAD bfac054's timing-driven placement crashes on a netlist with chains
         mkFile << "export POST_SYNTH_TCL = " << (src / "scan.tcl").string() << "\nexport GPL_TIMING_DRIVEN = 0\n";
     }
-    for (const auto& [key, value] : cfg.settings) mkFile << "export " << key << " = " << value << "\n";
+    std::map<std::string, std::string> settings = cfg.settings;
+    const std::string userLibs = settings.count("ADDITIONAL_LIBS") ? settings["ADDITIONAL_LIBS"] : "";
+    try {
+        if (cfg.block) {
+            std::ofstream(src / "grid.tcl") << pdk.blockGrid;
+            std::ofstream(src / "fill.json") << flow::withoutFill(slurp(flow::platformFile(pdk, tools.flowDir, "fill.json")), pdk.chipMetals);
+            settings["PDN_TCL"] = (src / "grid.tcl").string();
+            settings["MAX_ROUTING_LAYER"] = pdk.blockTop;
+            // the platform's own file sets it after this one, and make lets an override stand
+            mkFile << "override FILL_CONFIG = " << (src / "fill.json").string() << "\nexport FILL_CONFIG\n";
+        }
+        if (!cfg.blocks.empty()) {
+            const auto add = [&](const char* key, const std::string& value) { settings[key] += (settings[key].empty() ? "" : " ") + value; };
+            std::string cells;
+            for (const auto& b : cfg.blocks) {
+                const fs::path from = b.results;
+                add("ADDITIONAL_LEFS", (from / (b.cell + ".lef")).string());
+                add("ADDITIONAL_LIBS", (from / (b.cell + "_" + flow::nominalCorner(pdk) + ".lib")).string());
+                add("ADDITIONAL_GDS", (from / "6_final.gds").string());
+                add("ADDITIONAL_CDL", (from / "6_lvs.cdl").string());
+                cells += (cells.empty() ? "" : " ") + b.cell;
+                // its source may be among this design's: the block as built is what is placed
+                const std::regex own("(^|\\s)module\\s+" + b.cell + "\\b");
+                for (const auto& v : cfg.verilog)
+                    if (std::regex_search(slurp(v), own)) { add("SYNTH_BLACKBOXES", b.cell); break; }
+            }
+            std::ofstream(src / "grid.tcl") << std::regex_replace(cfg.block ? pdk.blockGrid + pdk.gridOverBlocks : pdk.gridOverBlocks, std::regex("BLOCKS"), cells);
+            std::ofstream(src / "seat.tcl") << pdk.seatBlocks;
+            settings["PDN_TCL"] = (src / "grid.tcl").string();
+            settings["TAPCELL_TCL"] = (src / "seat.tcl").string();
+            settings.emplace("MACRO_PLACE_HALO", "10 10");  // room for the rows between them, not a channel of ORFS's 80 um
+            settings.emplace("RTLMP_MIN_CHANNEL_SIZE", "20 20");
+        }
+    } catch (const std::exception& e) {
+        return fail(std::string("RTL flow: ") + e.what());
+    }
+    for (const auto& [key, value] : settings) mkFile << "export " << key << " = " << value << "\n";
     mkFile.close();
 
     const std::string threads = std::to_string(cfg.threads > 0 ? cfg.threads : std::max(1, (int)std::thread::hardware_concurrency() - 2));
@@ -509,6 +658,22 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     pnr.routing.drcClean = pnr.routing.drcViolations == 0 && pnr.routing.antennaViolations == 0;
     pnr.success = fs::exists(res.gds);
     if (!pnr.success) return fail("RTL flow: no GDS was written");
+    {
+        std::ofstream list(results / "6_macros.txt");  // what flow::macrosOf reads
+        std::istringstream given(userLibs);
+        for (std::string f; given >> f;) list << "liberty " << f << "\n";
+        for (const auto& b : cfg.blocks) list << "block " << b.cell << " " << b.results << "\n";
+    }
+    if (cfg.block) {  // what a parent places: its outline, and its timing at every corner with its own clock tree and wires
+        std::string corners, unplaced;
+        for (const auto& [name, unused] : pdk.corners) corners += (corners.empty() ? "" : " ") + name;
+        if (!runTool(tools.make, {"-C", tools.flowDir, "DESIGN_CONFIG=" + mk.string(), "WORK_HOME=" + work.string(), "YOSYS_EXE=" + tools.yosys, "OPENROAD_EXE=" + tools.openroad,
+                                  "KLAYOUT_CMD=" + tools.klayout, "NUM_CORES=" + threads, "CORNERS=" + corners, "do-generate_abstract"}))
+            return fail("RTL flow: the block's outline and timing: " + res.error);
+        for (const auto& [name, unused] : pdk.corners)
+            if (!fs::exists(results / (cfg.top + "_" + name + ".lib"))) unplaced += " " + name;
+        if (!fs::exists(results / (cfg.top + ".lef")) || !unplaced.empty()) return fail("RTL flow: no outline or no timing was written for the block" + unplaced);
+    }
 
     // DRC: the platform's deck, read back from the report it writes
     if (stage) stage("DRC", 0.88);
@@ -544,7 +709,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     const fs::path cdl = results / "6_lvs.cdl", cdlTcl = results / "6_lvs_cdl.tcl";
     // A macro's netlist (an SRAM's, say) comes in the run's ADDITIONAL_CDL, as its LEF in ADDITIONAL_LEFS
     std::vector<std::string> masters{file(pdk.cdl)};
-    if (const auto more = cfg.settings.find("ADDITIONAL_CDL"); more != cfg.settings.end()) {
+    if (const auto more = settings.find("ADDITIONAL_CDL"); more != settings.end()) {
         std::istringstream words(more->second);
         for (std::string f; words >> f;) {
             if (!fs::is_regular_file(f)) return fail("RTL flow: ADDITIONAL_CDL names " + f + ", which is no file");
@@ -556,7 +721,24 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     std::ofstream(cdlTcl) << "read_db " << (results / "6_final.odb").string() << "\nwrite_cdl -include_fillers -masters {"
                           << list << "} " << cdl.string() << "\n";
     if (!runTool(tools.openroad, {"-no_init", "-exit", cdlTcl.string()})) return fail("RTL flow: CDL netlist " + res.error);
-    for (const auto& m : masters) std::ofstream(cdl, std::ios::app) << slurp(m);
+    // each circuit once: a block's netlist brings the standard cells' again
+    {
+        std::ofstream out(cdl, std::ios::app);
+        std::set<std::string> have;
+        for (const auto& m : masters) {
+            std::ifstream in(m);
+            bool skip = false;
+            for (std::string line; std::getline(in, line);) {
+                std::istringstream words(line);
+                std::string word, name;
+                words >> word >> name;
+                for (auto* w : {&word, &name}) for (auto& ch : *w) ch = (char)std::tolower((unsigned char)ch);
+                if (word == ".subckt") skip = !have.insert(name).second;
+                if (!skip) out << line << "\n";
+                if (word == ".ends") skip = false;
+            }
+        }
+    }
     // IHP's deck extracts an antenna cell's diodes in the parent (the cell's wells merge with
     // its row's), so the layout cell comes out empty, simplify purges it after align, and the
     // schematic's antenna instances are left without a counterpart. A copy of the deck
@@ -573,7 +755,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     // A macro of the run's (ADDITIONAL_LEFS: an SRAM, say) is compared by its pins: IHP's deck does not match an SRAM macro's own cells to
     // its CDL. Blanked on both sides before align (the schematic's reader upper-cases names), its pins kept through simplification.
     std::string black;
-    if (const auto lefs = cfg.settings.find("ADDITIONAL_LEFS"); lefs != cfg.settings.end()) {
+    if (const auto lefs = settings.find("ADDITIONAL_LEFS"); lefs != settings.end()) {
         std::istringstream files(lefs->second);
         for (std::string f; files >> f;) {
             std::ifstream lef(f);
@@ -652,31 +834,68 @@ double staMinPeriodNs(const std::string& results, const std::string& platform, c
     return 100.0 - std::stod(m[1]) * unit;
 }
 
+// The $sdf_annotate calls of a gate-level run (none for one of the RTL)
+static std::string annotations(const std::vector<std::pair<std::string, std::string>>& delays, const std::string& dut, const std::string& more) {
+    std::string out;
+    for (const auto& [file, under] : delays) out += "    $sdf_annotate(\"" + file + "\", " + dut + under + more + ");\n";
+    return out;
+}
+
 // Everything Icarus needs for the routed design: the cells with their specify blocks made plain, the netlist with plain names,
-// and design.sdf from OpenROAD with the routed design's parasitics, all in work. False with error.
+// and design.sdf (and block_<cell>.sdf for each block placed) from OpenROAD with the routed designs' parasitics, all in work. False with error.
 static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTools& tools, const fs::path& results, const fs::path& work,
                                const std::atomic<bool>* cancel, std::string& error, std::vector<std::string>& sources, const FlowLog& log,
-                               const std::string& corner = {}) {
+                               std::vector<std::pair<std::string, std::string>>& delays, const std::string& corner = {}) {
     const flow::Platform* pdk = &platform;
-    // SDF from the layout: OpenROAD with the routed design's global-route parasitics
     auto file = [&](const std::string& f) { return flow::platformFile(*pdk, tools.flowDir, f); };
-    std::ofstream sdfTcl(work / "sdf.tcl");
-    for (const auto& lib : flow::libertyFor(*pdk, corner)) sdfTcl << "read_liberty " << file(lib) << "\n";
-    sdfTcl << "read_db " << (results / "6_final.odb").string() << "\nread_sdc "
-                                    << (results / "6_final.sdc").string() << "\nsource " << file(pdk->setRC)
-                                    << "\nestimate_parasitics -global_routing\nwrite_sdf " << (work / "raw.sdf").string()
-                                    << "\nexit\n";
-    sdfTcl.close();
-    if (!run(tools, work, tools.openroad, {"-no_init", "-exit", (work / "sdf.tcl").string()}, cancel, error, nullptr, [&](const std::string& line) { if (log) log(line, false); })) {
-        error = "SDF " + error;
-        return false;
-    }
-    // Icarus splits escaped names on '.', so the netlist and the SDF get the same plain names;
-    // it ignores "min::max" delays, so they become min:max:max
-    const std::string sdf = slurp(work / "raw.sdf");
-    std::ofstream(work / "netlist.v") << plainNames(slurp(results / "6_final.v"));
-    std::ofstream(work / "design.sdf") << std::regex_replace(std::regex_replace(sdf, std::regex(R"(\\(.))"), "_"),
-                                                             std::regex(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), "($1:$2:$2)");
+    // A routed design, and each block it places once, whatever holds it: its netlist, and its delays with its own layout's parasitics
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> placed;  // a design's blocks: (cell, instance)
+    std::ofstream netlist(work / "netlist.v");
+    const std::function<bool(const std::string&, const fs::path&)> add = [&](const std::string& name, const fs::path& from) {
+        // SDF from the layout: OpenROAD with the routed design's global-route parasitics
+        const flow::Macros macros = flow::macrosOf(*pdk, from.string(), corner);
+        const fs::path tcl = work / (name + ".tcl"), raw = work / (name + ".raw.sdf");
+        std::ofstream sdfTcl(tcl);
+        for (const auto& lib : flow::libertyFor(*pdk, corner)) sdfTcl << "read_liberty " << file(lib) << "\n";
+        for (const auto& lib : macros.liberty) sdfTcl << "read_liberty " << lib << "\n";
+        sdfTcl << "read_db " << (from / "6_final.odb").string() << "\nread_sdc " << (from / "6_final.sdc").string() << "\nsource " << file(pdk->setRC)
+               << "\nestimate_parasitics -global_routing\nwrite_sdf " << raw.string() << "\nexit\n";
+        sdfTcl.close();
+        if (!run(tools, work, tools.openroad, {"-no_init", "-exit", tcl.string()}, cancel, error, nullptr, [&](const std::string& line) { if (log) log(line, false); })) {
+            error = "SDF " + error;
+            return false;
+        }
+        // Icarus splits escaped names on '.', so the netlist and the SDF get the same plain names;
+        // it ignores "min::max" delays, so they become min:max:max
+        std::string sdf = std::regex_replace(std::regex_replace(slurp(raw), std::regex(R"(\\(.))"), "_"), std::regex(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), "($1:$2:$2)");
+        const std::string text = plainNames(slurp(from / "6_final.v"));
+        netlist << text << "\n";
+        placed[name];
+        for (const auto& b : macros.blocks) {
+            // a block's cell-to-cell delays are its own file's: its summary in this one would count them twice
+            for (size_t at = 0; (at = sdf.find("(CELL", at)) != std::string::npos;) {
+                const size_t next = std::min(sdf.find("(CELL\n", at + 5), sdf.find("(CELL ", at + 5)), end = next == std::string::npos ? sdf.rfind(')') : next;
+                const std::string type = "(CELLTYPE \"" + b.cell + "\")";
+                if (const size_t is = sdf.find(type, at); is != std::string::npos && is < end) sdf.erase(at, end - at);
+                else at = end;
+                if (next == std::string::npos) break;
+            }
+            const std::regex instance("(^|\\s)" + b.cell + "\\s+([A-Za-z_][A-Za-z0-9_$]*)\\s*\\(");
+            for (std::sregex_iterator i(text.begin(), text.end(), instance), end; i != end; ++i) placed[name].push_back({b.cell, (*i)[2]});
+        }
+        std::ofstream(work / (name + ".sdf")) << sdf;
+        for (const auto& b : macros.blocks)
+            if (!placed.count("block_" + b.cell) && !add("block_" + b.cell, b.results)) return false;
+        return true;
+    };
+    if (!add("design", results)) return false;
+    netlist.close();
+    // each file with the instance it is of, under the design's own
+    const std::function<void(const std::string&, const std::string&)> annotate = [&](const std::string& name, const std::string& under) {
+        delays.push_back({name + ".sdf", under});
+        for (const auto& [cell, instance] : placed.at(name)) annotate("block_" + cell, under + "." + instance);
+    };
+    annotate("design", "");
     // IHP's flops clock on delayed_* copies of their pins, which only the timing checks drive
     // and Icarus does not run them: alias them. The specify blocks become plain pin-to-pin
     // paths, the shape of the SDF's IOPATHs (2.8x faster to annotate and run).
@@ -738,9 +957,10 @@ FirmwareSimResult runFirmware(const FirmwareSimConfig& cfg, const RtlFlowTools& 
         }
     }
     std::vector<std::string> sources;
+    std::vector<std::pair<std::string, std::string>> delays;  // SDF files, and the instance under the design each is of
     if (gate) {
         std::string why;
-        if (!prepareGateSources(*pdk, tools, results, work, cancel, why, sources, log)) return fail("firmware sim: " + why);
+        if (!prepareGateSources(*pdk, tools, results, work, cancel, why, sources, log, delays)) return fail("firmware sim: " + why);
     } else {
         sources = cfg.rtl;
     }
@@ -767,7 +987,7 @@ FirmwareSimResult runFirmware(const FirmwareSimConfig& cfg, const RtlFlowTools& 
            "    if (cycles > " << cfg.maxCycles << ") begin $display(\"TIMEOUT\"); $finish; end\n"
            "  end\n"
            "  initial begin\n"
-        << (gate ? "    $sdf_annotate(\"design.sdf\", dut, , \"sdf.log\", \"MAXIMUM\");\n" : "")
+        << annotations(delays, "dut", ", , \"sdf.log\", \"MAXIMUM\"")
         << "    #" << 2.25 * cfg.clockPeriodNs << " reset = 0;\n  end\nendmodule\n";
     std::vector<std::string> args{"-g2012", "-o", (work / "sim.vvp").string(), (work / "tb.v").string()};
     if (gate) args.insert(args.begin(), "-gspecify");
@@ -809,6 +1029,7 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     const auto lines = [&](const std::string& line) { if (log) log(line, false); };
 
     std::vector<std::string> sources;
+    std::vector<std::pair<std::string, std::string>> delays;  // SDF files, and the instance under the design each is of
     const bool gate = cfg.rtl.empty();
     if (gate) {
         const flow::Platform* pdk = flow::findPlatform(cfg.platform);
@@ -819,7 +1040,7 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
         if (!fs::exists(fs::path(cfg.results) / "6_final.v")) return finish("testbench: no routed netlist in " + cfg.results);
         std::string why;
         try {
-            if (!prepareGateSources(*pdk, tools, cfg.results, work, cancel, why, sources, log, cfg.corner)) return finish("testbench: " + why);
+            if (!prepareGateSources(*pdk, tools, cfg.results, work, cancel, why, sources, log, delays, cfg.corner)) return finish("testbench: " + why);
         } catch (const std::invalid_argument& e) {
             return finish(std::string("testbench: ") + e.what());
         }
@@ -830,7 +1051,7 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     // never finishes on its own
     std::ofstream(work / "harness.v") << "`timescale 1ns/1ps\nmodule openvlsi_harness;\n  initial begin\n"
                                          "    $dumpfile(\"dump.vcd\");\n    $dumpvars(0, " << cfg.top << ");\n"
-                                      << (gate ? "    $sdf_annotate(\"design.sdf\", " + cfg.dut + ");\n" : std::string())
+                                      << annotations(delays, cfg.dut, "")
                                       << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n";
     std::vector<std::string> args{"-g2012", "-s", cfg.top, "-s", "openvlsi_harness", "-o", (work / "sim.vvp").string()};
     if (gate) args.insert(args.begin(), "-gspecify");

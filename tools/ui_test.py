@@ -511,6 +511,13 @@ def run(ov, hands, gpu, work):
         hands.type("PLACE_DENSITY")
         hands.press("button", text="Run")
         check("Explore is NAME=value" in ov.ui_locate(kind="field", text="Error").get("text", "") and ov.flow_explore_list() == [], "New run's Explore field says how to write a sweep, and starts nothing it cannot read")
+        hands.press("field", text="Explore")
+        hands.key("Ctrl+A")
+        hands.key("Backspace")
+        hands.press("field", text="Blocks")
+        hands.type("x1/run.9")
+        hands.press("button", text="Run")
+        check("no implementation run 'x1/run.9'" in ov.ui_locate(kind="field", text="Error").get("text", "") and ov.flow_list() == [], f"and its Blocks field refuses a run that is not there: {ov.ui_locate(kind='field', text='Error').get('text', '')!r}")
         hands.press("button", text="Cancel")
         for title in ("proof properties.1", "proof.v"):
             hands.press("tab_close", text=title)

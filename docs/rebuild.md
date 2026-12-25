@@ -377,7 +377,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Verisium, SimVision | Waveforms, cross-probe | Driver/load tracing, schematic from RTL |
 | Palladium, Protium | — | Out of scope: emulation hardware |
 | Genus, Joules | Yosys through ORFS, any ORFS setting; power at every stage, and a routed design's with a gate-level test's activity at its clock (`power_analyze`) | Clock gating and retiming knobs |
-| Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring | Interactive floorplan and power planning, ECO |
+| Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring; hierarchy (a run built as a block, placed whole by others, through timing, LVS, proof and simulation) | Interactive floorplan and power planning, ECO |
 | Modus | Scan chains (`flow_run`'s `scan_chains`, OpenROAD's); stuck-at patterns (`dft_patterns`): random, PODEM, then SAT, every fault shown or proven untestable; chain and reset tests; checked on the routed netlist in Icarus, faults forced (gcd 98.7 %, 81 patterns; RV32I 20,534 faults in 5 s) | Transition and bridging faults, compression, memory BIST, STIL, chains ordered by place |
 | Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once) | AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
 | Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |

@@ -26,6 +26,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QCheckBox>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
@@ -469,6 +470,13 @@ public:
         scan_->setAccessibleName("Scan chains");
         scan_->setToolTip("Scan registers in this many chains, so that the finished chips can be tested (Test Patterns)");
         form->addRow("Scan chains", scan_);
+        block_ = new QCheckBox("Build as a block, for other runs to place", this);
+        block_->setAccessibleName("Build as a block");
+        block_->setToolTip("Its wires, power grid and fill leave the top metals to the chip that places it");
+        form->addRow("", block_);
+        blocks_ = new QLineEdit(this);
+        blocks_->setPlaceholderText("runs built as blocks, to place where the Verilog has their modules: gcd/run.1 uart/run.3");
+        form->addRow("Blocks", blocks_);
         settings_ = new QLineEdit(this);
         settings_->setPlaceholderText("more ORFS settings: PLACE_DENSITY=0.6 CORE_ASPECT_RATIO=1");
         form->addRow("Settings", settings_);
@@ -477,7 +485,7 @@ public:
         sweep_->setToolTip("Lists of values: a run at every combination, side by side (flow_explore). They replace the clock period and utilization above.");
         form->addRow("Explore", sweep_);
         for (auto [w, n] : std::initializer_list<std::pair<QWidget*, const char*>>{{design_, "Design"}, {top_, "Top module"}, {platform_, "Platform"}, {clock_, "Clock period"},
-                                                                                {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}, {sweep_, "Explore"}})
+                                                                                {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}, {sweep_, "Explore"}, {blocks_, "Blocks"}})
             w->setAccessibleName(n);
         error_ = new QLabel(this);
         error_->setWordWrap(true);
@@ -522,6 +530,8 @@ private:
                          {"clock_port", port_->text()}, {"core_utilization", util_->value()}, {"wait", false}};
         if (!settings.isEmpty()) args["settings"] = settings;
         if (scan_->value()) args["scan_chains"] = scan_->value();
+        if (block_->isChecked()) args["block"] = true;
+        if (const QStringList blocks = blocks_->text().split(' ', Qt::SkipEmptyParts); !blocks.isEmpty()) args["blocks"] = QJsonArray::fromStringList(blocks);
         QJsonObject sweep;
         for (const QString& one : sweep_->text().split(' ', Qt::SkipEmptyParts)) {
             const QString name = one.section('=', 0, 0);
@@ -557,6 +567,8 @@ private:
     QDoubleSpinBox* clock_;
     QDoubleSpinBox* util_;
     QSpinBox* scan_;
+    QCheckBox* block_;
+    QLineEdit* blocks_;
     QListWidget* files_;
     QLabel* error_;
 };

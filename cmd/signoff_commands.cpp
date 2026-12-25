@@ -79,6 +79,7 @@ Run runOf(Context& c, const QJsonObject& a) {
 std::string loadDesign(const Run& r, const RtlFlowTools& tools, bool* spef, const std::string& corner = {}, const fs::path& sdc = {}, const fs::path& parasitics = {}) {
     std::ostringstream t;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) t << "read_liberty " << flow::platformFile(*r.pdk, tools.flowDir, lib) << "\n";
+    for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) t << "read_liberty " << lib << "\n";  // else a path into a macro is no path
     t << "read_db " << (r.results / "6_final.odb").string() << "\nread_sdc {" << (sdc.empty() ? r.results / "6_final.sdc" : sdc).string() << "}\nsource "
       << flow::platformFile(*r.pdk, tools.flowDir, r.pdk->setRC) << "\n";
     *spef = fs::exists(r.results / "6_final.spef");
@@ -203,6 +204,7 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
     if (setup.isEmpty() || hold.isEmpty()) throw std::runtime_error(label + ": OpenSTA reported no paths");
     QJsonArray libs;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) libs.append(q(fs::path(lib).filename().string()));
+    for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) libs.append(q(fs::path(lib).filename().string()));
     return {{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}}, {"ocv", QJsonObject{{"early", view.early}, {"late", view.late}}},
             {"wns_ns", wm.captured(1).toDouble() * unit}, {"tns_ns", tm.captured(1).toDouble() * unit}, {"clocks", clocks},
             {"setup_slack_ns", setup[0].toObject()["slack_ns"]}, {"hold_slack_ns", hold[0].toObject()["slack_ns"]},
@@ -510,6 +512,11 @@ void analyzePower(const Run& r, double supply, const Activity& activity, const s
             if (limits.wire.empty()) o["em_note"] = q(r.pdk->name + "'s technology file gives no current limits");
             else o["em"] = electromigration(currents, dir / (std::string("shapes_") + net + ".txt"), limits);
             nets.append(o);
+        }
+        if (const auto blocks = flow::macrosOf(*r.pdk, r.results.string(), corner).blocks; !blocks.empty()) {
+            QStringList names;
+            for (const auto& b : blocks) names << q(b.cell);
+            out["blocks_note"] = "what the blocks burn inside is not in these figures (" + names.join(", ") + "): analyze each block's own run";
         }
         out["nets"] = nets;
     } catch (const std::exception& e) {

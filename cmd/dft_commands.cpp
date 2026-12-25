@@ -193,8 +193,10 @@ void addDftCommands(Registry& r) {
                    if (!std::regex_match(s(a, k), plain)) throw std::invalid_argument(std::string(k) + " is an input's plain name");
                QJsonArray liberty;
                for (const auto& f : pdk->liberty) liberty.append(q(flow::platformFile(*pdk, flowDir, f)));
-               std::istringstream more(rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString());
                QJsonArray macros;
+               // its memories and its blocks (a run from before the flow listed them: those of its settings)
+               for (const auto& f : flow::macrosOf(*pdk, (dir / "results" / s(rec, "platform") / design / "base").string()).liberty) macros.append(q(f));
+               std::istringstream more(macros.isEmpty() ? rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString() : std::string());
                for (std::string f; more >> f;) macros.append(q(f));
                a["liberty"] = liberty;
                a["macros"] = macros;
