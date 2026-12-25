@@ -2119,7 +2119,7 @@ The pattern runs on disk, per design: each one's run, the implementation run it 
 
 ### `dft_patterns`
 
-Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
+Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, a testbench with its vectors, and the same test as STIL (IEEE 1450), which testers read.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

@@ -1393,4 +1393,120 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
     return out;
 }
 
+std::string stil(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, double periodNs) {
+    size_t longest = 0;
+    for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
+    std::vector<size_t> pins;  // the inputs but the clock
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (c.inputs[k] != c.clock) pins.push_back(k);
+    const auto quoted = [](const std::string& name) { return "\"" + name + "\""; };
+    const auto input = [&](int net) { return quoted(c.inputName.at(net)); };
+    const auto output = [&](int k) { return quoted(c.outputName.at(k)); };
+    const auto expected = [](int8_t v) { return v < 0 ? 'X' : v ? 'H' : 'L'; };
+    const std::string clock = input(c.clock), enable = input(c.scanEnable), idle = c.registers[0].clockRises ? "0" : "1", unseen(c.outputs.size(), 'X');
+    std::ostringstream o;
+    o << "STIL 1.0;\nHeader {\n  Title \"Scan patterns for " << top << "\";\n  Source \"OpenVLSI\";\n}\nSignals {\n";
+    for (const int n : c.inputs) {
+        const bool scan = std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& ch) { return ch.in == n; });
+        o << "  " << input(n) << " In" << (scan ? " { ScanIn; }\n" : ";\n");
+    }
+    for (size_t k = 0; k < c.outputs.size(); ++k) {
+        const bool scan = std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& ch) { return ch.out == int(k); });
+        o << "  " << output(int(k)) << " Out" << (scan ? " { ScanOut; }\n" : ";\n");
+    }
+    o << "}\nSignalGroups {\n  \"_pi\" = '";
+    for (size_t k = 0; k < pins.size(); ++k) o << (k ? " + " : "") << input(c.inputs[pins[k]]);
+    o << "';\n  \"_po\" = '";
+    for (size_t k = 0; k < c.outputs.size(); ++k) o << (k ? " + " : "") << output(int(k));
+    o << "';\n}\nTiming {\n";
+    // inputs change at the start of a cycle, outputs are looked at before the clock's edge
+    const auto table = [&](const char* name, double period, double look, double lead, double trail) {
+        const char *off = c.registers[0].clockRises ? "D" : "U", *on = c.registers[0].clockRises ? "U" : "D";
+        o << "  WaveformTable \"" << name << "\" {\n    Period '" << period << "ns';\n    Waveforms {\n      \"_pi\" { 01 { '0ns' D/U; } }\n      " << clock << " { 01 { '0ns' D/U; } P { '0ns' " << off << "; '" << lead << "ns' " << on << "; '" << trail << "ns' " << off
+          << "; } }\n      \"_po\" { LHX { '0ns' X; '" << look << "ns' L/H/X; } }\n    }\n  }\n";
+    };
+    table("scan", 100, 40, 50, 75);
+    if (periodNs > 0) table("at_speed", periodNs, periodNs / 8, periodNs / 4, periodNs * 3 / 4);
+    o << "}\nScanStructures {\n";
+    for (size_t k = 0; k < c.chains.size(); ++k) {
+        const auto& ch = c.chains[k];
+        o << "  ScanChain \"chain" << k << "\" {\n    ScanLength " << ch.registers.size() << ";\n    ScanIn " << input(ch.in) << ";\n    ScanOut " << output(ch.out) << ";\n    ScanMasterClock " << clock << ";\n    ScanCells";
+        bool was = false;  // a ! where what is shifted is inverted on the way
+        for (size_t r = 0; r < ch.registers.size(); ++r) {
+            o << "\n     " << (ch.inverted[r] != was ? " !" : "") << " " << quoted(c.registers[size_t(ch.registers[r])].instance);
+            was = ch.inverted[r];
+        }
+        o << (ch.outInverted ? "\n      !" : "") << ";\n  }\n";
+    }
+    o << "}\nPatternBurst \"test\" { PatList { \"patterns\"; } }\nPatternExec { PatternBurst \"test\"; }\nProcedures {\n  \"load_unload\" {\n    W \"scan\";\n    V { " << enable << " = " << c.scanEnableHigh << "; " << clock << " = " << idle << "; \"_po\" = " << unseen
+      << "; }\n    Shift { V { " << clock << " = P;";
+    for (const auto& ch : c.chains) o << " " << input(ch.in) << " = #; " << output(ch.out) << " = #;";
+    o << " } }\n  }\n}\nPattern \"patterns\" {\n  W \"scan\";\n";
+
+    std::vector<int8_t> quiet(c.inputs.size(), 0);  // the inputs while only the chains and resets are tested
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (const auto it = c.held.find(c.inputs[k]); it != c.held.end()) quiet[k] = it->second;
+    const auto vector = [&](const std::vector<int8_t>& in, const std::string& out, const std::string& tick) {
+        o << "  V { \"_pi\" = ";
+        for (const size_t k : pins) o << char('0' + in[k]);
+        o << "; \"_po\" = " << out << "; " << clock << " = " << tick << "; }\n";
+    };
+    const size_t R = c.registers.size();
+    std::vector<int8_t> held(R, -1);  // what the registers hold now, as far as it is known: what the next load finds
+    const auto load = [&](const std::vector<int8_t>& state) {
+        o << "  Call \"load_unload\" {";
+        for (const auto& ch : c.chains) {
+            const size_t L = ch.registers.size();
+            std::string in(longest - L, '0'), out;  // the last register's first, both ways
+            for (size_t k = L; k-- > 0;) {
+                const size_t r = size_t(ch.registers[k]);
+                in += char('0' + (state[r] ^ int(ch.inverted[k])));
+                const bool away = ch.inverted.back() != ch.inverted[k] != ch.outInverted;
+                out += expected(held[r] < 0 ? held[r] : int8_t(held[r] ^ int(away)));
+            }
+            o << " " << input(ch.in) << " = " << in << "; " << output(ch.out) << " = " << out << std::string(longest - L, 'X') << ";";
+        }
+        o << " }\n";
+        held = state;
+    };
+    const auto each = [&](const std::function<int(size_t)>& of) {
+        std::vector<int8_t> v(R);
+        for (size_t k = 0; k < R; ++k) v[k] = int8_t(of(k));
+        return v;
+    };
+    vector(quiet, unseen, idle);
+    o << "  Ann {* the chains alone: what goes in comes out *}\n";
+    load(each([](size_t k) { return int(k / 2 % 2); }));
+    load(each([](size_t k) { return int(1 - k / 2 % 2); }));
+    std::vector<int8_t> reset = quiet;
+    for (size_t k = 0; k < c.inputs.size(); ++k)
+        if (c.held.count(c.inputs[k]) && c.inputs[k] != c.scanEnable) reset[k] = !reset[k];
+    if (reset != quiet) {
+        o << "  Ann {* the resets: every register they set or clear, from the other value *}\n";
+        load(each([&](size_t k) { return c.registers[k].resetsTo == 1 ? 0 : 1; }));
+        vector(quiet, unseen, idle);
+        vector(reset, unseen, idle);
+        vector(quiet, unseen, idle);
+        held = each([&](size_t k) { return c.registers[k].resetsTo < 0 ? 1 : c.registers[k].resetsTo; });
+    }
+    for (size_t n = 0; n < patterns.size(); ++n) {
+        const Pattern& p = patterns[n];
+        o << "  Ann {* pattern " << n << " *}\n";
+        load(p.state);
+        std::string out;
+        for (const int8_t v : p.outputs) out += expected(v);
+        if (periodNs > 0) {
+            vector(p.inputs, out, idle);
+            o << "  W \"at_speed\";\n  V { " << clock << " = P; \"_po\" = " << unseen << "; }\n  V { " << clock << " = P; }\n  W \"scan\";\n";
+        } else {
+            vector(p.inputs, out, "P");
+        }
+        held = p.capture;
+    }
+    o << "  Ann {* what the last one captured *}\n";
+    load(std::vector<int8_t>(R, 0));
+    o << "}\n";
+    return o.str();
+}
+
 }  // namespace dft

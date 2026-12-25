@@ -119,5 +119,7 @@ struct Bench {
     std::string verilog, patterns;  // patterns: for $readmemb, as patterns.mem
 };
 Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault = nullptr, double periodNs = 0);
+// The same test, chains and resets first, as testers read it: STIL (IEEE 1450). The scan runs at 10 MHz; with periodNs, launch and capture are that far apart
+std::string stil(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, double periodNs = 0);
 
 }  // namespace dft

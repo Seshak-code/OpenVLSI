@@ -16,6 +16,7 @@
   - `flow_floorplan`, `flow_run {die_um, macros}`, a run's Floorplan tab (`floorplan_view`, `floorplan_view_change`). `power_analyze {package}`: the bond wires' R and L.
   - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
     characterization step (its scan-enable check restated).
+  - `patterns.stil` (`dft::stil`), played on the netlist by `tools/stil_play.py` in m5_gate. m7_gate cells, chip, rv32i 32/32.
   - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
 - **Learned:**
   - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
@@ -25,7 +26,7 @@
   - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
   - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
 - **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core loses 161 mV for a moment at a clock buffer by the model (110 with clock gates; static: 0.6 mV): worth a look with the owner.
-- **Next:** docs/rebuild.md, "Order"; STIL; matched groups in two rows.
+- **Next:** docs/rebuild.md, "Order"; matched groups in two rows; bridging faults; AOCV.
 
 ---
 

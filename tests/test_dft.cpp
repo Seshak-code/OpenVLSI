@@ -312,6 +312,34 @@ int main() {
     check(slowFaults > 1500 && shownSlow > 600 && shownSlow < slowFaults, std::to_string(slowFaults) + " slow rises and falls, " + std::to_string(shownSlow) + " of which some pattern shows, with " + std::to_string(slowPatterns) + " patterns");
     check(!falsely && !overlooked && !badly, "each is shown exactly when it can be, by the definition (" + std::to_string(falsely) + ", " + std::to_string(overlooked) + ", " + std::to_string(badly) + ")");
 
+    // As a tester reads it (tools/stil_play.py runs such files on a chip): a load per pattern, one before and after for the chain, the resets', and the last capture; a ! per inversion
+    {
+        int inverting = 0;
+        bool right = true;
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            const dft::Circuit c = dft::readCircuit(randomDesign(seed, 4, 4, 14, seed % 3 == 0, false).json(), "top", {lib}, "clk", "se");
+            dft::Pattern p;
+            for (const int n : c.inputs) p.inputs.push_back(c.held.count(n) ? c.held.at(n) : 0);
+            p.state = {1, 0, 1, 1};
+            dft::expect(c, p);
+            const std::string t = dft::stil(c, {p}, "top");
+            const auto& ch = c.chains[0];
+            const size_t from = t.find("ScanCells"), cells = t.find(';', from), call = t.find("Call", t.find("pattern 0")), data = t.find(" = ", call) + 3;
+            bool flip = false;
+            size_t k = 0;
+            std::string wanted(4, '?');  // read back from the cells' list
+            for (size_t at = from; at < cells && k < 4; ++at) {
+                if (t[at] == '!') flip = !flip, ++inverting;
+                if (t[at] == '"') wanted[3 - k] = char('0' + (p.state[size_t(ch.registers[k])] ^ int(flip))), at = t.find('"', at + 1), ++k;
+            }
+            size_t calls = 0;
+            for (size_t at = 0; (at = t.find("Call ", at)) != std::string::npos; ++at) ++calls;
+            const bool resets = t.find("the resets") != std::string::npos;
+            right = right && t.substr(data, 4) == wanted && calls == size_t(resets ? 5 : 4) && t.rfind("STIL 1.0;", 0) == 0;
+        }
+        check(right && inverting > 0, "the STIL loads each register through the chain's " + std::to_string(inverting) + " inversions");
+    }
+
     // what is refused
     const auto refused = [&](const std::function<void(Builder&)>& change, const char* why) {
         Builder b = randomDesign(1, 4, 4, 14);

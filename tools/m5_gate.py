@@ -201,6 +201,16 @@ def step_blocks(m, a, gcd, work):
     check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
 
 
+def on_a_tester(m, p):
+    """The patterns' STIL, played on the routed netlist by a reader that knows only the file: on the good chip, and with an output held low"""
+    import stil_play
+    st = m("flow_status", run=p["flow_run"])
+    made = os.path.dirname(p["stil"])
+    sources = [os.path.join(st["dir"], "results", st["platform"], st["design"], "base", "6_final.v")] + [os.path.join(made, f) for f in ("cells.v", "boxes.v", "clock_gates.v")]
+    good, bad = (stil_play.play(p["stil"], "gcd", sources, force) for force in (None, ("req_rdy", 0)))
+    check(good[0] > 10 * p["patterns"] and good[1] == 0 and bad[1] > 0, f"as STIL, the {p['kind']} patterns pass on the netlist: {good[0]} outputs compared, {good[1]} differ; with req_rdy held low {bad[1]} do")
+
+
 def step_eco(m, a, run):
     """Small changes to the finished layout: what was asked for changes and nothing else, the result is clean, proven, and timed as asked."""
     print("Changes to the finished layout (ECO)", flush=True)
@@ -539,6 +549,7 @@ def main():
         check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.8 and p["undecided"] == 0 and p["checked"].get("faults_seen") == 200,
               f"at speed, {p['patterns']} patterns, each launched and captured {p['period_ns']:g} ns apart, show {p['detected']} of {p['faults']} slow rises and falls ({p['fault_coverage']:.1%}), the rest proven beyond "
               "two clocks; in Icarus the good chip passes and each of 200 nets held back over the second clock fails")
+        on_a_tester(m, p)
         try:
             m("dft_patterns", run=run)
             why = ""
@@ -568,6 +579,8 @@ def main():
         stuck, slow = (m("dft_patterns", run=both, faults=k, sample=100) for k in ("stuck", "transition"))
         check(all(p["test_coverage"] == 1 and p["undecided"] == 0 and p["checked"]["faults_seen"] == 100 for p in (stuck, slow)) and stuck["fault_coverage"] > 0.95 and slow["fault_coverage"] > 0.8,
               f"its patterns, through the clock gates, show {stuck['fault_coverage']:.1%} of the stuck nets and {slow['fault_coverage']:.1%} of the slow; Icarus agrees on 100 of each")
+        for p in (stuck, slow):
+            on_a_tester(m, p)
     if a.settings_run:
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")

@@ -170,12 +170,13 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
             if (!caught[k]) throw std::runtime_error("Icarus does not see " + nameOf(c, *whole[k * whole.size() / sample]) + ", which the patterns are said to show");
         checked = {{"good_netlist", "passes"}, {"faults_forced", qint64(sample)}, {"faults_seen", qint64(sample)}};
     }
+    std::ofstream(job.dir / "patterns.stil") << dft::stil(c, found.patterns, top, period);
     size_t longest = 0;
     for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
     const double cycles = double(found.patterns.size() + 1) * double(longest + (fast ? 2 : 1));
     return {{"kind", fast ? "transition" : "stuck"}, {"period_ns", fast ? QJsonValue(period) : QJsonValue()}, {"faults", total}, {"detected", count[dft::Fault::detected]}, {"by_chain_test", count[dft::Fault::chain]}, {"untestable", count[dft::Fault::untestable]}, {"untestable_behind_memory", shadowed}, {"undecided", count[dft::Fault::aborted] + count[dft::Fault::open]},
             {"fault_coverage", seen / total}, {"test_coverage", testable > 0 ? seen / testable : 0.0}, {"patterns", qint64(found.patterns.size())}, {"registers", qint64(c.registers.size())}, {"chains", qint64(c.chains.size())},
-            {"longest_chain", qint64(longest)}, {"cycles", cycles}, {"not_seen", missed}, {"curve", curve}, {"checked", checked}, {"testbench", q((job.dir / "patterns.v").string())}, {"vectors", q((job.dir / "patterns.mem").string())}};
+            {"longest_chain", qint64(longest)}, {"cycles", cycles}, {"not_seen", missed}, {"curve", curve}, {"checked", checked}, {"testbench", q((job.dir / "patterns.v").string())}, {"vectors", q((job.dir / "patterns.mem").string())}, {"stil", q((job.dir / "patterns.stil").string())}};
 }
 
 }  // namespace
@@ -183,7 +184,7 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
 void addDftCommands(Registry& r) {
     r.add({"dft_patterns", "Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that "
                            "finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the "
-                           "coverage, the counts, what is not seen and why, and a testbench with its vectors.",
+                           "coverage, the counts, what is not seen and why, a testbench with its vectors, and the same test as STIL (IEEE 1450), which testers read.",
            object({{"run", param("string", "an implementation run with scan: <design>/run.N")}},
                   {{"faults", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"stuck", "transition"}}, {"description", "stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks "
                                                                                                                      "a period apart after the scan (launch on capture), the inputs held"}}},

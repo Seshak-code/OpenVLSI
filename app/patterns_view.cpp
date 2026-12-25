@@ -102,7 +102,7 @@ void PatternsView::refresh() {
                                o["untestable_behind_memory"].toInt() ? QString(" (%1 of them behind a memory, whose contents the scan does not set)").arg(l.toString(o["untestable_behind_memory"].toInt())) : QString()) +
                       (checked.isEmpty() ? QString("Not checked on the netlist.")
                                          : QString("Checked on the routed netlist in Icarus: the good chip passes, and each of %1 faults forced on it fails.").arg(checked["faults_forced"].toInt())) +
-                      "\nTestbench: " + o["testbench"].toString());
+                      "\nTestbench: " + o["testbench"].toString() + (o.contains("stil") ? "\nFor a tester (STIL): " + o["stil"].toString() : QString()));
     PlotTrace trace{"coverage, % of all faults", t.pass, {}, {}};
     const QJsonArray curve = o["curve"].toArray();
     for (int k = 0; k < curve.size(); ++k) trace.x.push_back(k), trace.y.push_back(curve[k].toDouble() * 100);
