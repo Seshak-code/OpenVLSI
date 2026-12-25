@@ -501,7 +501,7 @@ QJsonObject routeChip(Context& c, const std::string& lib, const std::string& cel
     struct SPad { std::string name, master, pad, core, corePin; };
     std::vector<SPad> pads;
     std::string blockLib, blockCell, blockInst;
-    for (const auto& i : l.instances(cell, "schematic")) {
+    for (const auto& i : sch::instances(l, cell, "schematic")) {
         const auto nets = k.instanceNets.count(i.name) ? k.instanceNets.at(i.name) : std::map<std::string, std::string>{};
         oadb::Library& m = c.workspace.library(i.lib);
         if (m.cellProp(i.cell, "abstract")) {

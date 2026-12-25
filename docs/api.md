@@ -445,7 +445,7 @@ A schematic's layout constraints: [{type, instances}].
 
 ### `instance_add`
 
-Places an instance of a master symbol in a schematic; returns its name (by the master's instNamePrefix, else I, and the next free number, unless given).
+Places an instance of a master symbol in a schematic; returns its name (by the master's instNamePrefix, else I, and the next free number, unless given; I0<3:0> is an array of four).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -475,6 +475,18 @@ Moves (and optionally reorients) an instance.
 | `x` | integer | yes | coordinate, in database units |
 | `y` | integer | yes | coordinate, in database units |
 
+### `instance_rename`
+
+Renames an instance, in the layout constraints on it too; I0<3:0> makes it an array of four. Returns its new name.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instance` | string | yes | instance name |
+| `library` | string | yes | library name |
+| `to` | string | yes | its new name |
+| `view` | string | yes | view name |
+
 ### `instance_set_params`
 
 Sets instance parameters (strings; "" removes one).
@@ -489,7 +501,7 @@ Sets instance parameters (strings; "" removes one).
 
 ### `label_add`
 
-Places a net label on a wire (or pin): it names that net; a name ending in ! is global. Returns its id.
+Places a net label on a wire (or pin): it names that net; a name ending in ! is global. d<3:0> names a bus, d<2> on a wire drawn from it a tap; a,b<1:0> and <*2>a bundle nets. Returns its id.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -526,7 +538,7 @@ Moves schematic/symbol objects by (dx, dy), as one undo step (instances keep the
 
 ### `pin_add`
 
-Adds a pin (a symbol's terminal or a schematic's port); returns its id.
+Adds a pin (a symbol's terminal or a schematic's port), d<3:0> for a bus's; returns its id.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -540,7 +552,7 @@ Adds a pin (a symbol's terminal or a schematic's port); returns its id.
 
 ### `schematic_check`
 
-Checks a schematic's connectivity: returns its nets (with each instance pin and port), errors (shorts, labels on nothing, missing masters), warnings (floating pins, dangling wires, a symbol whose pins differ), and each wire's and label's net (by id).
+Checks a schematic's connectivity: returns its nets (with each instance pin and port), errors (shorts, labels on nothing, missing masters), warnings (floating pins, dangling wires, a symbol whose pins differ), and each wire's and label's net (by id). Nets are single bits; a bus's wire has the bus's name.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

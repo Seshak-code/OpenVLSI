@@ -51,6 +51,7 @@ public:
 
     std::set<std::pair<QString, QString>> selection() const { return selection_; }  // (kind, key)
     void deleteSelection();
+    void editProperties();  // a dialog: the selected instance's name and parameters
     bool undo();
     bool redo();
     QJsonObject check();    // schematic_check
@@ -72,7 +73,6 @@ private:
     void finishPath();  // a wire, line or polygon in progress
     void addRouted(QPointF p);
     void redraw();
-    void editProperties();
     void buildMenus();
 
     Session& session_;

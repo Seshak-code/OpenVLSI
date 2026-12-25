@@ -2,6 +2,7 @@
 #include "app/ui_commands.h"
 
 #include "app/canvas.h"
+#include "sch/schematic.h"
 
 #include <QComboBox>
 #include <QDialog>
@@ -11,6 +12,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
@@ -185,7 +187,7 @@ void ViewEditor::buildMenus() {
     act(viewMenu, "Zoom In", QKeySequence("]"), [this] { canvas_->zoomBy(2); });
     act(viewMenu, "Zoom Out", QKeySequence("["), [this] { canvas_->zoomBy(0.5); });
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "editor_tool"}, {"Delete", "editor_delete"}, {"Cancel", "editor_escape"}, {"Rotate", "editor_rotate"},
-                       {"Properties…", "instance_set_params"}, {"Match Pair", "constraint_add"}, {"Match Mirror", "constraint_add"}, {"Make Symmetric", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
+                       {"Properties…", "instance_rename"}, {"Match Pair", "constraint_add"}, {"Match Mirror", "constraint_add"}, {"Make Symmetric", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
                        {"Symbol from Schematic", "symbol_generate"}, {"Check", "schematic_check"}, {"Electrical Rules", "verify_erc"}, {"Plot Net", "editor_plot_nets"}, {"Descend", "editor_descend"}, {"Line", "editor_tool"},
                        {"Rectangle", "editor_tool"}, {"Polygon", "editor_tool"}, {"Ellipse", "editor_tool"}, {"Label…", "editor_tool"}, {"Fit", "editor_fit"}, {"Zoom In", "editor_zoom"},
                        {"Zoom Out", "editor_zoom"}});
@@ -466,13 +468,22 @@ bool ViewEditor::generateSymbol() {
     return session_.call("editor_open", {{"library", lib_}, {"cell", cell_}, {"view", r.value.toString()}}).ok;
 }
 
+static QStringList netsOf(const QString& wire) {  // a bus's bits; a name that cannot be read is an error of the check's
+    QStringList out;
+    if (!wire.isEmpty()) try {
+        for (const auto& b : sch::bits(wire.toStdString())) out << QString::fromStdString(b);
+    } catch (const std::exception&) {}
+    return out;
+}
+
 int ViewEditor::selectNet(const QString& net) {
     const QJsonObject k = check();
     selection_.clear();
     for (const char* kind : {"wire", "label"}) {
         const QJsonObject nets = k[QString(kind) + "s"].toObject();
         for (auto it = nets.begin(); it != nets.end(); ++it)
-            if (it.value().toString().compare(net, Qt::CaseInsensitive) == 0) selection_.insert({kind, it.key()});  // as SPICE, and LVS, name nets
+            for (QStringList mine = netsOf(it.value().toString()) << it.value().toString(); const QString& n : mine)
+                if (n.compare(net, Qt::CaseInsensitive) == 0) selection_.insert({kind, it.key()});  // as SPICE, and LVS, name nets
     }
     redraw();
     return (int)selection_.size();
@@ -481,7 +492,7 @@ int ViewEditor::selectNet(const QString& net) {
 bool ViewEditor::selectInstance(const QString& name) {
     selection_.clear();
     for (const auto& i : scene_.view()["instances"].toArray())
-        if (i.toObject()["name"].toString().compare(name, Qt::CaseInsensitive) == 0) selection_.insert({"instance", i.toObject()["name"].toString()});  // as LVS names devices
+        if (const QString n = i.toObject()["name"].toString(); n.compare(name, Qt::CaseInsensitive) == 0 || netsOf(n).contains(name, Qt::CaseInsensitive)) selection_.insert({"instance", i.toObject()["name"].toString()});  // as LVS names devices
     redraw();
     return !selection_.empty();
 }
@@ -491,7 +502,7 @@ QStringList ViewEditor::plotSelectedNets() {
     QStringList nets;
     for (const auto& [kind, key] : selection_)
         if (kind == "wire" || kind == "label")
-            if (const QString n = k[kind + "s"].toObject()[key].toString(); !n.isEmpty() && !nets.contains(n)) nets << n;
+            for (const QString& n : netsOf(k[kind + "s"].toObject()[key].toString())) if (!nets.contains(n)) nets << n;
     if (nets.isEmpty()) status_->setText("Plot Net: select a wire or a net label");
     for (const QString& n : nets) {
         const cmd::Result r = session_.call("waveform_probe", {{"library", lib_}, {"cell", cell_}, {"view", view_}, {"net", n}});
@@ -530,6 +541,10 @@ void ViewEditor::editProperties() {
     QDialog d(this);
     d.setWindowTitle("Properties: " + name + " (" + inst["master"].toString() + ")");
     auto* form = new QFormLayout(&d);
+    auto* named = new QLineEdit(name, &d);
+    named->setAccessibleName("Name");
+    named->setToolTip("I0<3:0> places four, I0<3> to I0<0>, each on its own bit of a bus");
+    form->addRow("Name", named);
     auto* table = new QTableWidget((int)params.size() + 1, 2, &d);  // a blank last row adds a parameter
     table->setHorizontalHeaderLabels({"Parameter", "Value"});
     table->horizontalHeader()->setStretchLastSection(true);
@@ -544,13 +559,20 @@ void ViewEditor::editProperties() {
     connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     if (d.exec() != QDialog::Accepted) return;
+    QString now = name;
+    if (const QString to = named->text().trimmed(); to != name) {
+        if (!call("instance_rename", {{"instance", name}, {"to", to}}).ok) return;
+        now = to;
+        selection_ = {{"instance", now}};
+        redraw();
+    }
     QJsonObject changed;  // every old name maps to "" unless kept: a cleared or renamed row removes it
     for (auto it = params.begin(); it != params.end(); ++it) changed[it.key()] = "";
     for (int r = 0; r < table->rowCount(); ++r) {
         const QString k = table->item(r, 0) ? table->item(r, 0)->text().trimmed() : QString();
         if (!k.isEmpty()) changed[k] = table->item(r, 1) ? table->item(r, 1)->text().trimmed() : QString();
     }
-    call("instance_set_params", {{"instance", name}, {"params", changed}});
+    if (!changed.isEmpty()) call("instance_set_params", {{"instance", now}, {"params", changed}});
 }
 
 void ViewEditor::redraw() {

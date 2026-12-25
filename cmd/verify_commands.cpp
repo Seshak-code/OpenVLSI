@@ -245,7 +245,7 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
             return plain(n);
         };
         std::ostringstream body;
-        for (const auto& i : l.instances(dc, dv)) {
+        for (const auto& i : sch::instances(l, dc, dv)) {
             const bool resistor = i.cell == "rsil" || i.cell == "rppd" || i.cell == "rhigh", capacitor = i.cell == "cap_cmim";
             const bool mos = i.cell == "sg13_lv_nmos" || i.cell == "sg13_lv_pmos";
             if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc") continue;  // the testbench's: no mask
@@ -270,7 +270,7 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
                         if (v.type == "schematic" && (sv.empty() || v.name == "schematic")) sv = v.name;
                     if (sv.empty()) throw std::invalid_argument("LVS has no reference for " + i.lib + "/" + i.cell + " (instance " + i.name + " in " + key + "): it has no schematic and no cdl");
                     define(i.lib, i.cell, sv, false);
-                    for (const auto& p : ml.pins(i.cell, sv)) ports.push_back(p.name);
+                    for (const auto& p : sch::pins(ml, i.cell, sv)) ports.push_back(p.name);
                 }
                 body << "X" << i.name;
                 for (const auto& p : ports) body << " " << term(p);
@@ -293,7 +293,7 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
             }
         }
         out << ".SUBCKT " << dc;
-        for (const auto& p : l.pins(dc, dv)) out << " " << net(p.name);
+        for (const auto& p : sch::pins(l, dc, dv)) out << " " << net(p.name);
         out << "\n" << body.str() << ".ENDS\n";
         defined[dc] = key;
         stack.pop_back();
@@ -1275,7 +1275,7 @@ void addVerifyCommands(Registry& r) {
                    for (const oadb::Instance& i : cdlTransistors(c.workspace, l, cell, [&](const std::string& n) { netNamed[upper(n)] = n; }))
                        instanceNamed[upper(i.name.substr(1))] = i;  // LVS's reader takes the element's letter off
                } else {
-                   for (const auto& i : l.instances(cell, schematic)) instanceNamed[upper(i.name)] = i;
+                   for (const auto& i : sch::instances(l, cell, schematic)) instanceNamed[upper(i.name)] = i;
                }
 
                std::ostringstream body;
@@ -1344,7 +1344,7 @@ void addVerifyCommands(Registry& r) {
                // The cells this one places: a line each, on the schematic's nets in their masters' port order; the netlist resolves
                // each through its config (its own extraction, if it has one)
                QJsonArray places;
-               for (const auto& i : fromCdl ? std::vector<oadb::Instance>{} : l.instances(cell, schematic)) {
+               for (const auto& i : fromCdl ? std::vector<oadb::Instance>{} : sch::instances(l, cell, schematic)) {
                    const bool primitive = i.cell == "sg13_lv_nmos" || i.cell == "sg13_lv_pmos" || i.cell == "rsil" || i.cell == "rppd" || i.cell == "rhigh" || i.cell == "cap_cmim" ||
                                           i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc";
                    if (primitive) continue;
@@ -1358,7 +1358,7 @@ void addVerifyCommands(Registry& r) {
                        for (const auto& v : ml.views(i.cell))
                            if (v.type == "schematic" && (sv.empty() || v.name == "schematic")) sv = v.name;
                        if (sv.empty()) throw std::runtime_error(i.name + " places " + i.lib + "/" + i.cell + ", which has no schematic and no cdl to extract against");
-                       for (const auto& p : ml.pins(i.cell, sv)) ports.push_back(p.name);
+                       for (const auto& p : sch::pins(ml, i.cell, sv)) ports.push_back(p.name);
                    }
                    const auto own = con.instanceNets.find(i.name);
                    if (own == con.instanceNets.end()) throw std::runtime_error(i.name + " has no connections");
@@ -1384,7 +1384,7 @@ void addVerifyCommands(Registry& r) {
                    nets.append(n);
                }
                QJsonArray ports;
-               for (const auto& p : l.pins(cell, fromCdl ? "symbol" : schematic)) ports.append(q(p.name));
+               for (const auto& p : sch::pins(l, cell, fromCdl ? "symbol" : schematic)) ports.append(q(p.name));
                const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"total_ff", total}, {"nets", nets},
                                          {"method", "capacitance to ground per metal, area and edge, from the tech LEF"}};
                l.change("extract " + cell, [&] {

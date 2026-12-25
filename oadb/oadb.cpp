@@ -577,6 +577,17 @@ void Library::moveInstance(const std::string& cell, const std::string& view, con
     });
 }
 
+void Library::renameInstance(const std::string& cell, const std::string& view, const std::string& name, const std::string& to) {
+    need(validName(to), "oadb: '" + to + "' is not a valid instance name");
+    change("rename " + name + " to " + to, [&] {
+        const int64_t v = viewId(cell, view);
+        Stmt q(db_, "SELECT 1 FROM instances WHERE view_id = ?1 AND name = ?2");
+        need(!q.bind(1, v).bind(2, to).step(), "oadb: " + cell + "/" + view + " already has an instance " + to);
+        Stmt(db_, "UPDATE instances SET name = ?1 WHERE view_id = ?2 AND name = ?3").bind(1, to).bind(2, v).bind(3, name).step();
+        need(sqlite3_changes(db_) == 1, "oadb: no instance " + name + " in " + cell + "/" + view);
+    });
+}
+
 void Library::setInstanceParams(const std::string& cell, const std::string& view, const std::string& name,
                                 const std::map<std::string, std::string>& params) {
     change("set parameters of " + name, [&] {

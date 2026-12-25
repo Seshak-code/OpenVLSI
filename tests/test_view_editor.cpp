@@ -8,8 +8,11 @@
 #include "app/view_editor.h"
 
 #include <QApplication>
+#include <QDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLineEdit>
+#include <QTimer>
 
 #include <cstdio>
 #include <cstdlib>
@@ -184,6 +187,38 @@ int main(int argc, char** argv) {
         check(!session.call("editor_open", {{"library", "analog"}, {"cell", "top"}, {"view", "notes"}}).ok &&
                   !session.call("editor_open", {{"library", "analog"}, {"cell", "top"}, {"view", "nope"}}).ok,
               "editor_open refuses a view with no tool and a missing view");
+
+        // A bus: an instance made an array in its Properties, its input wire named, both drawn and found by one of its bits
+        {
+            must("cell_create", {{"library", "analog"}, {"cell", "bus"}});
+            must("view_create", {{"library", "analog"}, {"cell", "bus"}, {"view", "schematic"}, {"type", "schematic"}});
+            must("editor_open", {{"library", "analog"}, {"cell", "bus"}, {"view", "schematic"}});
+            app::ViewEditor* e = ciw.editor("analog", "bus", "schematic");
+            e->startInstance("analog", "buf");
+            e->press({0, 0});
+            e->startWire();
+            e->press({-1000, 100});
+            e->doubleClick({-100, 100});
+            e->escape();
+            const size_t thin = e->canvas()->display().segs.size();
+            e->startLabel("d<3:0>");
+            e->press({-600, 100});
+            const size_t thick = e->canvas()->display().segs.size();
+            e->escape();
+            e->press({100, 100});
+            e->release({100, 100});
+            QTimer::singleShot(0, [] {
+                auto* d = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!d) return;
+                d->findChild<QLineEdit*>()->setText("I0<3:0>");
+                d->accept();
+            });
+            e->editProperties();
+            const auto checked = must("schematic_check", {{"library", "analog"}, {"cell", "bus"}, {"view", "schematic"}}).toObject();
+            check(e->selection() == std::set<std::pair<QString, QString>>{{"instance", "I0<3:0>"}} && checked["ok"].toBool() && checked["nets"].toArray().size() == 4, "Properties renames an instance to an array of four, on the bus's four nets");
+            check(e->selectNet("d<2>") == 2 && e->selectInstance("i0<1>"), "a bit's name finds its bus's wire and label, one of an array the array");
+            check(thick == thin + 4, "the bus's wire is drawn thick once it is named (" + std::to_string(thin) + " strokes, then " + std::to_string(thick) + ")");
+        }
 
         app::Scene scene;
         scene.load(session, "analog", "top", "schematic");

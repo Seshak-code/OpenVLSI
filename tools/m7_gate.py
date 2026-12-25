@@ -200,6 +200,90 @@ def step_and2(m, work):
         check([v > 1.0 for v in ys] == [False, False, False, True] and 10e-12 < edge < 500e-12, f"simulated from its {view}, the AND2's truth table, at transistor level")
 
 
+def step_bus(m, work):
+    """Four gates as one array between two buses: from one instance of the schematic to LVS, transistors and Verilog"""
+    print("A block with buses: four NAND2s as one array", flush=True)
+    sc = "sg13g2_stdcell"
+    blk = dict(library="blocks", cell="gate4")
+    m("cell_create", **blk)
+    m("view_create", **blk, view="schematic", type="schematic")
+    place(m, "blocks", "gate4", "X<3:0>", sc, "sg13g2_nand2_1", 0, 0, {"A": "a<3:0>", "B": "en", "Y": "y<3:0>", "VDD": "vdd", "VSS": "vss"})
+    for k, (pin, d) in enumerate([("a<3:0>", "input"), ("en", "input"), ("y<3:0>", "output"), ("vdd", "inputOutput"), ("vss", "inputOutput")]):
+        m("pin_add", **blk, view="schematic", name=pin, direction=d, x=-2000, y=1000 - 300 * k)
+    k = m("schematic_check", **blk, view="schematic")
+    nets = {n["name"]: [t.get("instance", "") + "." + t["pin"] for t in n["terminals"]] for n in k["nets"]}
+    check(k["ok"] and len(nets) == 11 and nets["a<3>"] == [".a<3>", "X<3>.A"] and nets["en"] == [".en"] + [f"X<{n}>.B" for n in range(4)], f"one instance and three labels are eleven nets: {sorted(nets)}")
+    objects = m("layout_objects_get", library=sc, cell="sg13g2_nand2_1")
+    width = next(box(s) for s in objects["shapes"] if s["layer"] == 189)[2]
+    shapes = [box(s) for s in objects["shapes"] if s["layer"] == 8 and s["datatype"] == 2]
+    pin = {s["text"]: next(b for b in shapes if b[0] <= s["points"][0][0] <= b[2] and b[1] <= s["points"][0][1] <= b[3]) for s in objects["shapes"] if s["kind"] == "text"}
+    m("view_create", **blk, view="layout", type="layout")
+
+    def rect(layer, *b):
+        return m("layout_shape_add", **blk, layer=layer, kind="rect", points=[[b[0], b[1]], [b[2], b[3]]])
+
+    b = pin["B"]
+    x, y = (b[0] + b[2]) // 2 // 5 * 5, (b[1] + b[3]) // 2 // 5 * 5
+    for k in range(4):  # X<3> on the left; the enable over them all on Metal2
+        at = k * width
+        m("layout_instance_add", **blk, master="sg13g2_nand2_1", masterLibrary=sc, at=[at, 0])
+        rect("Via1", at + x - 95, y - 95, at + x + 95, y + 95)
+        rect("Metal1", at + x - 105, y - 145, at + x + 105, y + 145)
+    rect("Metal2", x - 150, y - 150, 3 * width + x + 150, y + 150)
+    m("layout_pin_add", **blk, name="en", metal="Metal2", box=[x - 150, y - 150, x + 150, y + 150])
+    for net in ("vdd", "vss"):
+        r = pin[net.upper()]
+        m("layout_pin_add", **blk, name=net, metal="Metal1", box=[0, r[1], 4 * width, r[3]])
+
+    def label(order):  # the bus's bits on the four cells, left to right
+        for k, bit in enumerate(order):
+            for net, of in (("a", "A"), ("y", "Y")):
+                r = pin[of]
+                m("layout_pin_add", **blk, name=f"{net}<{bit if net == 'a' else 3 - k}>", metal="Metal1", box=[r[0] + k * width, r[1], r[2] + k * width, r[3]])
+
+    label([2, 3, 1, 0])
+    wrong = m("verify_lvs", **blk)
+    check(wrong.get("matched") is False, f"with a<3> and a<2> traded in the layout, LVS does not match {wrong.get('error', '')}")
+    for _ in range(8):
+        m("edit_undo", library="blocks")
+    label([3, 2, 1, 0])
+    drc, lvs = m("verify_drc", **blk), m("verify_lvs", **blk)
+    check(drc.get("clean") is True and lvs.get("matched") is True and lvs.get("devices_layout") == lvs.get("devices_schematic") == 4 and lvs.get("erc_violations") == 0,
+          f"IHP's decks: the array is DRC clean and matches its layout of four cells {drc.get('error', '')}{lvs.get('error', '')}")
+    ext = m("verify_extract", run=lvs["run"])
+    check("X<3> y<3> a<3> en vdd vss sg13g2_nand2_1" in ext["netlist"], f"extracted, each gate by its bit: {ext['netlist'].splitlines()[:4]}")
+    # On transistors: a = 1010 inverted under the enable, from the schematic and as extracted
+    m("symbol_generate", library="blocks", cell="gate4")
+    tb = dict(library="blocks", cell="gate4tb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    place(m, "blocks", "gate4tb", "X1", "blocks", "gate4", 0, 0, {"a<3:0>": "hi,lo,hi,lo", "en": "en", "y<3:0>": "out<3:0>", "vdd": "hi", "vss": "gnd!"})
+    for k, (name, net, value) in enumerate((("VDD", "hi", "1.2"), ("VLO", "lo", "0"))):
+        place(m, "blocks", "gate4tb", name, "analogLib", "vdc", -1500 - 1000 * k, 0, {"PLUS": net, "MINUS": "gnd!"}, {"vdc": value})
+    place(m, "blocks", "gate4tb", "VEN", "analogLib", "vpulse", -3500, 0, {"PLUS": "en", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "1n", "tr": "20p", "tf": "20p", "pw": "2n", "per": "4n"})
+    m("config_set", **tb, view="post", top="blocks/gate4tb/schematic", viewList=["extracted", "schematic", "spice"])
+    for view in ("schematic", "post"):
+        run = m("simulate", **tb, view=view, cards=[".tran 5p 2n"])["run"]
+        got = [[m("wave_eval", run=run, expression=f"value(VT(out<{n}>), {t}n)") > 0.6 for n in (3, 2, 1, 0)] for t in (0.9, 1.9)]
+        check(got == [[True] * 4, [False, True, False, True]], f"simulated from its {view}: out<3:0> is 1111 with the enable low and 0101 with it high, for a = 1010")
+    # And as Verilog, in Icarus
+    v = m("netlist_verilog", library="blocks", cell="gate4")
+    bench = os.path.join(work, "gate4_tb.v")
+    open(bench, "w").write("""`timescale 1ns/1ps
+module tb;
+  reg [3:0] a; reg en; wire [3:0] y; integer k, bad = 0;
+  supply1 vdd; supply0 vss;
+  gate4 dut (.a(a), .en(en), .y(y), .vdd(vdd), .vss(vss));
+  initial begin
+    for (k = 0; k < 32; k = k + 1) begin {en, a} = k; #5 if (y !== ~(a & {4{en}})) bad = bad + 1; end
+    if (!bad) $display("PASS"); $finish;
+  end
+endmodule
+""")
+    t = m("test_run", name="gate4", testbench=[bench], top="tb", level="rtl", library="blocks", cell="gate4")
+    check(t["passed"] and "input [3:0] a;" in open(v["file"]).read(), f"as Verilog, a and y vectors, it is right for all 32 inputs {t.get('error', '')}")
+
+
 def step_chip(m, work):
     print("A chip by hand: the AND2 block in a pad ring, wired to its pads", flush=True)
     m("library_create", library="die", path=os.path.join(work, "die.oalib"))
@@ -715,6 +799,7 @@ def main():
     m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
     step_cells(m)
     step_and2(m, work)
+    step_bus(m, work)
     step_chip(m, work)
     step_chip_test(m, work)
     step_rv32i(m, work, os.path.expanduser("~/eda/orfs/flow"))

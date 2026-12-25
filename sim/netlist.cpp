@@ -139,7 +139,7 @@ struct Netlister {
             for (const auto& p : parsed(*stored).toArray()) out.push_back(p.toString().toStdString());
             return out;
         }
-        for (const auto& p : ws.library(lib).pins(cell, view)) out.push_back(p.name);  // sorted by name
+        for (const auto& p : sch::pins(ws.library(lib), cell, view)) out.push_back(p.name);  // sorted by name
         return out;
     }
 
@@ -160,7 +160,7 @@ struct Netlister {
         }
         std::ostringstream o;
         std::map<std::string, std::string> elements;  // ELEMENT -> instance
-        for (const auto& i : ws.library(lib).instances(cell, view)) {
+        for (const auto& i : sch::instances(ws.library(lib), cell, view)) {
             const std::string where = self + " instance " + i.name;
             std::map<std::string, std::string> nets;
             if (const auto it = k.instanceNets.find(i.name); it != k.instanceNets.end())
@@ -347,7 +347,7 @@ ConfigInfo configInfo(oadb::Workspace& ws, const std::string& lib, const std::st
             for (const auto& p : parsed(ws.library(l).prop(c, v, "places").value_or("[]")).toArray()) meet(p.toObject()["library"].toString().toStdString(), p.toObject()["cell"].toString().toStdString(), 1);
             return;
         }
-        for (const auto& i : ws.library(l).instances(c, v)) meet(i.lib, i.cell, 1);
+        for (const auto& i : ws.library(l).instances(c, v)) meet(i.lib, i.cell, (int)sch::bits(i.name).size());
     };
     walk(tl, tc, tv);
     return info;

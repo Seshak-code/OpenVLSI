@@ -575,7 +575,7 @@ void addLayoutEditCommands(Registry& r) {
                struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
                                std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; };
                std::vector<Device> devices;
-               for (const auto& i : l.instances(cell, schematic)) {
+               for (const auto& i : sch::instances(l, cell, schematic)) {
                    const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
                    if (!nmos && !pmos && !res && !cap) {
                        if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
@@ -750,7 +750,7 @@ void addLayoutEditCommands(Registry& r) {
                    // A pin for each schematic pin, in a column to the left of the rows
                    int64_t pinY = 0;
                    const int metal = 0;
-                   for (const auto& p : l.pins(cell, schematic)) {
+                   for (const auto& p : sch::pins(l, cell, schematic)) {
                        const layout::Rect box{-1200, pinY, -940, pinY + 350};
                        const int layer = t.metals[metal].layer;
                        l.addLayoutShape(cell, view, layout::rectShape({layer, 0}, box));

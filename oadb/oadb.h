@@ -146,6 +146,7 @@ public:
     void setLibraryProp(const std::string& key, const std::string& json);
     std::optional<std::string> libraryProp(const std::string& key) const;
     void moveInstance(const std::string& cell, const std::string& view, const std::string& name, Point at, const std::string& orient);
+    void renameInstance(const std::string& cell, const std::string& view, const std::string& name, const std::string& to);
     void setInstanceParams(const std::string& cell, const std::string& view, const std::string& name,
                            const std::map<std::string, std::string>& params);  // "" removes a parameter
     // kind: shape, pin, instance, wire, label; an instance by name, the others by id

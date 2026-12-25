@@ -136,16 +136,17 @@ void addSchematicCommands(Registry& r) {
                const std::string layer = a.contains("layer") ? s(a, "layer") : "device";
                return QJsonValue((double)lib(c, a).addShape(s(a, "cell"), s(a, "view"), {0, s(a, "kind"), layer, points(a["points"]), s(a, "text"), s(a, "justify")}));
            }});
-    r.add({"pin_add", "Adds a pin (a symbol's terminal or a schematic's port); returns its id.",
+    r.add({"pin_add", "Adds a pin (a symbol's terminal or a schematic's port), d<3:0> for a bus's; returns its id.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"name", param("string", "pin name")},
                    {"direction", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"input", "output", "inputOutput"}}, {"description", "direction"}}},
                    {"x", kCoord}, {"y", kCoord}}),
            [](Context& c, const QJsonObject& a) {
+               sch::bits(s(a, "name"));  // a bus's name it can read, or it throws
                return QJsonValue((double)lib(c, a).addPin(s(a, "cell"), s(a, "view"),
                                                           {0, s(a, "name"), s(a, "direction"), {(int64_t)a["x"].toDouble(), (int64_t)a["y"].toDouble()}}));
            }});
     r.add({"instance_add", "Places an instance of a master symbol in a schematic; returns its name (by the master's "
-                           "instNamePrefix, else I, and the next free number, unless given).",
+                           "instNamePrefix, else I, and the next free number, unless given; I0<3:0> is an array of four).",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"master_library", kLib}, {"master_cell", kCell},
                    {"x", kCoord}, {"y", kCoord}},
                   {{"master_view", param("string", "the master's view (default symbol)")}, {"orient", kOrient},
@@ -165,6 +166,7 @@ void addSchematicCommands(Registry& r) {
                    int k = 0;
                    do name = prefix + std::to_string(k++); while (taken.count(name));
                }
+               sch::bits(name);
                std::map<std::string, std::string> params;
                const QJsonObject po = a["params"].toObject();
                for (auto it = po.begin(); it != po.end(); ++it) {
@@ -186,6 +188,28 @@ void addSchematicCommands(Registry& r) {
                if (orient.empty()) throw std::runtime_error("no instance " + s(a, "instance"));
                l.moveInstance(s(a, "cell"), s(a, "view"), s(a, "instance"), {(int64_t)a["x"].toDouble(), (int64_t)a["y"].toDouble()}, orient);
                return a["instance"];
+           }});
+    r.add({"instance_rename", "Renames an instance, in the layout constraints on it too; I0<3:0> makes it an array of four. Returns its new name.",
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"instance", param("string", "instance name")}, {"to", param("string", "its new name")}}),
+           [](Context& c, const QJsonObject& a) {
+               auto& l = lib(c, a);
+               const std::string cell = s(a, "cell"), view = s(a, "view"), from = s(a, "instance"), to = s(a, "to");
+               sch::bits(to);
+               l.change("rename " + from + " to " + to, [&] {
+                   l.renameInstance(cell, view, from, to);
+                   const auto stored = l.prop(cell, view, "constraints");
+                   if (!stored) return;
+                   QJsonArray all = parsed(*stored).toArray();
+                   for (int k = 0; k < all.size(); ++k) {
+                       QJsonObject one = all[k].toObject();
+                       QJsonArray names = one["instances"].toArray();
+                       for (int n = 0; n < names.size(); ++n) if (names[n] == a["instance"]) names[n] = a["to"];
+                       one["instances"] = names;
+                       all[k] = one;
+                   }
+                   l.setProp(cell, view, "constraints", text(all));
+               });
+               return a["to"];
            }});
     r.add({"instance_set_params", "Sets instance parameters (strings; \"\" removes one).",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"instance", param("string", "instance name")},
@@ -274,9 +298,11 @@ void addSchematicCommands(Registry& r) {
            [](Context& c, const QJsonObject& a) {
                return QJsonValue((double)lib(c, a).addWire(s(a, "cell"), s(a, "view"), {0, points(a["points"])}));
            }});
-    r.add({"label_add", "Places a net label on a wire (or pin): it names that net; a name ending in ! is global. Returns its id.",
+    r.add({"label_add", "Places a net label on a wire (or pin): it names that net; a name ending in ! is global. d<3:0> names a bus, d<2> on a wire drawn from it a tap; a,b<1:0> and <*2>a "
+                        "bundle nets. Returns its id.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"name", param("string", "net name")}, {"x", kCoord}, {"y", kCoord}}),
            [](Context& c, const QJsonObject& a) {
+               sch::bits(s(a, "name"));
                return QJsonValue((double)lib(c, a).addLabel(s(a, "cell"), s(a, "view"),
                                                             {0, s(a, "name"), {(int64_t)a["x"].toDouble(), (int64_t)a["y"].toDouble()}}));
            }});
@@ -304,7 +330,7 @@ void addSchematicCommands(Registry& r) {
 
     r.add({"schematic_check", "Checks a schematic's connectivity: returns its nets (with each instance pin and port), errors "
                               "(shorts, labels on nothing, missing masters), warnings (floating pins, dangling wires, "
-                              "a symbol whose pins differ), and each wire's and label's net (by id).",
+                              "a symbol whose pins differ), and each wire's and label's net (by id). Nets are single bits; a bus's wire has the bus's name.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}}), [](Context& c, const QJsonObject& a) {
                const sch::Connectivity k = sch::extract(c.workspace, s(a, "library"), s(a, "cell"), s(a, "view"));
                QJsonArray nets, errors, warnings;

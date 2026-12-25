@@ -161,9 +161,9 @@ std::string vname(const std::string& n) {
     return std::regex_match(n, plain) ? n : "\\" + n + " ";
 }
 
-// "base[3]" -> base, 3
+// "base[3]" or "base<3>" -> base, 3
 bool busBit(const std::string& n, std::string* base, int* bit) {
-    static const std::regex b(R"((.+)\[(\d+)\])");
+    static const std::regex b(R"((.+)[\[<](\d+)[\]>])");
     std::smatch m;
     if (!std::regex_match(n, m, b)) return false;
     *base = m[1];
@@ -198,7 +198,7 @@ struct VerilogNetlister {
     std::vector<VPort> schematicPorts(const std::string& lib, const std::string& cell, std::map<std::string, std::string>* dirs = nullptr) {
         std::map<std::string, VPort> bus;
         std::vector<std::string> order;
-        for (const auto& p : ws.library(lib).pins(cell, "schematic")) {
+        for (const auto& p : sch::pins(ws.library(lib), cell, "schematic")) {
             std::string base;
             int bit = -1;
             if (!busBit(p.name, &base, &bit)) base = p.name;
@@ -233,7 +233,7 @@ struct VerilogNetlister {
             return vname(n);
         };
         std::ostringstream body;
-        for (const auto& i : ws.library(lib).instances(cell, "schematic")) {
+        for (const auto& i : sch::instances(ws.library(lib), cell, "schematic")) {
             const auto conn = k.instanceNets.count(i.name) ? k.instanceNets.at(i.name) : std::map<std::string, std::string>{};
             std::vector<VPort> mports;
             if (hasSchematic(i.lib, i.cell)) {
@@ -258,7 +258,8 @@ struct VerilogNetlister {
                     bool any = false;
                     const int step = p.msb >= p.lsb ? -1 : 1;
                     for (int b = p.msb;; b += step) {
-                        const auto it = conn.find(p.name + "[" + std::to_string(b) + "]");
+                        auto it = conn.find(p.name + "[" + std::to_string(b) + "]");
+                        if (it == conn.end()) it = conn.find(p.name + "<" + std::to_string(b) + ">");
                         any = any || it != conn.end();
                         bits += (bits.empty() ? "" : ", ") + (it != conn.end() ? net(it->second) : std::string("1'bz"));
                         if (b == p.lsb) break;
