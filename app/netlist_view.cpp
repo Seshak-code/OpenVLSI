@@ -58,6 +58,14 @@ NetlistView::NetlistView(Session& session, const QString& lib, const QString& ce
         row->addWidget(apply);
         row->addWidget(netlist);
         layout->addLayout(row);
+        auto* one = new QHBoxLayout();
+        instances_ = new QLineEdit(central);
+        instances_->setAccessibleName("Instances");
+        instances_->setPlaceholderText("one instance's view, ahead of its cell's, by its path from the top, as: I1=extracted I2/X3=schematic");
+        one->addWidget(new QLabel("Instances", central));
+        one->addWidget(instances_, 1);
+        layout->addLayout(one);
+        connect(instances_, &QLineEdit::returnPressed, this, [this] { this->apply(); });
         connect(apply, &QPushButton::clicked, this, [this] { this->apply(); });
         connect(top_, &QLineEdit::returnPressed, this, [this] { this->apply(); });
         connect(list_, &QLineEdit::returnPressed, this, [this] { this->apply(); });
@@ -177,6 +185,10 @@ void NetlistView::refresh() {
     for (const auto& v : last_["viewList"].toArray()) list << v.toString();
     if (!top_->hasFocus()) top_->setText(last_["top"].toString());
     if (!list_->hasFocus()) list_->setText(list.join(' '));
+    QStringList bound;
+    const QJsonObject each = last_["instances"].toObject();
+    for (auto it = each.begin(); it != each.end(); ++it) bound << it.key() + "=" + it.value().toString();
+    if (!instances_->hasFocus()) instances_->setText(bound.join(' '));
     const QJsonArray cells = last_["cells"].toArray();
     table_->setColumnCount(5);
     table_->setHorizontalHeaderLabels({"Cell", "Placed", "Uses", "Bind to", "Its views"});
@@ -269,9 +281,12 @@ bool NetlistView::apply() {
     if (!config_) return false;
     QJsonArray list;
     for (const QString& v : list_->text().split(' ', Qt::SkipEmptyParts)) list.append(v);
+    QJsonObject instances;
+    for (const QString& v : instances_->text().split(' ', Qt::SkipEmptyParts)) instances[v.section('=', 0, 0)] = v.section('=', 1);  // one with no view is config_set's to refuse
     top_->clearFocus();  // so that what was written shows as the database holds it
     list_->clearFocus();
-    const cmd::Result r = session_.call("config_set", {{"library", lib_}, {"cell", cell_}, {"view", view_}, {"top", top_->text().trimmed()}, {"viewList", list}});
+    instances_->clearFocus();
+    const cmd::Result r = session_.call("config_set", {{"library", lib_}, {"cell", cell_}, {"view", view_}, {"top", top_->text().trimmed()}, {"viewList", list}, {"instances", instances}});
     if (!r.ok) {
         status_->setText(r.error);
         status_->setStyleSheet(QString("color: %1;").arg(Theme::current().fail.name()));

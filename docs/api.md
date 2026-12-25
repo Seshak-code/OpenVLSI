@@ -2608,12 +2608,13 @@ A config view as a netlist resolves it (a hierarchy editor's table): its top, vi
 
 ### `config_set`
 
-Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order views are tried in for each cell), and its bindings (a cell's view ahead of the list; the whole map, so one left out is unbound). What is not given stays. One undo step. Returns it as config_get does.
+Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order views are tried in for each cell), and its bindings (a cell's view ahead of the list, or one instance's ahead of both; the whole map, so one left out is unbound). What is not given stays. One undo step. Returns it as config_get does.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `bindings` | object |  | a cell's view ahead of the list: {"lib/cell": "view"} |
 | `cell` | string | yes | cell name |
+| `instances` | object |  | one instance's view ahead of both, by its path from the top: {"I1": "extracted", "I2/X3": "schematic"}; the whole map |
 | `library` | string | yes | library name |
 | `top` | string |  | the schematic it starts from: lib/cell/view |
 | `view` | string | yes | view name: a schematic, or a config naming one |

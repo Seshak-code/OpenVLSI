@@ -233,6 +233,38 @@ int main() {
     check(has(error("config_set", with(sc("cfgtb", "made"), {{"top", "sims/rload/symbol"}})), "not a schematic") && has(error("config_set", with(sc("cfgtb"), {{"viewList", QJsonArray{"spice"}}})), "not a config") &&
               has(error("config_set", with(sc("cfgtb", "made"), {{"viewList", QJsonArray{}}})), "at least one") && has(error("config_set", with(sc("cfgtb", "made"), {{"bindings", QJsonObject{{"rload", "spice"}}}})), "is not"),
           "config_set refuses a top that is no schematic, a view that is no config, an empty list and a binding that names no cell");
+    // ── one instance bound apart from its cell's others, at the top and below it. rload: 3k as spice, 2k by its schematic, 1k extracted ──
+    must("prop_set", {{"library", "sims"}, {"cell", "rload"}, {"view", "extracted"}, {"key", "ports"}, {"value", QJsonArray{"N", "P"}}});
+    schematic("nest");
+    for (auto [name, y] : {std::pair{"P", 300}, std::pair{"N", -300}}) must("pin_add", with(sc("nest"), {{"name", name}, {"direction", "inputOutput"}, {"x", -900}, {"y", y}}));
+    inst("nest", "X1", "rload", 0, 400, {"m", "P"}, {}, "sims");
+    inst("nest", "X2", "rload", 0, -400, {"N", "m"}, {}, "sims");
+    must("symbol_generate", {{"library", "sims"}, {"cell", "nest"}});
+    for (const char* of : {"rload", "nest"}) {
+        const std::string cell = std::string("of_") + of;
+        schematic(cell.c_str());
+        inst(cell.c_str(), "V0", "vdc", 0, 0, {"gnd!", "in"}, {{"dc", "1"}});
+        inst(cell.c_str(), "J1", of, 1000, 600, {"a", "in"}, {}, "sims");
+        inst(cell.c_str(), "J2", of, 1000, -600, {"gnd!", "a"}, {}, "sims");
+    }
+    const auto half = [&](const char* cell, const QJsonObject& instances) {
+        must("config_set", with(sc(cell, "some"), {{"top", QString("sims/%1/schematic").arg(cell)}, {"viewList", QJsonArray{"schematic", "spice"}}, {"instances", instances}}));
+        const QJsonObject o = must("simulate", with(sc(cell, "some"), {{"cards", QJsonArray{".op"}}})).toObject()["plots"].toArray()[0].toObject();
+        return o["values"].toObject()[vec(o, "v(a)")].toDouble();
+    };
+    check(std::abs(half("of_rload", {}) - 0.5) < 1e-9 && std::abs(half("of_rload", {{"J1", "extracted"}}) - 2.0 / 3) < 1e-9 && std::abs(half("of_rload", {{"J1", "extracted"}, {"J2", "spice"}}) - 0.75) < 1e-9,
+          "one instance on its extraction, one on its primitive, and their cell's others where they were");
+    check(std::abs(half("of_nest", {{"J1/X1", "extracted"}}) - 4.0 / 7) < 1e-9 && std::abs(half("of_nest", {{"J1/X1", "extracted"}, {"J2/X1", "extracted"}, {"J2/X2", "spice"}}) - 4.0 / 7) < 1e-9,
+          "and one below another: a second subcircuit for the cell that holds it, as the first is still used");
+    const std::string bound = must("netlist", sc("of_nest", "some")).toString().toStdString();
+    check(has(bound, ".subckt nest__J1 N P\n") && has(bound, ".subckt nest__J2 N P\n") && has(bound, ".subckt rload__extracted N P\n") && must("config_get", sc("of_nest", "some")).toObject()["instances"].toObject().size() == 3,
+          "each named by where it is");
+    must("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J3", "extracted"}}}}));
+    const std::string nowhere = error("netlist", sc("of_nest", "some"));
+    must("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J1", "extracted"}}}}));
+    check(has(nowhere, "has no instance there") && has(error("netlist", sc("of_nest", "some")), "is bound to 'extracted'") && has(error("config_set", with(sc("of_nest", "some"), {{"instances", QJsonObject{{"J1/", "spice"}}}})), "is not"),
+          "a binding for an instance there is none of, to a view its cell lacks, and one that is no path are errors (" + nowhere + ")");
+
     must("view_create", {{"library", "sims"}, {"cell", "cfgtb"}, {"view", "blank"}, {"type", "config"}});
     check(must("config_get", sc("cfgtb", "blank")).toObject()["top"] == "" && must("config_get", sc("cfgtb", "blank")).toObject()["cells"].toArray().isEmpty() && has(error("netlist", sc("cfgtb", "blank")), "needs a top"),
           "a config with no top yet reads as empty, and still cannot be netlisted");

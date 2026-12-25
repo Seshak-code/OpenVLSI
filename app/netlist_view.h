@@ -29,6 +29,7 @@ public:
     QTableWidget* table() const { return table_; }
     QLineEdit* top() const { return top_; }
     QLineEdit* viewList() const { return list_; }
+    QLineEdit* instances() const { return instances_; }
     QString status() const;
     QString text() const;                      // the netlist shown
     bool apply();                              // a config: writes the top and the view list as typed
@@ -42,6 +43,7 @@ private:
     bool config_, behaviour_;
     QLineEdit* top_ = nullptr;
     QLineEdit* list_ = nullptr;
+    QLineEdit* instances_ = nullptr;  // "I1=extracted I2/X3=schematic"
     QLabel* status_;
     QTableWidget* table_;
     QPlainTextEdit* text_;

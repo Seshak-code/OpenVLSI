@@ -7,6 +7,7 @@
 //   top       "lib/cell/view"              the schematic to netlist
 //   viewList  ["schematic", "spice", ...]  the order views are tried in
 //   bindings  {"lib/cell": "view", ...}    a cell's view, ahead of the list
+//   instances {"I1": "view", "I2/X3": ...}  one instance's view, by its path from the top, ahead of both
 //
 // A primitive's `spice` cell property: {"prefix": "M", "template": "[|D] [|G] [|S] [|B] [@model] [@w:w=%]"} where
 // [|pin] is the net on that pin, [@p] the instance's parameter p (else the cell's `params` default; neither is an
@@ -56,7 +57,7 @@ struct ConfigCell {
 struct ConfigInfo {
     std::string top;                 // "lib/cell/view"; "" when a config names none yet
     std::vector<std::string> viewList;
-    std::map<std::string, std::string> bindings;
+    std::map<std::string, std::string> bindings, instances;
     std::vector<ConfigCell> cells;   // in the order met, top down
 };
 ConfigInfo configInfo(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view);

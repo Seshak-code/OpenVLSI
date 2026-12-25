@@ -197,6 +197,13 @@ int main(int argc, char** argv) {
               "a cell bound to a view it lacks shows as having none, and the netlist fails with why");
         check(hier && hier->bind(rowOf("analog/div"), "") && hier->table()->item(rowOf("analog/div"), 2)->text() == "schematic" && hier->table()->rowCount() == 2, "unbound, the view list decides again");
         check(call("edit_undo", {{"library", "analog"}}).ok && hier->table()->item(rowOf("analog/div"), 2)->text() == "none", "each change is an undo step");
+        const QString placed = call("view_get", {{"library", "analog"}, {"cell", "bench"}, {"view", "schematic"}}).value.toObject()["instances"].toArray()[0].toObject()["name"].toString();
+        if (hier) hier->bind(rowOf("analog/div"), ""), hier->instances()->setText(placed + "=extracted");  // (the undo brought the wrong binding back)
+        const bool one = hier && hier->apply() && hier->instances()->text() == placed + "=extracted" && hier->showNetlist() && hier->text().contains("Rlayout a b 2.2k") && hier->table()->item(rowOf("analog/div"), 2)->text() == "schematic";
+        if (hier) hier->instances()->setText(placed);
+        const bool refused = hier && !hier->apply() && hier->status().contains("is not");
+        if (hier) hier->instances()->clear();
+        check(one && refused && hier->apply() && hier->showNetlist() && !hier->text().contains("Rlayout"), "Instances binds one instance by its name, refuses one with no view, and cleared, lets it go (" + placed.toStdString() + ")");
         call("edit_redo", {{"library", "analog"}});
         check(call("editor_open", {{"library", "analog"}, {"cell", "div"}, {"view", "extracted"}}).value == "extracted", "editor_open on an extracted view");
         auto* ext = shell.ciw()->netlistView("analog", "div", "extracted");

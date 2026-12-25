@@ -71,7 +71,9 @@ QJsonObject configJson(oadb::Workspace& ws, const std::string& lib, const std::s
         else o["error"] = q(entry.error);
         cells.append(o);
     }
-    return {{"top", q(info.top)}, {"viewList", list}, {"bindings", bindings}, {"cells", cells}};
+    QJsonObject instances;
+    for (const auto& [path, v] : info.instances) instances[q(path)] = q(v);
+    return {{"top", q(info.top)}, {"viewList", list}, {"bindings", bindings}, {"instances", instances}, {"cells", cells}};
 }
 
 }  // namespace
@@ -141,12 +143,13 @@ void addSimulationCommands(Registry& r) {
            [](Context& c, const QJsonObject& a) { return QJsonValue(configJson(c.workspace, s(a, "library"), s(a, "cell"), s(a, "view"))); },
            true});
     r.add({"config_set", "Writes a config view, creating it when the cell has none of that name: its top (the schematic a netlist starts from), its view list (the order "
-                         "views are tried in for each cell), and its bindings (a cell's view ahead of the list; the whole map, so one left out is unbound). What is not "
+                         "views are tried in for each cell), and its bindings (a cell's view ahead of the list, or one instance's ahead of both; the whole map, so one left out is unbound). What is not "
                          "given stays. One undo step. Returns it as config_get does.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}},
                   {{"top", param("string", "the schematic it starts from: lib/cell/view")},
                    {"viewList", QJsonObject{{"type", "array"}, {"description", "view names in the order tried, as [\"extracted\", \"schematic\", \"spice\"]"}, {"items", QJsonObject{{"type", "string"}}}}},
-                   {"bindings", QJsonObject{{"type", "object"}, {"description", "a cell's view ahead of the list: {\"lib/cell\": \"view\"}"}}}}),
+                   {"bindings", QJsonObject{{"type", "object"}, {"description", "a cell's view ahead of the list: {\"lib/cell\": \"view\"}"}}},
+                   {"instances", QJsonObject{{"type", "object"}, {"description", "one instance's view ahead of both, by its path from the top: {\"I1\": \"extracted\", \"I2/X3\": \"schematic\"}; the whole map"}}}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = c.workspace.library(s(a, "library"));
                const std::string cell = s(a, "cell"), view = s(a, "view");
@@ -171,13 +174,17 @@ void addSimulationCommands(Registry& r) {
                for (auto it = bindings.begin(); it != bindings.end(); ++it)
                    if (it.key().split('/').size() != 2 || !it.value().isString() || it.value().toString().isEmpty())
                        throw std::invalid_argument("a binding is \"lib/cell\": \"view\", and '" + it.key().toStdString() + "' is not");
+               const QJsonObject instances = a["instances"].toObject();
+               for (auto it = instances.begin(); it != instances.end(); ++it)
+                   if (it.key().isEmpty() || it.key().startsWith('/') || it.key().endsWith('/') || !it.value().isString() || it.value().toString().isEmpty())
+                       throw std::invalid_argument("an instance's binding is \"I1/X2\": \"view\", and '" + it.key().toStdString() + "' is not");
                const auto text = [](const QJsonValue& v) {
                    const QByteArray j = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
                    return j.mid(1, j.size() - 2).toStdString();
                };
                l.change("config " + cell + "/" + view, [&] {
                    if (!exists) l.createView(cell, view, "config");
-                   for (const char* key : {"top", "viewList", "bindings"})
+                   for (const char* key : {"top", "viewList", "bindings", "instances"})
                        if (a.contains(key)) l.setProp(cell, view, key, text(a[key]));
                });
                return QJsonValue(configJson(c.workspace, s(a, "library"), cell, view));

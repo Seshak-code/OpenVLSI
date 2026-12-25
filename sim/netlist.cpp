@@ -46,6 +46,8 @@ struct Netlister {
     std::vector<std::string> viewList{"spice", "schematic"};
     bool own = false;                          // a config's list; without one a cell with neither may be Verilog-A alone
     std::map<std::string, std::string> bindings;
+    std::map<std::string, std::string> instances;  // an instance's path from the top -> its view
+    std::set<std::string> met;                     // of those, the ones there are
     std::set<std::string> globals;
     std::string subckts;                       // definitions, each after the ones it uses
     std::map<std::string, std::string> names;  // SUBCKT NAME -> lib/cell/view
@@ -57,7 +59,17 @@ struct Netlister {
     std::string switchView(const std::string& lib, const std::string& cell) {
         oadb::Library& l = ws.library(lib);
         const auto b = bindings.find(lib + "/" + cell);
-        const std::vector<std::string> tries = b == bindings.end() ? viewList : std::vector<std::string>{b->second};
+        return viewAmong(lib, cell, b == bindings.end() ? viewList : std::vector<std::string>{b->second}, b != bindings.end());
+    }
+    // and an instance's, which its own binding may set
+    std::string viewAt(const std::string& path, const std::string& lib, const std::string& cell) {
+        const auto b = instances.find(path);
+        if (b == instances.end()) return switchView(lib, cell);
+        met.insert(path);
+        return viewAmong(lib, cell, {b->second}, true);
+    }
+    std::string viewAmong(const std::string& lib, const std::string& cell, const std::vector<std::string>& tries, bool bound) {
+        oadb::Library& l = ws.library(lib);
         for (const auto& v : tries) {
             if (v == "spice") {
                 if (l.cellProp(cell, "spice")) return v;
@@ -66,11 +78,11 @@ struct Netlister {
             for (const auto& info : l.views(cell))
                 if (info.name == v && (info.type == "schematic" || info.type == "extracted" || info.type == "veriloga")) return v;
         }
-        if (!own && b == bindings.end())
+        if (!own && !bound)
             for (const auto& info : l.views(cell)) if (info.type == "veriloga") return info.name;
         std::string list;
         for (const auto& v : tries) list += (list.empty() ? "" : " ") + v;
-        throw Error("netlist: " + lib + "/" + cell + (b != bindings.end() ? " is bound to '" + list + "', which is not" : " has none of the views")
+        throw Error("netlist: " + lib + "/" + cell + (bound ? " is bound to '" + list + "', which is not" : " has none of the views")
                     + " (" + list + ") a netlist can use: a schematic, extracted or veriloga view, or spice with a spice cell property");
     }
 
@@ -149,7 +161,7 @@ struct Netlister {
     }
 
     // the element lines of a schematic
-    std::string body(const std::string& lib, const std::string& cell, const std::string& view) {
+    std::string body(const std::string& lib, const std::string& cell, const std::string& view, const std::string& path = "") {
         const std::string self = lib + "/" + cell + "/" + view;
         const sch::Connectivity k = sch::extract(ws, lib, cell, view);
         if (!k.ok()) {
@@ -170,7 +182,7 @@ struct Netlister {
             std::map<std::string, std::string> nets;
             if (const auto it = k.instanceNets.find(i.name); it != k.instanceNets.end())
                 for (const auto& [pin, net] : it->second) nets[pin] = node(net, where);
-            const std::string sw = switchView(i.lib, i.cell);
+            const std::string here = path.empty() ? i.name : path + "/" + i.name, sw = viewAt(here, i.lib, i.cell);
             std::string element;
             if (sw == "spice") {
                 const QJsonObject spice = parsed(*ws.library(i.lib).cellProp(i.cell, "spice")).toObject();
@@ -221,7 +233,7 @@ struct Netlister {
                 const std::vector<std::string> sub = ports(i.lib, i.cell, sw), sym = ports(i.lib, i.cell, i.view);
                 if (sub != sym)
                     throw Error("netlist: " + where + ": the pins of " + i.lib + "/" + i.cell + "/" + i.view + " differ from its " + sw + "'s");
-                const std::string name = define(i.lib, i.cell, sw);
+                const std::string name = define(i.lib, i.cell, sw, here);
                 element = startsWith(i.name, "X") ? i.name : "X" + i.name;
                 o << element;
                 for (const auto& p : sub) o << " " << nets.at(p);
@@ -233,13 +245,26 @@ struct Netlister {
         return o.str();
     }
 
-    // a schematic as a .subckt (once); its name
-    std::string define(const std::string& lib, const std::string& cell, const std::string& view) {
-        const std::string key = lib + "/" + cell + "/" + view;
+    // a schematic as a .subckt (once); its name: the cell's, or, for an instance bound to another view than its cell's, that and the view's, and for one with a binding
+    // below it, that and its path
+    std::string define(const std::string& lib, const std::string& cell, const std::string& view, const std::string& path = "") {
+        std::string key = lib + "/" + cell + "/" + view, name = cell;
+        const auto below = instances.lower_bound(path + "/");
+        const bool deep = !path.empty() && below != instances.end() && below->first.rfind(path + "/", 0) == 0;
+        if (deep && ws.library(lib).viewType(cell, view) == "extracted") throw Error("netlist: the config binds " + below->first + ", but " + path + " is on its extracted view, whose instances are not bound one by one");
+        std::string usual;
+        try {
+            usual = path.empty() ? view : switchView(lib, cell);
+        } catch (const Error&) {
+        }
+        if (deep) name += "__" + path, key += " at " + path;
+        else if (view != usual) name += "__" + view;
+        for (char& ch : name)
+            if (!std::isalnum((unsigned char)ch) && ch != '_' && name.size() > cell.size()) ch = '_';
         if (std::find(stack.begin(), stack.end(), key) != stack.end()) throw Error("netlist: " + key + " contains itself");
-        if (const auto it = names.find(upper(cell)); it != names.end()) {
-            if (it->second != key) throw Error("netlist: " + it->second + " and " + key + " would both be subcircuit " + cell);
-            return cell;
+        if (const auto it = names.find(upper(name)); it != names.end()) {
+            if (it->second != key) throw Error("netlist: " + it->second + " and " + key + " would both be subcircuit " + name);
+            return name;
         }
         std::string lines;
         if (ws.library(lib).viewType(cell, view) == "extracted") {
@@ -275,14 +300,14 @@ struct Netlister {
             stack.pop_back();
         } else {
             stack.push_back(key);
-            lines = body(lib, cell, view);
+            lines = body(lib, cell, view, path);
             stack.pop_back();
         }
-        names[upper(cell)] = key;
-        std::string head = ".subckt " + cell;
+        names[upper(name)] = key;
+        std::string head = ".subckt " + name;
         for (const auto& p : ports(lib, cell, view)) head += " " + node(p, key);
-        subckts += head + "\n" + lines + ".ends " + cell + "\n";
-        return cell;
+        subckts += head + "\n" + lines + ".ends " + name + "\n";
+        return name;
     }
 };
 
@@ -337,6 +362,10 @@ Netlister configured(oadb::Workspace& ws, const std::string& lib, const std::str
             const QJsonObject o = parsed(*b).toObject();
             for (auto it = o.begin(); it != o.end(); ++it) n.bindings[it.key().toStdString()] = it.value().toString().toStdString();
         }
+        if (const auto i = l.prop(cell, view, "instances")) {
+            const QJsonObject o = parsed(*i).toObject();
+            for (auto it = o.begin(); it != o.end(); ++it) n.instances[it.key().toStdString()] = it.value().toString().toStdString();
+        }
     } else if (type != "schematic") {
         throw Error("netlist: " + lib + "/" + cell + "/" + view + " is a " + type + " view, not a schematic or config");
     }
@@ -348,7 +377,7 @@ Netlister configured(oadb::Workspace& ws, const std::string& lib, const std::str
 ConfigInfo configInfo(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view) {
     std::string tl, tc, tv;
     Netlister n = configured(ws, lib, cell, view, tl, tc, tv, false);
-    ConfigInfo info{tl.empty() ? std::string() : tl + "/" + tc + "/" + tv, n.viewList, n.bindings, {}};
+    ConfigInfo info{tl.empty() ? std::string() : tl + "/" + tc + "/" + tv, n.viewList, n.bindings, n.instances, {}};
     if (tl.empty()) return info;
     std::map<std::string, size_t> at;
     std::set<std::string> walked;
@@ -391,6 +420,8 @@ Deck deck(oadb::Workspace& ws, const std::string& lib, const std::string& cell, 
     Netlister n = configured(ws, lib, cell, view, tl, tc, tv, true);
     n.stack.push_back(tl + "/" + tc + "/" + tv);
     const std::string top = n.body(tl, tc, tv);
+    for (const auto& [path, bound] : n.instances)
+        if (!n.met.count(path)) throw Error("netlist: the config binds instance " + path + " to " + bound + ", and " + tl + "/" + tc + "/" + tv + " has no instance there");
     std::string out = "* " + tl + "/" + tc + "/" + tv + " (OpenVLSI)\n";
     if (!n.globals.empty()) {
         out += ".global";
