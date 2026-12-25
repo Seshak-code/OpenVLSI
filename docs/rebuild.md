@@ -90,8 +90,8 @@ should be as usable as Virtuoso + ADE Explorer + Spectre for the same circuit.
 | ADE Verifier | Requirements traced to Assembler results | ours | M4 |
 | Genus | Synthesis views (physical-aware later, MCMM) | Yosys, OpenROAD | M5 |
 | Innovus | Floorplan, power grid, place, CTS, route views | OpenROAD (ORFS) | M5 |
-| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once) | AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
-| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |
+| Tempus | STA views | OpenSTA | M5 |
+| Voltus | IR drop / EM views | OpenROAD PDN/PSM | M6 |
 
 ## Milestone 1: the analog loop
 
@@ -379,8 +379,8 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Genus, Joules | Yosys through ORFS, any ORFS setting; power at every stage, and a routed design's with a gate-level test's activity at its clock (`power_analyze`) | Clock gating and retiming knobs |
 | Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring | Interactive floorplan and power planning, ECO |
 | Modus | — | Scan insertion, ATPG, BIST |
-| Tempus | OpenSTA at every corner and mode, RC derates | OCV/AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
-| Voltus | Static IR | Dynamic IR, EM limits, package models |
+| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once) | AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
+| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
 | Integrity 3D-IC, Clarity, Celsius, Sigrity | — | Out of scope for now: multi-die, field solvers, thermal |
