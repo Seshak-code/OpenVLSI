@@ -555,7 +555,8 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     r.x0 = (all.x0 - kAround) / options.step * options.step, r.y0 = (all.y0 - kAround) / options.step * options.step;
     const int64_t wide = (all.x1 + kAround - r.x0) / options.step + 1, high = (all.y1 + kAround - r.y0) / options.step + 1;
     const double places = double(wide) * double(high) * r.metals;
-    if (places > 3e8) throw std::invalid_argument("the cell is too large for this router at a step of " + std::to_string(options.step) + " database units: " + std::to_string(int64_t(places / 1e6)) + " million places (300 at most); give a larger step");
+    constexpr double kMost = 1e8;  // at 16 bytes each, 1.6 GB
+    if (places > kMost) throw std::invalid_argument("the cell is too large for this router at a step of " + std::to_string(options.step) + " database units: " + std::to_string(int64_t(places / 1e6)) + " million places (100 at most); give a larger step, or a lower top metal");
     r.nx = int(wide), r.ny = int(high);
     const size_t total = size_t(wide) * size_t(high) * size_t(r.metals);
     r.wireBlock.resize(total), r.viaBlock.resize(total), r.of.resize(total), r.askew.resize(total), r.cost.resize(total), r.from.resize(total), r.seen.assign(total, 0);
@@ -728,7 +729,7 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         out.nets.push_back(std::move(one));
     }
     // What the grid had no way for, a finer one may: the whole cell again, and the better of the two
-    if (!out.failed.empty() && options.step / 2 >= 5 * tech.grid && options.step / 2 % tech.grid == 0 && places * 4 <= 3e8) {
+    if (!out.failed.empty() && options.step / 2 >= 5 * tech.grid && options.step / 2 % tech.grid == 0 && places * 4 <= kMost) {
         RouteOptions finer = options;
         finer.step = options.step / 2;
         RouteResult again = route(ws, library, tech, cell, view, finer);
