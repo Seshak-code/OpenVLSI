@@ -364,6 +364,11 @@ def step_rv32i(m, work, flowdir):
           and t["hold"][0]["slack_ns"] == min(c["hold_slack_ns"] for c in by.values()), f"timing reads the SRAM's own at each corner: the worst path ends there, {worst['slack_ns']:.2f} ns of slack at {worst['corner']}, and hold {t['hold'][0]['slack_ns']:.2f} ns")
     limit = by["slow"]["clocks"][0]
     check(limit["half_cycle_limit"] and abs(limit["min_period_ns"] - (40.0 - 2 * by["slow"]["setup_slack_ns"])) < 0.01, f"the SRAM works on the falling edge, so half a cycle is the limit: {limit['min_period_ns']:.2f} ns at slow")
+    # The routed core runs its firmware with its layout's delays; its memory's come before most cells' in the SDF
+    ihp = os.path.expanduser("~/eda/ihp-verilog/RM_IHPSG13_1P_core_behavioral_bm_bist.v")
+    ram = ihp if os.path.isfile(ihp) else os.path.join(here, "sram_core_model.v")
+    run = m("test_run", name="rv32i_gate", testbench=[os.path.join(here, "tb_core.v"), ram], top="tb", dut="tb.dut", level="gate", flow_run=st["run"], time_limit_ns=300000)
+    check(run.get("passed") is True, f"test_run gate: the routed core prints \"Hello, world!\" at 25 MHz with its layout's delays, its SRAM's included {run.get('error', '')}")
     made = m("flow_make_macro", run=st["run"], library="rv", cell="soc_core")
     placed = {(i["library"], i["cell"]) for i in m("layout_objects_get", library="rv", cell="soc_core")["instances"]}
     check(("sg13g2_sram", sram) in placed and made["netlist"] is None and len(made["pins"]) == 14,

@@ -256,7 +256,8 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
         }
         d.capacitance += cell.capacitance;
     }
-    t << save << "\n.tran " << c.stepSeconds << " " << d.stop - d.start << "\n.end\n";
+    // The step is ours and the grid is linear: neither the corners of the currents nor truncation error need cut it, and one step length is one factorization
+    t << save << "\n.options minbreak=1 trtol=1e9\n.tran " << c.stepSeconds << " " << d.stop - d.start << "\n.end\n";
     d.text = t.str();
     return d;
 }
