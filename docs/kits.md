@@ -14,7 +14,7 @@ and ASAP7 come with the app as kits, and yours is no different from them: silico
 - **Use it:** in the Library Manager, right click a library, Attach Process… (`layout_tech_set`).
 
 A kit is looked for beside the workspace (`kits/<name>/`), then in your own folder (`~/OpenVLSI/kits`, or `OPENVLSI_KITS`), then among those built in; the first with a name wins. To give a kit to
-someone, give them the folder.
+someone, give them the folder. A kit can hold scripts (its decks, its power grid) that KLayout and OpenROAD run on your computer: use kits only from people you trust.
 
 ## kit.json
 

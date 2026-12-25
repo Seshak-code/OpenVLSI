@@ -32,7 +32,7 @@ std::string rulesDeck(const Tech& t) {
         n << v << of;
         return n.str();
     };
-    o << "# The design rules of the kit " << t.kit << ", as its kit.json has them (by OpenVLSI)\nsource($in_gds)\nreport(" << quoted("Design rules of " + t.kit) << ", $report_file)\ndeep\n";
+    o << "# A kit's design rules, as its kit.json has them (by OpenVLSI)\nsource($in_gds)\nreport(" << quoted("Design rules of " + t.kit) << ", $report_file)\ndeep\n";
     std::map<std::string, std::string> of;  // a layer's name -> its variable
     for (const auto& l : t.layers) {
         const std::string v = "l" + std::to_string(of.size());

@@ -47,7 +47,7 @@ Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
     static const char* const kColors[] = {"#39bfff", "#ccccd9", "#d80000", "#93e837", "#dcd146", "#ffb060", "#c080ff", "#60d0a0"};
     std::set<std::string> names;
     std::map<std::pair<int, int>, std::string> numbers;
-    static const std::regex gds("(\\d{1,5})/(\\d{1,5})"), color("#[0-9A-Fa-f]{6}");
+    static const std::regex gds("(\\d{1,5})/(\\d{1,5})"), color("#[0-9A-Fa-f]{6}"), plain("[A-Za-z_][A-Za-z0-9_.-]{0,63}");  // a name goes into scripts and forms
     for (const auto& l : r.rows("layers")) {
         l.known({"name", "gds", "color", "about"});
         TechLayer one{l.requiredText("name"), 0, 0, l.text("color", kColors[t.layers.size() % std::size(kColors)]), l.text("about")};
@@ -56,6 +56,7 @@ Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
         if (!number.empty() && !std::regex_match(number, m, gds)) l.problem("gds", "is \"" + number + "\": layer/datatype, as \"8/0\"");
         else if (!number.empty()) one.layer = std::stoi(m[1]), one.datatype = std::stoi(m[2]);
         if (!std::regex_match(one.color, color)) l.problem("color", "is \"" + one.color + "\": as \"#39bfff\"");
+        if (!one.name.empty() && !std::regex_match(one.name, plain)) l.problem("name", "is letters, digits, _ . and -, a letter first");
         if (!one.name.empty() && !names.insert(one.name).second) l.problem("name", "is " + one.name + ", which another layer has");
         if (const auto [at, fresh] = numbers.emplace(std::pair{one.layer, one.datatype}, one.name); !number.empty() && !fresh) l.problem("gds", "is " + number + ", which " + at->second + " has");
         t.layers.push_back(one);

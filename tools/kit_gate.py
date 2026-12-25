@@ -75,6 +75,9 @@ def main():
             row["um2" if kind == "area" else "um"] = value
         r = put(row, "layout", "rules", name)
     check(r["ok"], f"three metals, two vias, five more layers and {len(rules)} rules of its own: sound {r['problems']}")
+    r = put({"gds": "77/0"}, "layout", "layers", "x\nsystem(1)")
+    check(not r["ok"] and "letters, digits" in r["problems"][0], "a layer's name is plain: it goes into the check's script")
+    put(None, "layout", "layers", "x\nsystem(1)")
     r = put({"check": "widht", "layer": "Tub", "um": 1}, "layout", "rules", "bad")
     check(len(r["problems"]) == 2, f"both mistakes in a row are named at once: {r['problems']}")
     check(put(None, "layout", "rules", "bad")["ok"], "null takes the row out")
