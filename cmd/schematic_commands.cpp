@@ -226,7 +226,7 @@ void addSchematicCommands(Registry& r) {
            }});
     // What the layout must keep, said on the schematic: its view property "constraints", [{type, instances}]
     const QJsonObject kConstraint = {{"type", "string"}, {"enum", QJsonArray{"matched_pair", "current_mirror", "symmetry"}},
-                                     {"description", "matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and "
+                                     {"description", "matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A (rows 2: B A A B below them). current_mirror: two or more of one length and "
                                                      "finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4). "
                                                      "symmetry: two devices alike, of any kind, drawn as each other's mirror image about the layout's axis"}};
     const QJsonObject kInstances = {{"type", "array"}, {"description", "the instances' names"}, {"items", QJsonObject{{"type", "string"}}}};
@@ -234,7 +234,7 @@ void addSchematicCommands(Registry& r) {
         return QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(s(a, "cell"), s(a, "view"), "constraints").value_or("[]"))).array();
     };
     r.add({"constraint_add", "Adds a layout constraint to a schematic's instances; layout_generate draws by it.",
-           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", kConstraint}, {"instances", kInstances}}),
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", kConstraint}, {"instances", kInstances}}, {{"rows", param("integer", "a matched pair in 1 row (default) or 2")}}),
            [constraintsOf](Context& c, const QJsonObject& a) {
                auto& l = lib(c, a);
                const QJsonArray names = a["instances"].toArray();
@@ -272,7 +272,12 @@ void addSchematicCommands(Registry& r) {
                for (const auto& v : all)
                    for (const auto& n : v.toObject()["instances"].toArray())
                        if (names.contains(n)) throw std::invalid_argument(n.toString().toStdString() + " is already matched or symmetric");
-               all.append(QJsonObject{{"type", a["type"]}, {"instances", names}});
+               QJsonObject added{{"type", a["type"]}, {"instances", names}};
+               if (const int rows = a["rows"].toInt(1); rows != 1) {
+                   if (rows != 2 || a["type"] != "matched_pair") throw std::invalid_argument("rows is 1 or 2, of a matched pair");
+                   added["rows"] = 2;
+               }
+               all.append(added);
                l.change("match " + together, [&] { l.setProp(s(a, "cell"), s(a, "view"), "constraints", QJsonDocument(all).toJson(QJsonDocument::Compact).toStdString()); });
                return QJsonValue(all);
            }});

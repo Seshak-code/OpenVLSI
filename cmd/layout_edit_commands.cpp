@@ -440,15 +440,16 @@ void addLayoutEditCommands(Registry& r) {
     r.add({"layout_pcell_pair", "Generates the master of a matched pair (once per size) and returns its cell's name: two transistors of one size sharing their source in one diffusion, their fingers A B B A "
                                 "about one centre, poly strips past both ends; terminals S on Metal1, DA, DB, GA and GB on Metal2.",
            object({{"library", kLib}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"nmos", "pmos"}}, {"description", "both transistors' kind"}}}, {"w", param("number", "each one's total width, database units")},
-                   {"l", param("number", "gate length, database units")}, {"ng", param("integer", "each one's fingers: 4, 8, ...")}}),
+                   {"l", param("number", "gate length, database units")}, {"ng", param("integer", "each one's fingers: 4, 8, ...")}},
+                  {{"rows", param("integer", "1 (default), or 2: B A A B below, so that a gradient up the page cancels too (ng 4, crossed over, or 8, 16, ...)")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
                const bool pmos = a["type"] == "pmos";
                const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
-               const layout::Generated g = layout::mosPairCell(t, pmos, w, len, a["ng"].toInt());
+               const layout::Generated g = layout::mosPairCell(t, pmos, w, len, a["ng"].toInt(), a["rows"].toInt(1));
                std::string name;
-               l.change("generate a matched pair", [&] { name = ensureMaster(l, g, "pair_" + mosName(pmos, w, len, a["ng"].toInt()), t); });
+               l.change("generate a matched pair", [&] { name = ensureMaster(l, g, (a["rows"].toInt(1) == 2 ? "quad_" : "pair_") + mosName(pmos, w, len, a["ng"].toInt()), t); });
                return QJsonValue(q(name));
            }});
     r.add({"layout_pcell_mirror", "Generates the master of a current mirror (once per size) and returns its cell's name: transistors of one finger width and length sharing source and gate, their pairs of fingers "
@@ -573,7 +574,7 @@ void addLayoutEditCommands(Registry& r) {
                if (!con.ok()) throw std::invalid_argument("the schematic has errors: " + con.errors.front());
 
                struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
-                               std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; };
+                               std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; int rows = 1; };
                std::vector<Device> devices;
                for (const auto& i : sch::instances(l, cell, schematic)) {
                    const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
@@ -631,7 +632,7 @@ void addLayoutEditCommands(Registry& r) {
                        if (mirror) one.mirror.push_back(d.ng);
                        if (&d != &one) one.partners.push_back({d.name, d.nets});
                    }
-                   one.g = mirror ? layout::mosMirrorCell(t, one.pmos, one.w / one.ng, one.len, one.mirror) : layout::mosPairCell(t, one.pmos, one.w, one.len, one.ng);
+                   one.g = mirror ? layout::mosMirrorCell(t, one.pmos, one.w / one.ng, one.len, one.mirror) : layout::mosPairCell(t, one.pmos, one.w, one.len, one.ng, one.rows = v.toObject()["rows"].toInt(1));
                    for (auto& d : devices) if (d.name == one.name) d = one;
                    devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device& d) { return std::any_of(one.partners.begin(), one.partners.end(), [&](const auto& p) { return p.first == d.name; }); }), devices.end());
                }
@@ -682,7 +683,7 @@ void addLayoutEditCommands(Registry& r) {
                            continue;
                        }
                        const bool pair = !d.partners.empty() && d.mirror.empty();
-                       const std::string master = ensureMaster(l, d.g, d.mirror.empty() ? (pair ? "pair_" : "") + mosName(d.pmos, d.w, d.len, d.ng) : mirrorName(d.pmos, d.w / d.ng, d.len, d.mirror), t);
+                       const std::string master = ensureMaster(l, d.g, d.mirror.empty() ? (!pair ? "" : d.rows == 2 ? "quad_" : "pair_") + mosName(d.pmos, d.w, d.len, d.ng) : mirrorName(d.pmos, d.w / d.ng, d.len, d.mirror), t);
                        QJsonObject nets;
                        std::string names = d.name;
                        for (const char* term : {"D", "G", "S"}) {

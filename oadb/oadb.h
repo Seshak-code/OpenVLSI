@@ -114,6 +114,10 @@ public:
     // Cell properties (JSON text): the cell's CDF parameters, simulator info, instance-name prefix, ...
     void setCellProp(const std::string& cell, const std::string& key, const std::string& json);
     std::optional<std::string> cellProp(const std::string& cell, const std::string& key) const;
+    std::map<std::string, std::string> cellProps(const std::string& cell) const;
+
+    // Every instance in this library, in schematics and layouts, of one library's cell placed as another's; how many
+    int moveMasters(const std::string& fromLib, const std::string& fromCell, const std::string& toLib, const std::string& toCell);
 
     std::string viewType(const std::string& cell, const std::string& view) const;
 

@@ -4,6 +4,9 @@
 
 #include <QJsonDocument>
 
+#include <algorithm>
+#include <map>
+#include <regex>
 #include <stdexcept>
 #include <string>
 
@@ -20,6 +23,70 @@ QString q(const std::string& v) { return QString::fromStdString(v); }
 oadb::Library& lib(Context& c, const QJsonObject& a) { return c.workspace.library(s(a, "library")); }
 
 const QJsonObject kLib = str("library name"), kCell = str("cell name"), kView = str("view name");
+
+// "lib/cell" and "lib/cell/view" in a property's text (a config's top and bindings, an ADE setup's designs) as another's
+std::string renamed(std::string text, const std::string& from, const std::string& to) {
+    for (const std::string end : {"\"", "/"}) {
+        const std::string was = "\"" + from + end, now = "\"" + to + end;
+        for (size_t at = 0; (at = text.find(was, at)) != std::string::npos; at += now.size()) text.replace(at, was.size(), now);
+    }
+    return text;
+}
+
+// All a library says of a cell said of another: how many instances
+int rename(oadb::Library& l, const std::string& fromLib, const std::string& from, const std::string& toLib, const std::string& to) {
+    int moved = 0;
+    l.change("rename " + from + " to " + to, [&] {
+        moved = l.moveMasters(fromLib, from, toLib, to);
+        for (const auto& cell : l.cells())
+            for (const auto& v : l.views(cell))
+                for (const auto& [key, value] : l.props(cell, v.name))
+                    if (const std::string now = renamed(value, fromLib + "/" + from, toLib + "/" + to); now != value) l.setProp(cell, v.name, key, now);
+    });
+    return moved;
+}
+
+// A cell's own netlist (its CDL) defines it by name
+void nameInNetlist(oadb::Library& l, const std::string& from, const std::string& to) {
+    const auto text = l.cellProp(to, "cdl");
+    if (!text) return;
+    static const std::regex head("(\\.SUBCKT[ \\t]+)([^ \\t\\\\]+)", std::regex::icase);
+    std::string out;
+    auto from_ = text->cbegin();
+    for (std::smatch m; std::regex_search(from_, text->cend(), m, head); from_ = m.suffix().first) out += std::string(m.prefix()) + m[1].str() + (m[2] == from ? to : m[2].str());
+    out += std::string(from_, text->cend());
+    if (out != *text) l.setCellProp(to, "cdl", out);
+}
+
+void copyView(oadb::Library& from, const std::string& cell, const std::string& view, oadb::Library& into, const std::string& toCell, const std::string& toView) {
+    const std::string type = from.viewType(cell, view);
+    into.createView(toCell, toView, type);
+    for (const auto& x : from.pins(cell, view)) into.addPin(toCell, toView, x);
+    for (const auto& x : from.instances(cell, view)) into.addInstance(toCell, toView, x);
+    for (const auto& x : from.wires(cell, view)) into.addWire(toCell, toView, x);
+    for (const auto& x : from.labels(cell, view)) into.addLabel(toCell, toView, x);
+    for (const auto& x : from.shapes(cell, view)) into.addShape(toCell, toView, x);
+    std::map<std::string, std::string> ids;  // a layout instance's, there and here
+    if (const auto shapes = from.layoutShapes(cell, view); type == "layout") {
+        auto placed = from.layoutInstances(cell, view);
+        for (auto& i : placed) if (i.lib.empty() && &from != &into) i.lib = from.name();
+        into.addLayoutObjects(toCell, toView, shapes, placed);
+        const auto now = into.layoutInstances(toCell, toView);
+        for (size_t k = 0; k < now.size() && k < placed.size(); ++k) ids[std::to_string(placed[k].id)] = std::to_string(now[k].id);
+    }
+    for (auto [key, value] : from.props(cell, view)) {
+        value = renamed(value, from.name() + "/" + cell, into.name() + "/" + toCell);
+        if (key == "connectivity") {  // what layout_generate placed, by the instances' ids
+            QJsonObject all = QJsonDocument::fromJson(QByteArray::fromStdString(value)).object();
+            const QJsonObject was = all["instances"].toObject();
+            QJsonObject is;
+            for (auto it = was.begin(); it != was.end(); ++it) if (const auto id = ids.find(it.key().toStdString()); id != ids.end()) is[q(id->second)] = it.value();
+            all["instances"] = is;
+            value = QJsonDocument(all).toJson(QJsonDocument::Compact).toStdString();
+        }
+        into.setProp(toCell, toView, key, value);
+    }
+}
 
 }  // namespace
 
@@ -75,10 +142,45 @@ void addCoreCommands(Registry& r) {
                lib(c, a).createCell(s(a, "cell"));
                return QJsonValue(a["cell"]);
            }});
-    r.add({"cell_rename", "Renames a cell.", params({{"library", kLib}, {"cell", kCell}, {"to", str("new cell name")}}),
+    r.add({"cell_rename", "Renames a cell, and everything in the workspace that names it follows: its instances in schematics and layouts, configs and ADE setups. Each library's change is an undo step of its own. Returns "
+                          "the new name and how many instances moved.",
+           params({{"library", kLib}, {"cell", kCell}, {"to", str("new cell name")}}),
            [](Context& c, const QJsonObject& a) {
-               lib(c, a).renameCell(s(a, "cell"), s(a, "to"));
+               const std::string home = s(a, "library"), from = s(a, "cell"), to = s(a, "to");
+               int placed = 0;
+               lib(c, a).change("rename cell " + from + " to " + to, [&] {
+                   lib(c, a).renameCell(from, to);
+                   nameInNetlist(lib(c, a), from, to);
+                   placed += rename(lib(c, a), home, from, home, to);
+               });
+               for (const auto& other : c.workspace.libraries())
+                   if (other != home) placed += rename(c.workspace.library(other), home, from, home, to);
+               return QJsonValue(QJsonObject{{"cell", a["to"]}, {"instances", placed}});
+           }});
+    r.add({"cell_copy", "Copies a cell with its properties and all of its views, in this library or into another, as one undo step there. What it places stays placed; its own configs and ADE setups that name it name the copy.",
+           cmd::object({{"library", kLib}, {"cell", kCell}, {"to", str("the copy's name")}}, {{"to_library", str("the library to put it in (default the same)")}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library &from = lib(c, a), &into = a.contains("to_library") ? c.workspace.library(s(a, "to_library")) : from;
+               const std::string cell = s(a, "cell"), to = s(a, "to");
+               into.change("copy " + from.name() + "/" + cell + " to " + to, [&] {
+                   into.createCell(to);
+                   for (const auto& [key, value] : from.cellProps(cell)) into.setCellProp(to, key, value);
+                   nameInNetlist(into, cell, to);
+                   for (const auto& v : from.views(cell)) copyView(from, cell, v.name, into, to, v.name);
+               });
                return QJsonValue(a["to"]);
+           }});
+    r.add({"view_copy", "Copies a view: beside it under another name, or to another cell (made when there is none), in this library or another. One undo step.",
+           cmd::object({{"library", kLib}, {"cell", kCell}, {"view", kView}}, {{"to_view", str("the copy's name (default the same)")}, {"to_cell", str("the cell to put it in (default the same)")}, {"to_library", str("and the library (default the same)")}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library &from = lib(c, a), &into = a.contains("to_library") ? c.workspace.library(s(a, "to_library")) : from;
+               const std::string cell = s(a, "cell"), view = s(a, "view"), toCell = a.contains("to_cell") ? s(a, "to_cell") : cell, toView = a.contains("to_view") ? s(a, "to_view") : view;
+               into.change("copy " + cell + "/" + view + " to " + toCell + "/" + toView, [&] {
+                   const auto cells = into.cells();
+                   if (std::find(cells.begin(), cells.end(), toCell) == cells.end()) into.createCell(toCell);
+                   copyView(from, cell, view, into, toCell, toView);
+               });
+               return QJsonValue(QJsonObject{{"library", q(into.name())}, {"cell", q(toCell)}, {"view", q(toView)}});
            }});
     r.add({"cell_delete", "Deletes a cell with all its views.", params({{"library", kLib}, {"cell", kCell}}),
            [](Context& c, const QJsonObject& a) {

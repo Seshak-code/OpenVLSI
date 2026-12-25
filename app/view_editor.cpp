@@ -121,6 +121,7 @@ void ViewEditor::buildMenus() {
             status_->setText(r.ok ? done : "✗ " + r.error);
         };
         act(edit, "Match Pair", QKeySequence("Shift+M"), [constrain] { constrain("constraint_add", {{"type", "matched_pair"}}, "Matched: a generated layout draws the two as one cell, their fingers A B B A"); });
+        act(edit, "Match Pair in Two Rows", QKeySequence(), [constrain] { constrain("constraint_add", {{"type", "matched_pair"}, {"rows", 2}}, "Matched: a generated layout draws the two as one cell, A B B A over B A A B"); });
         act(edit, "Match Mirror", {}, [constrain] { constrain("constraint_add", {{"type", "current_mirror"}}, "Matched: a generated layout draws them as one cell, their fingers about one centre"); });
         act(edit, "Make Symmetric", {}, [constrain] { constrain("constraint_add", {{"type", "symmetry"}}, "Symmetric: a generated layout draws the two as each other's mirror image"); });
         act(edit, "Unmatch", {}, [constrain] { constrain("constraint_delete", {}, "No longer matched"); });
@@ -187,7 +188,7 @@ void ViewEditor::buildMenus() {
     act(viewMenu, "Zoom In", QKeySequence("]"), [this] { canvas_->zoomBy(2); });
     act(viewMenu, "Zoom Out", QKeySequence("["), [this] { canvas_->zoomBy(0.5); });
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "editor_tool"}, {"Delete", "editor_delete"}, {"Cancel", "editor_escape"}, {"Rotate", "editor_rotate"},
-                       {"Properties…", "instance_rename"}, {"Match Pair", "constraint_add"}, {"Match Mirror", "constraint_add"}, {"Make Symmetric", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
+                       {"Properties…", "instance_rename"}, {"Match Pair", "constraint_add"}, {"Match Pair in Two Rows", "constraint_add"}, {"Match Mirror", "constraint_add"}, {"Make Symmetric", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
                        {"Symbol from Schematic", "symbol_generate"}, {"Check", "schematic_check"}, {"Electrical Rules", "verify_erc"}, {"Plot Net", "editor_plot_nets"}, {"Descend", "editor_descend"}, {"Line", "editor_tool"},
                        {"Rectangle", "editor_tool"}, {"Polygon", "editor_tool"}, {"Ellipse", "editor_tool"}, {"Label…", "editor_tool"}, {"Fit", "editor_fit"}, {"Zoom In", "editor_zoom"},
                        {"Zoom Out", "editor_zoom"}});

@@ -264,6 +264,48 @@ int main() {
         check(call("edit_undo", {{"library", "analog"}}).ok && exported() == before, "one undo returns them all");
     }
 
+    // Copies, and a rename that everything follows
+    {
+        const auto textOf = [&](const char* lib, const QString& cell) {  // that cell's part of the library's text, its name left out
+            QString all = must("library_export", {{"library", lib}}).toString(), out;
+            bool in = false;
+            for (const QString& line : all.split('\n', Qt::SkipEmptyParts)) {
+                if (line.startsWith("cell ")) { in = line == "cell " + cell; continue; }
+                if (in) out += line + "\n";
+            }
+            return out;
+        };
+        must("library_create", {{"library", "other"}, {"path", "other.oalib"}});
+        must("cell_prop_set", {{"library", "analog"}, {"cell", "inv"}, {"key", "cdl"}, {"value", ".SUBCKT inv A Y\n.ENDS\n.SUBCKT inv2 A\n.ENDS\n"}});
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_b"}});
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv"}, {"to_library", "other"}});
+        QString mine = textOf("analog", "inv");
+        check(mine.contains("instance MP prims/pmos/symbol") && mine == textOf("other", "inv") && mine.replace(".SUBCKT inv A", ".SUBCKT inv_b A") == textOf("analog", "inv_b"),
+              "a cell copied beside itself and into another library: the same views, objects and properties, its own netlist under its new name");
+        must("view_copy", {{"library", "analog"}, {"cell", "inv"}, {"view", "schematic"}, {"to_view", "schematic_old"}});
+        check(must("view_list", {{"library", "analog"}, {"cell", "inv"}}).toArray().size() == 3 && !call("view_copy", {{"library", "analog"}, {"cell", "inv"}, {"view", "schematic"}}).ok, "a view copied beside itself; onto itself it is refused");
+        // a testbench in the other library, a config and an ADE setup that name the inverter
+        must("cell_create", {{"library", "other"}, {"cell", "tb"}});
+        must("view_create", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"type", "schematic"}});
+        must("instance_add", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"master_library", "analog"}, {"master_cell", "inv"}, {"x", 0}, {"y", 0}});
+        must("instance_add", {{"library", "other"}, {"cell", "tb"}, {"view", "schematic"}, {"master_library", "other"}, {"master_cell", "inv"}, {"x", 900}, {"y", 0}});
+        must("view_create", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"type", "config"}});
+        must("prop_set", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "bindings"}, {"value", QJsonObject{{"analog/inv", "schematic"}, {"other/inv", "schematic"}}}});
+        must("prop_set", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "top"}, {"value", "analog/inv/schematic"}});
+        const QJsonObject moved = must("cell_rename", {{"library", "analog"}, {"cell", "inv"}, {"to", "not1"}}).toObject();
+        const QString tb = textOf("other", "tb");
+        check(moved["instances"].toInt() == 6, "a rename says how many instances moved: " + std::to_string(moved["instances"].toInt()));
+        check(tb.contains("instance I0 analog/not1/symbol") && tb.contains("instance I1 other/inv/symbol") && str(must("prop_get", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "bindings"}})).find("analog/not1") != std::string::npos &&
+                  must("prop_get", {{"library", "other"}, {"cell", "tb"}, {"view", "config"}, {"key", "top"}}) == "analog/not1/schematic" && must("cell_prop_get", {{"library", "analog"}, {"cell", "not1"}, {"key", "cdl"}}).toString().startsWith(".SUBCKT not1 A"),
+              "renamed, its instances, a config's top and bindings and its own netlist follow; another library's cell of that name does not");
+        must("cell_rename", {{"library", "analog"}, {"cell", "not1"}, {"to", "inv"}});
+        check(textOf("other", "tb").contains("instance I0 analog/inv/symbol") && textOf("analog", "inv").contains("instance MP prims/pmos/symbol"), "and back");
+        check(!call("cell_rename", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_b"}}).ok && textOf("other", "tb").contains("instance I0 analog/inv/symbol"), "a name that is taken changes nothing");
+        must("cell_copy", {{"library", "analog"}, {"cell", "inv"}, {"to", "inv_c"}});
+        must("edit_undo", {{"library", "analog"}});
+        check(!must("cell_list", {{"library", "analog"}}).toArray().contains("inv_c"), "one undo takes a copy away");
+    }
+
     // errors: a short, a label on nothing
     label("Y2", 200, 150);
     label("orphan", 1000, 1000);

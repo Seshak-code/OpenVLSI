@@ -410,6 +410,27 @@ std::map<std::string, std::string> Library::props(const std::string& cell, const
     return out;
 }
 
+std::map<std::string, std::string> Library::cellProps(const std::string& cell) const {
+    std::map<std::string, std::string> out;
+    Stmt q(db_, "SELECT key, value FROM cellprops WHERE cell_id = ?1");
+    q.bind(1, cellId(cell));
+    while (q.step()) out[q.text(0)] = q.text(1);
+    return out;
+}
+
+int Library::moveMasters(const std::string& fromLib, const std::string& fromCell, const std::string& toLib, const std::string& toCell) {
+    int moved = 0;
+    change("place " + toLib + "/" + toCell + " for " + fromLib + "/" + fromCell, [&] {
+        for (const std::string table : {"instances", "linsts"}) {
+            // a layout's master with no library is this one's own, and stays so
+            Stmt(db_, "UPDATE " + table + " SET master_lib = CASE WHEN master_lib = '' AND ?3 = ?5 THEN '' ELSE ?3 END, master_cell = ?4 WHERE master_cell = ?2 AND (master_lib = ?1 OR (master_lib = '' AND ?1 = ?5))")
+                .bind(1, fromLib).bind(2, fromCell).bind(3, toLib).bind(4, toCell).bind(5, name_).step();
+            moved += sqlite3_changes(db_);
+        }
+    });
+    return moved;
+}
+
 std::string Library::viewType(const std::string& cell, const std::string& view) const {
     Stmt s(db_, "SELECT type FROM views WHERE id = ?1");
     s.bind(1, viewId(cell, view)).step();

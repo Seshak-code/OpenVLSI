@@ -214,48 +214,106 @@ static MatchedRow matchedRow(const Tech& t, Generated& g, bool pmos, int64_t wf,
     return m;
 }
 
-Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng) {
-    if (t.name != "sg13g2") throw std::invalid_argument("no transistor generator for process " + t.name);
-    if (ng < 4 || ng % 4) throw std::invalid_argument("a matched pair needs fingers in fours (ng 4, 8, ...), to lie A B B A about one centre; ng is " + std::to_string(ng));
-    if (w % ng) throw std::invalid_argument("width " + std::to_string(w) + " nm does not divide over " + std::to_string(ng) + " fingers");
-    const int64_t wf = w / ng;
+// A row of a matched pair, its units (two gates about a drain) belonging to one transistor or the other: everything but the Metal2 rails, whose vias are here
+struct PairRow {
+    int64_t railX0, railX1;                 // the rails' ends: the same for all four
+    int64_t drain[2], gate[2];              // their vias' lower edges, by transistor
+    int64_t strapMiddle;                    // of the sources' Metal1
+};
+static PairRow pairRow(const Tech& t, Generated& g, bool pmos, int64_t wf, int64_t l, const std::vector<int>& units, bool traded) {
     const TechVia& via = t.vias[0];
     const TechMetal& m2 = t.metals[1];
     const int64_t rail = via.cut + 2 * via.endcapUpper, railPitch = rail + std::max(m2.minSpace, via.space);
-    Generated g;
     auto add = [&](const LayerKey& k, const Rect& r) { g.shapes.push_back(rectShape(k, r)); };
-    const int fingers = 2 * ng;
-    const MatchedRow row = matchedRow(t, g, pmos, wf, l, fingers);
+    const MatchedRow row = matchedRow(t, g, pmos, wf, l, 2 * (int)units.size());
+    const Rect strap = g.terminals["S"].back().second;
     const int64_t pitch = row.pitch, stripTop = row.stripTop;
     if (stripTop - row.stripBottom < railPitch + via.cut + 2 * via.endcapLower)  // both drains' vias on one strip
         throw std::invalid_argument("a finger of " + std::to_string(wf) + " nm is too narrow for a matched pair's two drain rails over it: use fewer, wider fingers");
-    const auto isB = [](int unit) { return unit % 4 == 1 || unit % 4 == 2; };  // A B B A
 
     // A unit: two gates about a drain, joined in poly above it, one contact; its Metal1 rises to its own gate's rail
     const int64_t contY = std::max(stripTop + kMetalSpace + kMetalOverCont, wf + kContOnPolyToActiv);
-    const int64_t drainVia[2] = {stripTop - via.endcapLower - via.cut, stripTop - via.endcapLower - via.cut - railPitch};
-    const int64_t gateViaA = std::max(contY + kContSize + kMetalOverCont, drainVia[0] + railPitch);
-    const int64_t gateVia[2] = {gateViaA, gateViaA + railPitch};
-    int64_t first[2] = {INT64_MAX, INT64_MAX}, last[2] = {0, 0};
-    for (int unit = 0; unit < fingers / 2; ++unit) {
-        const int b = isB(unit);
+    const int64_t upper = stripTop - via.endcapLower - via.cut, nearer = std::max(contY + kContSize + kMetalOverCont, upper + railPitch);
+    PairRow out{0, 0, {}, {}, (strap.y0 + strap.y1) / 2};
+    for (int b = 0; b < 2; ++b) {
+        const int slot = traded ? !b : b;
+        out.drain[b] = upper - slot * railPitch, out.gate[b] = nearer + slot * railPitch;
+    }
+    int64_t first = INT64_MAX, last = 0;
+    for (int unit = 0; unit < (int)units.size(); ++unit) {
+        const int b = units[(size_t)unit];
         const int64_t x = row.column(2 * unit + 1), gate = row.firstGate + 2 * unit * pitch, vx = x + floorToGrid((kContSize - via.cut) / 2, t.grid);
         for (int f = 0; f < 2; ++f) add(kGatPoly, {gate + f * pitch, -kGateEndcap, gate + f * pitch + l, contY - kPolyOverCont});
         add(kGatPoly, {gate, contY - kPolyOverCont, gate + pitch + l, contY + kContSize + kPolyOverCont});
         add(kCont, {x, contY, x + kContSize, contY + kContSize});
-        add(kMetal1, {x - kMetalOverCont, contY - kMetalOverCont, x + kContSize + kMetalOverCont, gateVia[b] + via.cut + via.endcapLower});
-        add({via.cutLayer, 0}, {vx, gateVia[b], vx + via.cut, gateVia[b] + via.cut});
-        add({via.cutLayer, 0}, {vx, drainVia[b], vx + via.cut, drainVia[b] + via.cut});
-        first[b] = std::min(first[b], vx), last[b] = std::max(last[b], vx + via.cut);
+        add(kMetal1, {x - kMetalOverCont, contY - kMetalOverCont, x + kContSize + kMetalOverCont, out.gate[b] + via.cut + via.endcapLower});
+        add({via.cutLayer, 0}, {vx, out.gate[b], vx + via.cut, out.gate[b] + via.cut});
+        add({via.cutLayer, 0}, {vx, out.drain[b], vx + via.cut, out.drain[b] + via.cut});
+        first = std::min(first, vx), last = std::max(last, vx + via.cut);
     }
+    out.railX0 = first - via.endcapUpper, out.railX1 = last + via.endcapUpper;
+    return out;
+}
+
+Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng, int rows) {
+    if (t.name != "sg13g2") throw std::invalid_argument("no transistor generator for process " + t.name);
+    if (rows != 1 && rows != 2) throw std::invalid_argument("a matched pair lies in one row or two");
+    if (ng < 4 || ng % 4) throw std::invalid_argument("a matched pair needs fingers in fours (ng 4, 8, ...), to lie A B B A about one centre; ng is " + std::to_string(ng));
+    if (rows == 2 && ng != 4 && ng % 8) throw std::invalid_argument("a matched pair in two rows needs 4 fingers each, crossed over, or eights (ng 8, 16, ...); ng is " + std::to_string(ng));
+    if (w % ng) throw std::invalid_argument("width " + std::to_string(w) + " nm does not divide over " + std::to_string(ng) + " fingers");
+    const int64_t wf = w / ng;
+    const TechVia& via = t.vias[0];
+    const TechMetal& m2 = t.metals[1];
+    std::vector<int> units;  // A B B A; in two rows of one unit each, A B
+    for (int u = 0; u < ng / rows; ++u) units.push_back(u % 4 == 1 || u % 4 == 2);
+    Generated g;
+    auto add = [&](const LayerKey& k, const Rect& r) { g.shapes.push_back(rectShape(k, r)); };
+    const auto drawRail = [&](const std::string& name, int64_t x0, int64_t x1, int64_t y) {  // y: its vias' lower edge
+        const Rect r{x0, y - via.endcapUpper, x1, y + via.cut + via.endcapUpper};
+        add({m2.layer, 0}, r);
+        g.terminals[name].push_back({1, r});
+    };
+    const PairRow up = pairRow(t, g, pmos, wf, l, units, false);
     // the four rails are of one length, so each net's load is the other's
-    const int64_t railX0 = std::min(first[0], first[1]) - via.endcapUpper, railX1 = std::max(last[0], last[1]) + via.endcapUpper;
+    if (rows == 1) {
+        for (int b = 0; b < 2; ++b) drawRail(b ? "DB" : "DA", up.railX0, up.railX1, up.drain[b]), drawRail(b ? "GB" : "GA", up.railX0, up.railX1, up.gate[b]);
+        return g;
+    }
+    // The other row, B A A B, upside down below, on the same sources' strap. Its two transistors' rails trade places, so the straps joining the rows are as long for one as for the other
+    for (int& b : units) b = !b;
+    Generated low;
+    const PairRow down = pairRow(t, low, pmos, wf, l, units, true);
+    const int64_t twice = 2 * up.strapMiddle;
+    for (oadb::LayoutShape s : low.shapes) {
+        for (auto& p : s.points) p.y = twice - p.y;
+        g.shapes.push_back(std::move(s));
+    }
+    if (pmos) {  // the two rows' implant and well as one
+        const int64_t right = 2 * (int64_t)units.size() * (l + 2 * kContToGate + kContSize) + 2 * kActivOverCont + kContSize;
+        add(kPsd, {-kPsdOverActiv, twice, right + kPsdOverActiv, 0});
+        add(kNwell, {-kNwellOverActiv, twice, right + kNwellOverActiv, 0});
+    }
+    // A strap a net on Metal3, two on either side: GA and DA left, GB and DB right
+    const TechVia& via2 = t.vias[1];
+    const TechMetal& m3 = t.metals[2];
+    const int64_t wide = std::max(m3.minWidth, via2.cut + 2 * via2.enclosureUpper), next = wide + std::max(m3.minSpace, via2.space), inset = floorToGrid((wide - via2.cut) / 2, t.grid), past = std::max<int64_t>(0, via2.endcapLower - inset);
+    const int64_t x0 = up.railX0 - next - wide - past, x1 = up.railX1 + next + wide + past;
     for (int b = 0; b < 2; ++b)
-        for (const auto& [name, y] : {std::pair{b ? "DB" : "DA", drainVia[b]}, std::pair{b ? "GB" : "GA", gateVia[b]}}) {
-            const Rect r{railX0, y - via.endcapUpper, railX1, y + via.cut + via.endcapUpper};
-            add({m2.layer, 0}, r);
-            g.terminals[name].push_back({1, r});
+        for (const bool gate : {false, true}) {
+            const std::string name = std::string(gate ? "G" : "D") + (b ? "B" : "A");
+            const int64_t top = gate ? up.gate[b] : up.drain[b], bottom = twice - (gate ? down.gate[b] : down.drain[b]) - via.cut;
+            drawRail(name, x0, x1, top);
+            drawRail(name, x0, x1, bottom);
+            const int64_t out = gate ? 0 : next, x = b ? up.railX1 + out : up.railX0 - wide - out;
+            const Rect strap{x, bottom - via2.endcapUpper, x + wide, top + via2.cut + via2.endcapUpper};
+            add({m3.layer, 0}, strap);
+            g.terminals[name].push_back({2, strap});
+            for (const int64_t y : {top, bottom}) add({via2.cutLayer, 0}, {x + inset, y, x + inset + via2.cut, y + via2.cut});
         }
+    // up, to stand on the line that other transistors' sources' straps do
+    const int64_t rise = g.terminals["S"].back().second.y0 - extentOf(g).y0;
+    for (auto& s : g.shapes) for (auto& p : s.points) p.y += rise;
+    for (auto& [name, on] : g.terminals) for (auto& [metal, r] : on) r.y0 += rise, r.y1 += rise;
     return g;
 }
 
