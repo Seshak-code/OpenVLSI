@@ -362,6 +362,13 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
     cfg.scanChains = a["scan_chains"].toInt();
     cfg.clockGating = a["clock_gating"].toBool();
+    const QJsonObject grid = a["power_grid"].toObject();
+    for (auto it = grid.begin(); it != grid.end(); ++it) {
+        const QJsonObject x = it.value().toObject();
+        for (const QString& k : x.keys())
+            if ((k != "width_um" && k != "pitch_um" && k != "offset_um") || !x[k].isDouble()) throw std::invalid_argument("power_grid is, by layer, {width_um, pitch_um, offset_um}");
+        cfg.powerGrid[it.key().toStdString()] = {x["width_um"].toDouble(), x["pitch_um"].toDouble(), x["offset_um"].toDouble()};
+    }
     cfg.block = a["block"].toBool();
     for (const auto& v : a["macros"].toArray()) {
         const QJsonObject m = v.toObject();
@@ -411,7 +418,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     for (const auto& v : cfg.verilog) verilog.append(q(v));
     const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
                           {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"macros", a["macros"].toArray()}, {"die_um", a["die_um"].toArray()}, {"core_margin_um", cfg.coreMargin}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"power_grid", a["power_grid"].toObject()}, {"macros", a["macros"].toArray()}, {"die_um", a["die_um"].toArray()}, {"core_margin_um", cfg.coreMargin}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
                           {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
                           {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
     if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
@@ -697,6 +704,8 @@ void addFlowCommands(Registry& r) {
                    {"core_margin_um", param("number", "with die_um: from the die's edge to the cells' rows (default 20)")},
                    {"macros", QJsonObject{{"type", "array"}, {"description", "[{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others"},
                                           {"items", QJsonObject{{"type", "object"}}}}},
+                   {"power_grid", param("object", "the power grid's straps, by layer, where they are to differ from the platform's: {\"TopMetal1\": {\"width_um\": 5, \"pitch_um\": 40}}, offset_um the first one's place. Wider and closer straps "
+                                                  "lose less voltage (power_analyze) and leave less room for wires")},
                    {"clock_gating", param("boolean", "true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes")},
                    {"block", param("boolean", "true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module"}, {"items", QJsonObject{{"type", "string"}}}}},

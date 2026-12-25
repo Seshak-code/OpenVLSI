@@ -1,4 +1,5 @@
 #include "app/implement.h"
+#include "app/floorplan_view.h"
 
 #include "app/icons.h"
 #include "app/theme.h"
@@ -493,6 +494,10 @@ public:
         blocks_ = new QLineEdit(this);
         blocks_->setPlaceholderText("runs built as blocks, to place where the Verilog has their modules: gcd/run.1 uart/run.3");
         form->addRow("Blocks", blocks_);
+        straps_ = new QLineEdit(this);
+        straps_->setPlaceholderText("the platform's; or width/pitch in µm by layer: TopMetal1=5/38 TopMetal2=5/38");
+        straps_->setAccessibleName("Power straps");
+        form->addRow("Power straps", straps_);
         settings_ = new QLineEdit(this);
         settings_->setPlaceholderText("more ORFS settings: PLACE_DENSITY=0.6 CORE_ASPECT_RATIO=1");
         form->addRow("Settings", settings_);
@@ -554,6 +559,12 @@ private:
         if (scan_->value()) args["scan_chains"] = scan_->value();
         if (gating_->isChecked()) args["clock_gating"] = true;
         if (block_->isChecked()) args["block"] = true;
+        QJsonObject grid;
+        if (!strapsFrom(straps_->text(), &grid)) {
+            error_->setText("Power straps are LAYER=width/pitch, a space between layers: TopMetal1=5/38");
+            return;
+        }
+        if (!grid.isEmpty()) args["power_grid"] = grid;
         if (const QStringList blocks = blocks_->text().split(' ', Qt::SkipEmptyParts); !blocks.isEmpty()) args["blocks"] = QJsonArray::fromStringList(blocks);
         QJsonObject sweep;
         for (const QString& one : sweep_->text().split(' ', Qt::SkipEmptyParts)) {
@@ -584,6 +595,7 @@ private:
     QLineEdit* design_;
     QLineEdit* top_;
     QLineEdit* port_;
+    QLineEdit* straps_;
     QLineEdit* settings_;
     QLineEdit* sweep_;
     QLineEdit* path_;

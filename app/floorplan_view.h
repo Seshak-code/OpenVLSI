@@ -10,10 +10,15 @@
 
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTableWidget;
 
 namespace app {
+
+// A power grid's straps as one types them, TopMetal1=5/38 (width / pitch, um), and as flow_run takes them; false when the text does not read
+bool strapsFrom(const QString& text, QJsonObject* grid);
+QString strapsText(const QJsonObject& grid);
 
 class FloorplanCanvas : public QWidget {
     Q_OBJECT
@@ -48,9 +53,10 @@ class FloorplanView : public QMainWindow {
 public:
     FloorplanView(Session& session, const QString& run, QWidget* parent = nullptr);
     QString run() const { return run_; }
-    QJsonObject plan() const { return plan_; }  // die_um, core_um, macros, cell_area_um2 as they stand
+    QJsonObject plan() const { return plan_; }  // die_um, core_um, macros, cell_area_um2 and power_grid as they stand
     bool move(const QString& instance, double x, double y, const QString& orient);  // false: no such macro
     void setDie(double width, double height);
+    void setStraps(const QJsonObject& grid);  // flow_run's power_grid
     QString problem() const;  // why it cannot be built: overlaps, a macro off the core, too little room; "" when it can
     QString build(QString* error);  // the new run
     QPushButton* buildButton() const { return build_; }
@@ -61,6 +67,7 @@ private:
     Session& session_;
     QString run_;
     QJsonObject plan_;
+    QLineEdit* straps_;
     bool filling_ = false;
     QLabel *title_, *status_;
     QDoubleSpinBox *width_, *height_;

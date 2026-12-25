@@ -7,9 +7,11 @@
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -159,6 +161,18 @@ FloorplanView::FloorplanView(Session& session, const QString& run, QWidget* pare
     };
     width_ = size("Die width");
     height_ = size("Die height");
+    straps_ = new QLineEdit(central);
+    straps_->setAccessibleName("Power straps");
+    straps_->setProperty("api", "floorplan_view_change");
+    straps_->setPlaceholderText("the platform's, or TopMetal1=5/38 TopMetal2=5/38");
+    straps_->setToolTip("The power grid's straps, by layer: width / pitch in µm. Wider and closer ones lose less voltage and leave less room for wires");
+    top->addWidget(new QLabel("Power straps", central));
+    top->addWidget(straps_, 1);
+    connect(straps_, &QLineEdit::editingFinished, this, [this] {
+        QJsonObject grid;
+        if (strapsFrom(straps_->text(), &grid)) setStraps(grid);
+        else status_->setText("Power straps are LAYER=width/pitch, a space between layers: TopMetal1=5/38");
+    });
     top->addStretch(1);
     build_ = new QPushButton("Build with this floorplan", central);
     build_->setProperty("api", "flow_run");
@@ -215,7 +229,29 @@ FloorplanView::FloorplanView(Session& session, const QString& run, QWidget* pare
         return;
     }
     plan_ = r.value.toObject();
+    plan_["power_grid"] = session_.call("flow_status", {{"run", run}}).value.toObject()["power_grid"].toObject();
     show_();
+}
+
+void FloorplanView::setStraps(const QJsonObject& grid) {
+    plan_["power_grid"] = grid;
+    show_();
+}
+
+bool strapsFrom(const QString& text, QJsonObject* grid) {
+    static const QRegularExpression one("^([A-Za-z0-9_]+)=([0-9.]+)/([0-9.]+)$");
+    for (const QString& word : text.split(' ', Qt::SkipEmptyParts)) {
+        const auto m = one.match(word);
+        if (!m.hasMatch()) return false;
+        (*grid)[m.captured(1)] = QJsonObject{{"width_um", m.captured(2).toDouble()}, {"pitch_um", m.captured(3).toDouble()}};
+    }
+    return true;
+}
+
+QString strapsText(const QJsonObject& grid) {
+    QStringList out;
+    for (auto it = grid.begin(); it != grid.end(); ++it) out << QString("%1=%2/%3").arg(it.key()).arg(it.value().toObject()["width_um"].toDouble()).arg(it.value().toObject()["pitch_um"].toDouble());
+    return out.join(' ');
 }
 
 bool FloorplanView::move(const QString& instance, double x, double y, const QString& orient) {
@@ -279,6 +315,7 @@ QString FloorplanView::build(QString* error) {
         places.append(QJsonObject{{"instance", m["instance"]}, {"x_um", m["x_um"]}, {"y_um", m["y_um"]}, {"orient", m["orient"]}});
     }
     args["macros"] = places;
+    if (const QJsonObject grid = plan_["power_grid"].toObject(); !grid.isEmpty()) args["power_grid"] = grid;
     args["wait"] = false;
     const cmd::Result r = session_.call("flow_run", args);
     if (!r.ok) *error = r.error;
@@ -291,6 +328,7 @@ void FloorplanView::show_() {
     const QRectF die = boxOf(plan_["die_um"]), core = boxOf(plan_["core_um"]);
     width_->setValue(die.width());
     height_->setValue(die.height());
+    if (!straps_->hasFocus()) straps_->setText(strapsText(plan_["power_grid"].toObject()));
     const QJsonArray all = plan_["macros"].toArray();
     macros_->setRowCount(int(all.size()));
     double taken = 0;

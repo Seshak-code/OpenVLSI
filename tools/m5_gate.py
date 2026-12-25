@@ -598,6 +598,9 @@ def main():
         for p in (stuck, slow):
             on_a_tester(m, p)
     if a.settings_run:
+        dense = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, power_grid={k: {"width_um": 4.4, "pitch_um": 37.8} for k in ("TopMetal1", "TopMetal2")})
+        drop = [max(n["worst_drop_mv"] for n in m("power_analyze", run=r)["nets"]) for r in (run, dense["run"])]
+        check(m("flow_report", run=dense["run"])["clean"] and drop[1] < 0.6 * drop[0], f"power straps twice as wide and as close: the worst drop {drop[0]:.2f} mV becomes {drop[1]:.2f}, and the chip is clean {dense.get('error', '')}")
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")
         box = m("layout_info", **where)["box"]

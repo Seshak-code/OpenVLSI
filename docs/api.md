@@ -1921,13 +1921,14 @@ Opens a run's floorplan as a tab, to change and build again: macros to drag, the
 
 ### `floorplan_view_change`
 
-Moves or turns a macro in an open floorplan tab, or sizes its die, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.
+Moves or turns a macro in an open floorplan tab, sizes its die, or changes its power straps, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `die_um` | array |  | width and height |
 | `instance` | string |  | a macro's instance |
 | `orient` | string |  | R0, R180, MX or MY |
+| `power_grid` | object |  | its power straps, as flow_run's power_grid |
 | `run` | string | yes | an implementation run: <design>/run.N |
 | `x_um` | number |  | its lower left corner |
 | `y_um` | number |  | its lower left corner |
@@ -2094,6 +2095,7 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 | `die_um` | array |  | the die's width and height, in place of core_utilization |
 | `macros` | array |  | [{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others |
 | `platform` | string | yes | a platform of flow_platforms |
+| `power_grid` | object |  | the power grid's straps, by layer, where they are to differ from the platform's: {"TopMetal1": {"width_um": 5, "pitch_um": 40}}, offset_um the first one's place. Wider and closer straps lose less voltage (power_analyze) and leave less room for wires |
 | `scan_chains` | integer |  | above 0: scan registers in this many chains, for manufacturing test (dft_patterns) |
 | `settings` | object |  | more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings |
 | `top` | string | yes | the top module |

@@ -151,6 +151,39 @@ const std::vector<std::string>& libertyFor(const Platform& p, const std::string&
     throw std::invalid_argument(p.name + " has no corner '" + corner + "' (it has " + known + ")");
 }
 
+std::string withStraps(const std::string& grid, const std::map<std::string, Straps>& by) {
+    // add_pdn_stripe ... to the end of its line, continued lines taken in; the rails (followpins) are the cells' own
+    static const std::regex stripe("add_pdn_stripe\\b(?:[^\\n\\\\]|\\\\\\n|\\\\.)*"), layerOf("-layer\\s+\\{?\\s*([A-Za-z0-9_]+)");
+    std::map<std::string, int> changed;
+    std::string out, known;
+    auto from = grid.cbegin();
+    for (std::smatch m; std::regex_search(from, grid.cend(), m, stripe); from = m.suffix().first) {
+        std::string text = m[0];
+        out += m.prefix();
+        std::smatch l;
+        if (text.find("-followpins") == std::string::npos && std::regex_search(text, l, layerOf)) {
+            const std::string layer = l[1];
+            if ((" " + known + " ").find(" " + layer + " ") == std::string::npos) known += (known.empty() ? "" : " ") + layer;
+            if (const auto at = by.find(layer); at != by.end()) {
+                ++changed[layer];
+                const auto put = [&](const char* option, double value) {
+                    if (!(value > 0)) return;
+                    std::ostringstream number;
+                    number << value;
+                    const std::regex old(std::string(option) + "\\s+(\\{[^}]*\\}|\\S+)");
+                    if (std::regex_search(text, old)) text = std::regex_replace(text, old, std::string(option) + " {" + number.str() + "}");
+                    else text += std::string(" ") + option + " {" + number.str() + "}";
+                };
+                put("-width", at->second.width), put("-pitch", at->second.pitch), put("-offset", at->second.offset);
+            }
+        }
+        out += text;
+    }
+    out.append(from, grid.cend());
+    for (const auto& [layer, x] : by) if (!changed.count(layer)) throw std::invalid_argument("the power grid has no straps on " + layer + " (it has them on " + (known.empty() ? "none" : known) + ")");
+    return out;
+}
+
 std::string knownPlatforms() {
     std::string names;
     for (const auto& p : platforms()) names += (names.empty() ? "" : ", ") + p.name;
@@ -466,6 +499,8 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (sized && !(cfg.dieWidth > 2 * cfg.coreMargin && cfg.dieHeight > 2 * cfg.coreMargin && cfg.coreMargin >= 0)) return "a die is wider and higher than twice the core's margin";
         if (sized && (cfg.settings.count("DIE_AREA") || cfg.settings.count("CORE_AREA"))) return "the die's size is given twice: as DIE_AREA or CORE_AREA too";
     }
+    for (const auto& [layer, x] : cfg.powerGrid)
+        if (!(x.width >= 0 && x.pitch >= 0 && x.offset >= 0) || (x.width == 0 && x.pitch == 0 && x.offset == 0) || (x.pitch > 0 && x.pitch <= 2 * x.width)) return "the power grid's straps on " + layer + " need a width or a pitch, in um, the pitch over twice the width: a supply and a ground strap lie in it";
     if (cfg.clockGating) {
         if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && p->clockGate.empty()) return "no clock gate is known on " + cfg.platform;
         if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && cfg.scanChains && p->scanClockGate.empty()) return "no clock gate that a test can hold open is known on " + cfg.platform + ": clock gating or scan chains, not both";
@@ -877,6 +912,22 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
             settings.emplace("MACRO_PLACE_HALO", "10 10");  // room for the rows between them, not a channel of ORFS's 80 um
             settings.emplace("RTLMP_MIN_CHANNEL_SIZE", "20 20");
         }
+    } catch (const std::exception& e) {
+        return fail(std::string("RTL flow: ") + e.what());
+    }
+    if (!cfg.powerGrid.empty()) try {
+        // the design's own grid, or blocks', else the platform's
+        std::string file = settings.count("PDN_TCL") ? settings["PDN_TCL"] : std::string();
+        if (file.empty()) {
+            static const std::regex own("PDN_TCL\\s*\\?=\\s*\\$\\(PLATFORM_DIR\\)/(\\S+)");
+            std::smatch m;
+            const std::string config = slurp(flow::platformFile(pdk, tools.flowDir, "config.mk"));
+            if (!std::regex_search(config, m, own)) return fail("RTL flow: the platform " + pdk.name + " names no power grid to change");
+            file = flow::platformFile(pdk, tools.flowDir, m[1]);
+        }
+        const std::string grid = flow::withStraps(slurp(file), cfg.powerGrid);
+        std::ofstream(src / "straps.tcl") << grid;
+        settings["PDN_TCL"] = (src / "straps.tcl").string();
     } catch (const std::exception& e) {
         return fail(std::string("RTL flow: ") + e.what());
     }

@@ -311,6 +311,21 @@ int main() {
         check(call("flow_list", {{"design", "other"}}).value.toArray().isEmpty() && call("flow_list", {{"design", "d"}}).value.toArray().size() == 4, "flow_list by design");
     }
 
+    // ── a power grid changed by hand ──
+    {
+        const auto has = [](const std::string& text, const std::string& what) { return text.find(what) != std::string::npos; };
+        const std::string grid = "define_pdn_grid -name {grid}\nadd_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins \\\n  -extend_to_core_ring\nadd_pdn_stripe -grid {grid} -layer {TopMetal1} -width {2.200} -pitch {75.6} -offset {13.600} \\\n  -extend_to_core_ring\nadd_pdn_connect -grid {grid} -layers {Metal1 TopMetal1}\n";
+        const std::string wide = flow::withStraps(grid, {{"TopMetal1", {5, 40, 0}}});
+        check(has(wide, "-layer {TopMetal1} -width {5} -pitch {40} -offset {13.600} \\\n  -extend_to_core_ring\nadd_pdn_connect") && has(wide, "-layer {Metal1} -width {0.44} -pitch {7.56}"), "a layer's straps change, the rails and the rest stay");
+        std::string why;
+        try { flow::withStraps(grid, {{"Metal5", {5, 40, 0}}}); } catch (const std::exception& e) { why = e.what(); }
+        check(has(why, "no straps on Metal5") && has(why, "on TopMetal1"), "a layer without straps is refused, and those that have them are named");
+        QJsonObject narrow = good;
+        narrow["power_grid"] = QJsonObject{{"TopMetal1", QJsonObject{{"width_um", 5}, {"pitch_um", 8}}}};
+        const cmd::Result r = call("flow_run", narrow);
+        check(!r.ok && r.error.contains("pitch over twice the width"), "straps with no room for the other supply between them are refused");
+    }
+
     // ── a floorplan by hand: what is refused before a run is made ──
     {
         const auto refused = [&](const QJsonObject& more, const char* why) {

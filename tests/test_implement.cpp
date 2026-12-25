@@ -215,6 +215,10 @@ int main(int argc, char** argv) {
             const QJsonObject off = session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"instance", "ram"}, {"x_um", 300}}).value.toObject();
             check(off["problem"].toString().contains("outside the core") && !floor->buildButton()->isEnabled() && session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"die_um", QJsonArray{1200, 400}}}).value.toObject()["problem"] == "" && floor->buildButton()->isEnabled(),
                   "past the core it cannot be built, and in a wider die it can");
+            QJsonObject grid;
+            check(app::strapsFrom("TopMetal1=5/38 TopMetal2=4.4/37.8", &grid) && grid["TopMetal2"].toObject()["pitch_um"] == 37.8 && app::strapsText(grid) == "TopMetal1=5/38 TopMetal2=4.4/37.8" && !app::strapsFrom("TopMetal1=5", &grid) &&
+                      session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"power_grid", grid}}).value.toObject()["power_grid"] == grid && floor->findChild<QLineEdit*>()->text() == app::strapsText(grid),
+                  "power straps as one types them, and in the tab");
             check(!session.call("floorplan_view_change", {{"run", "gcd/run.2"}, {"instance", "rom"}}).ok && !session.call("flow_floorplan", {{"run", "gcd/run.1"}}).ok, "a macro that is not there, or a run with no floorplan, is refused");
         }
 

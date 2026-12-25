@@ -86,6 +86,11 @@ struct Macros {
 };
 Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner = {});
 
+// The straps of a power grid on one layer, um; 0: as the grid has them
+struct Straps { double width = 0, pitch = 0, offset = 0; };
+// A power grid's Tcl (OpenROAD's pdn) with the straps of some layers changed; throws naming the layers that have straps when one has none
+std::string withStraps(const std::string& grid, const std::map<std::string, Straps>& by);
+
 }  // namespace flow
 
 namespace acutesim::compute::orchestration {
@@ -138,6 +143,7 @@ struct RtlFlowConfig {
     int threads = 0;                 // for its tools; 0: all but two of the machine's
     std::vector<MacroPlace> macros;  // placed by hand; the flow places the others
     double dieWidth = 0, dieHeight = 0, coreMargin = 20;  // um; 0: by the utilization
+    std::map<std::string, flow::Straps> powerGrid;  // by layer: the platform's grid with these straps changed
     std::optional<Eco> eco;          // changes to a finished run of the same design, not a run from the Verilog
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };

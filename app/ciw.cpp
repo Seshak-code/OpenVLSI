@@ -187,14 +187,15 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                              return QJsonValue(view->plan());
                          },
                          true});
-    session_.addCommand({"floorplan_view_change", "Moves or turns a macro in an open floorplan tab, or sizes its die, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.",
+    session_.addCommand({"floorplan_view_change", "Moves or turns a macro in an open floorplan tab, sizes its die, or changes its power straps, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.",
                          cmd::object({{"run", kFloorRun}}, {{"instance", cmd::param("string", "a macro's instance")}, {"x_um", cmd::param("number", "its lower left corner")}, {"y_um", cmd::param("number", "its lower left corner")},
-                                                            {"orient", cmd::param("string", "R0, R180, MX or MY")}, {"die_um", QJsonObject{{"type", "array"}, {"description", "width and height"}, {"items", QJsonObject{{"type", "number"}}}}}}),
+                                                            {"orient", cmd::param("string", "R0, R180, MX or MY")}, {"power_grid", cmd::param("object", "its power straps, as flow_run's power_grid")}, {"die_um", QJsonObject{{"type", "array"}, {"description", "width and height"}, {"items", QJsonObject{{"type", "number"}}}}}}),
                          [this](cmd::Context&, const QJsonObject& a) {
                              const auto it = floorplanViews_.find(a["run"].toString());
                              if (it == floorplanViews_.end() || !it->second) throw std::runtime_error("no floorplan tab is open for " + a["run"].toString().toStdString() + " (floorplan_view)");
                              FloorplanView& v = *it->second;
                              if (const QJsonArray die = a["die_um"].toArray(); die.size() == 2) v.setDie(die[0].toDouble(), die[1].toDouble());
+                             if (a.contains("power_grid")) v.setStraps(a["power_grid"].toObject());
                              if (a.contains("instance")) {
                                  QJsonObject now;
                                  for (const auto& m : v.plan()["macros"].toArray()) if (m.toObject()["instance"] == a["instance"]) now = m.toObject();
