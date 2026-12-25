@@ -1900,9 +1900,10 @@ Builds one design at every combination of the values in sweep, several runs at o
 | `design` | string | yes | the runs' design name: letters, digits, _ |
 | `parallel` | integer |  | runs at once (default 3): each gets its share of the cores |
 | `platform` | string | yes | a platform of flow_platforms |
+| `runs` | integer |  | a budget: only this many of the combinations are built, chosen one after another by what the finished ones gave: first apart, then towards the best trades of speed, area and energy |
 | `scan_chains` | integer |  | as flow_run's |
 | `settings` | object |  | ORFS variables every run has |
-| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations |
+| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations, or 4096 with runs |
 | `top` | string | yes | the top module |
 | `verilog` | array | yes | the Verilog sources: absolute paths |
 | `wait` | boolean |  | wait for them all (default true) |

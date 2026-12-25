@@ -496,6 +496,12 @@ public:
         sweep_->setPlaceholderText("to compare: clock_period_ns=2,3,4 core_utilization=40,60 PLACE_DENSITY=0.6,0.7");
         sweep_->setToolTip("Lists of values: a run at every combination, side by side (flow_explore). They replace the clock period and utilization above.");
         form->addRow("Explore", sweep_);
+        budget_ = new QSpinBox(this);
+        budget_->setRange(0, 4096);
+        budget_->setSpecialValueText("every combination");
+        budget_->setAccessibleName("Runs");
+        budget_->setToolTip("At most this many of the combinations, each chosen by what the finished ones gave: towards the best trades of speed, area and energy");
+        form->addRow("Runs", budget_);
         for (auto [w, n] : std::initializer_list<std::pair<QWidget*, const char*>>{{design_, "Design"}, {top_, "Top module"}, {platform_, "Platform"}, {clock_, "Clock period"},
                                                                                 {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}, {sweep_, "Explore"}, {blocks_, "Blocks"}})
             w->setAccessibleName(n);
@@ -561,6 +567,7 @@ private:
             sweep[name] = values;
         }
         if (!sweep.isEmpty()) args["sweep"] = sweep;
+        if (!sweep.isEmpty() && budget_->value()) args["runs"] = budget_->value();
         const cmd::Result r = session_.call(sweep.isEmpty() ? "flow_run" : "flow_explore", args);
         if (!r.ok) {
             error_->setText(r.error);  // the form stays open, with what was wrong
@@ -581,6 +588,7 @@ private:
     QDoubleSpinBox* util_;
     QSpinBox* scan_;
     QCheckBox* gating_;
+    QSpinBox* budget_;
     QCheckBox* block_;
     QLineEdit* blocks_;
     QListWidget* files_;

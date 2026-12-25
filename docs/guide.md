@@ -156,6 +156,8 @@ Settings beyond clock and utilization are any ORFS variable, as `PLACE_DENSITY=0
 combination is built, several at once, as an ordinary run. The exploration's tab puts them side by side: top frequency against die area on a chart, with the best
 trades joined, and a table of each one's slack, power, energy a cycle, DRC and LVS. The fastest, smallest and least-energy builds are named among those that pass.
 
+More combinations than you can build? Set **Runs** to a number (`runs`): only that many are built. The first few are spread out, and each one after them is chosen by what the finished ones gave, towards the best trades of speed, area and energy. On made-up designs, 24 runs of 4,096 come three to four times as near to the best as 24 spread evenly.
+
 ### 5. Sign off
 
 From a run's tab:

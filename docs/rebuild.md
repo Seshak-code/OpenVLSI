@@ -384,7 +384,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
 | Integrity 3D-IC, Clarity, Celsius, Sigrity | — | Out of scope for now: multi-die, field solvers, thermal |
-| Cerebrus | `flow_explore`: a run at every combination of settings, several at once; frequency, die area, energy, DRC and LVS side by side, the front of the best trades | A search that chooses its next points from the last ones (this is a grid) |
+| Cerebrus | `flow_explore`: a run at every combination of settings, several at once; frequency, die area, energy, DRC and LVS side by side, the front of the best trades; with a budget (`runs`), a Gaussian process chooses each run from the last ones | Learning from one design to the next |
 | Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each), menu items of one's own from a script; every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
 | PDKs | IHP SG13G2 (cells, IO, SRAM), ASAP7, ASAP5, SkyWater 130 (sky130hd) | Foundry PDKs (licensed; encrypted models cannot be read) |
 

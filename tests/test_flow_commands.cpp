@@ -5,16 +5,19 @@
 // without them): gcd on asap7 from flow_run to flow_report, its LVS plainly unavailable, and a real run stopped.
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
+#include "flow/search.h"
 #include "oadb/oadb.h"
 
 #include <QJsonDocument>
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <random>
 #include <signal.h>
 #include <string>
 #include <sys/wait.h>
@@ -308,6 +311,65 @@ int main() {
         check(call("flow_list", {{"design", "other"}}).value.toArray().isEmpty() && call("flow_list", {{"design", "d"}}).value.toArray().size() == 4, "flow_list by design");
     }
 
+    // ── choosing what to build: made-up designs of four settings with eight values each, their three costs smooth and pulling apart, a third of the points not passing ──
+    {
+        std::vector<std::vector<double>> space;
+        for (int k = 0; k < 4096; ++k) space.push_back({k % 8 / 7.0, k / 8 % 8 / 7.0, k / 64 % 8 / 7.0, k / 512 / 7.0});
+        std::vector<std::array<double, 3>> mixes;
+        for (int i = 0; i <= 6; ++i) for (int j = 0; i + j <= 6; ++j) mixes.push_back({i / 6.0, j / 6.0, (6 - i - j) / 6.0});
+        double chosen = 0, even = 0;
+        size_t different = 0;
+        for (int seed = 1; seed <= 10; ++seed) {
+            std::mt19937 g((unsigned)seed);
+            const auto u = [&] { return double(g()) / 2147483648.0 - 1; };
+            double lin[3][4], bend[3][4], centre[3][4], plane[4];
+            for (int j = 0; j < 3; ++j) for (int k = 0; k < 4; ++k) lin[j][k] = u(), bend[j][k] = std::max(0.0, u()), centre[j][k] = (u() + 1) / 2;
+            for (double& p : plane) p = u();
+            const auto side = [&](size_t c) { double f = 0; for (size_t k = 0; k < 4; ++k) f += plane[k] * space[c][k]; return f; };
+            std::vector<double> sides;
+            for (size_t c = 0; c < space.size(); ++c) sides.push_back(side(c));
+            std::nth_element(sides.begin(), sides.begin() + 2730, sides.end());
+            const auto build = [&](size_t c) {
+                flow::TriedPoint t{c, true, side(c) <= sides[2730], {}};
+                for (int j = 0; j < 3; ++j) {
+                    double v = 0;
+                    for (size_t k = 0; k < 4; ++k) v += lin[j][k] * space[c][k] + 1.5 * bend[j][k] * (space[c][k] - centre[j][k]) * (space[c][k] - centre[j][k]);
+                    t.costs.push_back(v);
+                }
+                return t;
+            };
+            // for every mix of the costs, how far the best passing run is from the best there is
+            const auto regret = [&](const std::vector<flow::TriedPoint>& tried) {
+                double sum = 0;
+                for (const auto& m : mixes) {
+                    const auto cost = [&](const flow::TriedPoint& t) { return t.passes ? m[0] * t.costs[0] + m[1] * t.costs[1] + m[2] * t.costs[2] : 5.0; };
+                    double best = 5, got = 5;
+                    for (size_t c = 0; c < space.size(); ++c) best = std::min(best, cost(build(c)));
+                    for (const auto& t : tried) got = std::min(got, cost(t));
+                    sum += got - best;
+                }
+                return sum / double(mixes.size());
+            };
+            const auto run = [&](size_t spread) {
+                std::vector<flow::TriedPoint> tried;
+                std::set<size_t> seen;
+                while (tried.size() < 24) tried.push_back(build(flow::nextPoint(space, tried, spread))), seen.insert(tried.back().candidate);
+                different += seen.size();
+                return regret(tried);
+            };
+            chosen += run(6) / 10, even += run(24) / 10;
+        }
+        check(different == 480 && chosen < 0.35 * even, "24 of 4,096 points, chosen by what the others gave, come " + std::to_string(even / chosen) + " times as near to the best trades as 24 spread evenly (" +
+                                                            std::to_string(chosen) + ", " + std::to_string(even) + "), over ten designs");
+        // one still being built keeps its neighbours from being chosen at once
+        std::vector<flow::TriedPoint> tried;
+        for (const size_t c : {0, 2000, 4095, 700}) tried.push_back({c, true, true, {space[c][0], 1 - space[c][1], space[c][2]}});
+        const size_t one = flow::nextPoint(space, tried, 2);
+        tried.push_back({one, false, false, {}});
+        const size_t two = flow::nextPoint(space, tried, 2);
+        check(one != two && one < space.size() && two < space.size(), "two at once are two different ones");
+    }
+
     // ── an exploration: every combination a run, each failing on its own (this tool leaves no reports) ──
     {
         QJsonObject sweep = good;
@@ -331,6 +393,14 @@ int main() {
         check(done.ok && all && runs.size() == 4 && rep["state"] == "done" && rep["best"].toObject().isEmpty(), "four points are four runs; none passed, so none is best: " + done.error.toStdString());
         const QJsonObject first = call("flow_status", {{"run", rep["points"].toArray()[0].toObject()["run"]}}).value.toObject();
         check(first["clock_period_ns"].toDouble() == 2 && first["settings"].toObject()["PLACE_DENSITY"].toDouble() == 0.5, "each run has its point's values");
+        QJsonObject few = sweep;
+        few["sweep"] = QJsonObject{{"clock_period_ns", many}, {"PLACE_DENSITY", QJsonArray{0.5, 0.6}}};
+        few["runs"] = 3;
+        const QJsonObject some = call("flow_explore", few).value.toObject();
+        std::set<QString> values;
+        for (const auto& p : some["points"].toArray()) values.insert(QString::fromUtf8(QJsonDocument(p.toObject()["values"].toObject()).toJson(QJsonDocument::Compact)));
+        few["runs"] = 0;
+        check(some["points"].toArray().size() == 3 && values.size() == 3 && some["state"] == "done" && some["runs"] == 3 && !call("flow_explore", few).ok, "with a budget, three of 130 combinations are built");
         check(call("flow_explore_list", {}).value.toArray().at(0).toObject()["points"] == 4 && !call("flow_explore_report", {{"explore", "d/explore.7"}}).ok, "flow_explore_list; a missing one is refused");
     }
 

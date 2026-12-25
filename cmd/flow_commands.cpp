@@ -7,6 +7,7 @@
 #include "cmd/run_record.h"
 #include "flow/liberty.h"
 #include "flow/rtl_flow.h"
+#include "flow/search.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
 #include "sim/ade.h"
@@ -408,7 +409,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
 
 // An exploration: one design at every combination of the values given, each an ordinary run. Its record, <design>/explore.N/run.json,
 // lists the points: the values, the run, how it went.
-constexpr size_t kMostPoints = 64;
+constexpr size_t kMostPoints = 64, kMostChosenFrom = 4096;  // built all; or chosen from, with a budget of runs
 
 // a with a point's values in place: the clock and the utilization are flow_run's own parameters, the rest ORFS variables
 QJsonObject atPoint(QJsonObject a, const QJsonObject& values) {
@@ -425,7 +426,7 @@ QJsonObject atPoint(QJsonObject a, const QJsonObject& values) {
     return a;
 }
 
-std::vector<QJsonObject> grid(const QJsonObject& sweep) {
+std::vector<QJsonObject> grid(const QJsonObject& sweep, size_t most = kMostPoints) {
     std::vector<QJsonObject> points{{}};
     for (auto it = sweep.begin(); it != sweep.end(); ++it) {
         const QJsonArray values = it.value().toArray();
@@ -438,11 +439,13 @@ std::vector<QJsonObject> grid(const QJsonObject& sweep) {
                 more.push_back(one);
             }
         points = std::move(more);
-        if (points.size() > kMostPoints) throw std::invalid_argument("the sweep has over " + std::to_string(kMostPoints) + " points: fewer values, or several explorations");
+        if (points.size() > most) throw std::invalid_argument("the sweep has over " + std::to_string(most) + " points: fewer values, " + (most == kMostPoints ? "or a budget of runs to choose among them (runs)" : "or several explorations"));
     }
     if (sweep.isEmpty()) throw std::invalid_argument("sweep names at least one setting and its values");
     return points;
 }
+
+QJsonObject comparison(const fs::path& root, const QJsonObject& rec);
 
 // Runs the points, `parallel` at a time, each tool chain on its share of the machine
 void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const QJsonObject& a, const RtlFlowTools& tools, int parallel, const std::atomic<bool>* cancel) {
@@ -461,13 +464,57 @@ void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const Q
     };
     std::atomic<int> next{0};
     const int count = int(rec["points"].toArray().size());
+    // With a budget, the points are chosen one at a time, each knowing what the finished ones gave; the record holds those chosen
+    const QJsonArray space = a["points"].toArray();
+    const int budget = a.contains("runs") ? std::min(a["runs"].toInt(), int(space.size())) : count;
+    std::vector<std::vector<double>> where;
+    std::vector<size_t> chosen;
+    std::mutex choosing;
+    if (a.contains("runs")) {
+        const QJsonObject sweep = a["sweep"].toObject();
+        for (const auto& p : space) {
+            std::vector<double> at;
+            for (auto it = sweep.begin(); it != sweep.end(); ++it) {
+                const QJsonArray values = it.value().toArray();
+                int index = 0;
+                while (index < values.size() && values[index] != p.toObject()[it.key()]) ++index;
+                at.push_back(values.size() > 1 ? double(index) / double(values.size() - 1) : 0.5);
+            }
+            where.push_back(at);
+        }
+    }
+    const auto choose = [&](int k) {  // the k-th run's point, put in the record
+        std::lock_guard<std::mutex> one(choosing);
+        std::vector<flow::TriedPoint> tried;
+        QJsonObject so_far;
+        {
+            std::lock_guard<std::mutex> lock(m);
+            so_far = rec;
+        }
+        const QJsonArray known = comparison(root, so_far)["points"].toArray();
+        for (int j = 0; j < known.size(); ++j) {
+            const QJsonObject p = known[j].toObject();
+            flow::TriedPoint t{chosen[size_t(j)], p["state"] != "pending" && p["state"] != "running", p["passes"].toBool(), {}};
+            if (p["energy_pj"].isDouble()) t.costs = {p["shortest_period_ns"].toDouble(), p["die_area_um2"].toDouble(), p["energy_pj"].toDouble()};
+            tried.push_back(std::move(t));
+        }
+        chosen.push_back(flow::nextPoint(where, tried, size_t(std::max(parallel, budget / 4))));
+        std::lock_guard<std::mutex> lock(m);
+        QJsonArray points = rec["points"].toArray();
+        points.append(QJsonObject{{"values", space[int(chosen.back())]}, {"state", "pending"}});
+        rec["points"] = points;
+        writeRecord(dir, rec);
+        (void)k;
+        return int(points.size()) - 1;
+    };
     std::vector<std::thread> workers;
-    for (int w = 0; w < std::min(parallel, count); ++w)
+    for (int w = 0; w < std::min(parallel, budget); ++w)
         workers.emplace_back([&] {
-            for (int k; (k = next++) < count;) {
-                if (cancel && *cancel) return patch(k, {{"state", "stopped"}});
+            for (int k; (k = next++) < budget;) {
+                if (cancel && *cancel) return where.empty() ? patch(k, {{"state", "stopped"}}) : void();
+                if (!where.empty()) k = choose(k);
                 try {
-                    const QJsonObject args = atPoint(a, a["points"].toArray()[k].toObject());
+                    const QJsonObject args = atPoint(a, where.empty() ? space[k].toObject() : [&] { std::lock_guard<std::mutex> one(choosing); return space[int(chosen[size_t(k)])].toObject(); }());
                     RtlFlowConfig cfg = configOf(root, args, tools);
                     cfg.threads = std::max(1, (int(std::thread::hardware_concurrency()) - 2) / parallel);
                     const Run run = newRun(root, args, cfg);
@@ -744,18 +791,21 @@ void addFlowCommands(Registry& r) {
                    {"top", param("string", "the top module")},
                    {"platform", param("string", "a platform of flow_platforms")},
                    {"clock_period_ns", param("number", "the clock's period in ns, where the sweep does not name it")},
-                   {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations")}},
+                   {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations, or 4096 with runs")}},
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "as flow_run's (default 40)")},
                    {"scan_chains", param("integer", "as flow_run's")},
                    {"block", param("boolean", "as flow_run's")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "as flow_run's"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"settings", param("object", "ORFS variables every run has")},
+                   {"runs", param("integer", "a budget: only this many of the combinations are built, chosen one after another by what the finished ones gave: first apart, then towards the best trades of speed, area and energy")},
                    {"parallel", param("integer", "runs at once (default 3): each gets its share of the cores")},
                    {"wait", param("boolean", "wait for them all (default true)")}}),
            [](Context& c, const QJsonObject& given) {
                QJsonObject a = given;
-               const std::vector<QJsonObject> points = grid(a["sweep"].toObject());
+               const bool search = a.contains("runs");
+               if (search && a["runs"].toInt() < 1) throw std::invalid_argument("runs is at least 1");
+               const std::vector<QJsonObject> points = grid(a["sweep"].toObject(), search ? kMostChosenFrom : kMostPoints);
                const int parallel = a["parallel"].toInt(3);
                if (parallel < 1) throw std::invalid_argument("parallel is at least 1");
                const RtlFlowTools tools = RtlFlowTools::detect();
@@ -763,11 +813,11 @@ void addFlowCommands(Registry& r) {
                for (const QJsonObject& p : points) {  // every point is checked before any starts
                    configOf(root(c), atPoint(a, p), tools);
                    list.append(p);
-                   records.append(QJsonObject{{"values", p}, {"state", "pending"}});
+                   if (!search) records.append(QJsonObject{{"values", p}, {"state", "pending"}});
                }
                a["points"] = list;
                const auto [dir, n] = numberedDirectory(root(c) / s(a, "design"), "explore.");
-               const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]},
+               const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]}, {"runs", search ? QJsonValue(std::min(a["runs"].toInt(), int(points.size()))) : QJsonValue()},
                                      {"points", records}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
                if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the exploration's record in " + dir.string());
                if (a["wait"].toBool(true)) {
