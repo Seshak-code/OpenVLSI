@@ -10,12 +10,17 @@
   - Formal, on the Yosys and ABC already here: `formal_equivalence` (RV32I in 2 s), `formal_prove`; `tests/test_formal`. Source editor's Prove, a run's Check Equivalence.
   - `power_analyze`: a gate-level test's activity at its own clock, power by kind and cell, electromigration against the tech LEF's limits; `timing_analyze`'s `ocv`.
   - DFT: `flow_run`'s `scan_chains`, `dft_patterns` (dft/atpg), `tests/test_dft` (exhaustive truth on 90 circuits); a run's Test Patterns.
+  - Layout: `layout_guard_ring` (Shift+G), `layout_chop` (Shift+S).
+  - S-parameters: TreeSPICE `.sp` (its PR from `mac/sp`: merge it first), analogLib's `port`, ADE's `sp`, the calculator's `SP`/`YP`/`ZP`/`SPN`, a Smith chart;
+    m2_gate step 9 (SG13G2 against ngspice to 1.4e-7), 40/40. `waveform_cursor`; the viewer's commands had never found a viewer once it was a tab (fixed).
 - **Learned:**
   - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
   - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.
     An uninitialized register is not a don't-care: `formalff -ff2anyinit` before `xprop`.
   - OpenROAD bfac054 crashes in timing-driven placement on a netlist with scan chains (`GPL_TIMING_DRIVEN=0`).
   - A flip-flop's leakage falls like 1/t: 100 ns reads double; it settles by 10 us.
+  - ngspice steps `.sp` and `.noise` by exact decades but refits `.ac`'s: compare by frequency, not by index. Its noise figure's reference is the
+    circuit's temperature (ours is 290 K, the definition): they agree at 16.85 C.
 - **Not run with real mouse events yet:** the new tabs and buttons (offscreen tests only).
 - **Next:** docs/rebuild.md, "Order".
 

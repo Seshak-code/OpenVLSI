@@ -5,6 +5,8 @@
 //            IT(src) IF(src) IDC(src) IOP(src)  a source's current
 //            VN(out) VN(in)                     the output / input-referred noise density; VNTOT(out|in) its total
 //            STB(loopgain)                      the stb analysis' loop gain (phaseMargin(STB(loopgain)), ...)
+//            SP(i, j) YP(i, j) ZP(i, j)         the sp analysis' parameters, port i observed and port j driven; SPN(nf|nfmin)
+//                                               its noise figures in dB, SPN(rn) in ohm, SPN(sopt) the best source's reflection
 //            VPSS(net) IPSS(src)                the pss steady period over time; VH(net) IH(src) its harmonics (the
 //                                               peak phasors at k fund, k = 0 .. harms)
 //            VPAC(net, m) IPAC(src, m)          the pac response at sideband m (f + m fund) over the input's f

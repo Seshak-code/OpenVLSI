@@ -763,6 +763,16 @@ Removes every trace from a run's viewer.
 |---|---|---|---|
 | `run` | string | yes | a run directory (simulate's run, an ADE point's dir) |
 
+### `waveform_cursor`
+
+Places a waveform viewer's cursor A or B at x (a click, or a shift-click, on the plot); waveform_state reads it.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cursor` | string | yes | which |
+| `run` | string | yes | a run directory |
+| `x` | number | yes | the time, frequency or sweep value |
+
 ### `waveform_fit`
 
 Fits a waveform viewer's traces.
@@ -808,9 +818,18 @@ Selects a trace, cross-probing its net in the schematic.
 | `index` | integer | yes | from 0 |
 | `run` | string | yes | a run directory |
 
+### `waveform_smith`
+
+Shows a waveform viewer's traces on a Smith chart (reflections, as SP(1, 1)), or against their scale again.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `on` | boolean | yes | true: the Smith chart |
+| `run` | string | yes | a run directory |
+
 ### `waveform_state`
 
-A waveform viewer's traces, and the readout of its cursors.
+A waveform viewer's traces, and the readout of its cursors: a row for x and for each trace, as [name, at A, at B, B - A].
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

@@ -542,7 +542,7 @@ void addLayoutEditCommands(Registry& r) {
                for (const auto& i : l.instances(cell, schematic)) {
                    const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
                    if (!nmos && !pmos && !res && !cap) {
-                       if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc") continue;  // the testbench's: no mask
+                       if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
                        throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " (sg13_lv_nmos, sg13_lv_pmos, rsil, rppd, rhigh and cap_cmim, in a flat schematic)");
                    }
                    oadb::Library& master = c.workspace.library(i.lib);

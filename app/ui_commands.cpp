@@ -461,35 +461,47 @@ void addUiCommands(Session& session, Shell& shell) {
          [editor](cmd::Context&, const QJsonObject& a) { return QJsonValue(strings(editor(a)->plotSelectedNets())); }});
 
     // ---- The waveform viewer
-    const auto waveforms = [s, sh](const QJsonObject& a) -> WaveformViewer* {
-        const cmd::Result r = s->call("waveform_open", {{"run", a["run"]}});
-        if (!r.ok) refuse(r.error);
-        for (WaveformViewer* w : sh->ciw()->findChildren<WaveformViewer*>())
-            if (w->run().endsWith(a["run"].toString()) || a["run"].toString().endsWith(w->run())) return w;
-        refuse("no viewer on that run");
-    };
+    const auto waveforms = [sh](cmd::Context& c, const QJsonObject& a) { return sh->ciw()->openViewer(c, a["run"].toString()); };
     const QJsonObject kRun = cmd::param("string", "a run directory");
-    add({"waveform_state", "A waveform viewer's traces, and the readout of its cursors.", cmd::object({{"run", kRun}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             WaveformViewer* w = waveforms(a);
-             return QJsonValue(QJsonObject{{"traces", strings(w->expressions())}, {"status", w->status()}, {"derivation", w->derivation()}, {"design", w->design()}});
+    add({"waveform_state", "A waveform viewer's traces, and the readout of its cursors: a row for x and for each trace, as [name, at A, at B, B - A].", cmd::object({{"run", kRun}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             WaveformViewer* w = waveforms(c, a);
+             QJsonArray readout;
+             for (int r = 0; r < w->readout()->rowCount(); ++r) {
+                 QJsonArray row;
+                 for (int c = 0; c < 4; ++c) row.append(w->readout()->item(r, c) ? w->readout()->item(r, c)->text() : "");
+                 readout.append(row);
+             }
+             return QJsonValue(QJsonObject{{"traces", strings(w->expressions())}, {"status", w->status()}, {"derivation", w->derivation()}, {"design", w->design()},
+                                           {"smith", w->plot()->smith()}, {"readout", readout}});
          }});
     add({"waveform_remove", "Removes a trace from a waveform viewer, by its position.", cmd::object({{"run", kRun}, {"index", cmd::param("integer", "from 0")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             WaveformViewer* w = waveforms(a);
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             WaveformViewer* w = waveforms(c, a);
              if (!w->removeTrace(a["index"].toInt())) refuse("no such trace");
              return QJsonValue(strings(w->expressions()));
          }});
     add({"waveform_fit", "Fits a waveform viewer's traces.", cmd::object({{"run", kRun}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             waveforms(a)->plot()->fit();
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->plot()->fit();
+             return QJsonValue(true);
+         }});
+    add({"waveform_cursor", "Places a waveform viewer's cursor A or B at x (a click, or a shift-click, on the plot); waveform_state reads it.",
+         cmd::object({{"run", kRun}, {"cursor", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"A", "B"}}, {"description", "which"}}}, {"x", cmd::param("number", "the time, frequency or sweep value")}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->plot()->setCursor(a["cursor"] == "B" ? 1 : 0, a["x"].toDouble());
+             return QJsonValue(true);
+         }});
+    add({"waveform_smith", "Shows a waveform viewer's traces on a Smith chart (reflections, as SP(1, 1)), or against their scale again.", cmd::object({{"run", kRun}, {"on", cmd::param("boolean", "true: the Smith chart")}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->setSmith(a["on"].toBool());
              return QJsonValue(true);
          }});
     add({"waveform_calculate", "The viewer's calculator line: a number's text, or it plots a waveform.", cmd::object({{"run", kRun}, {"expression", cmd::param("string", "a calculator expression")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) { return QJsonValue(waveforms(a)->calculate(a["expression"].toString())); }});
+         [waveforms](cmd::Context& c, const QJsonObject& a) { return QJsonValue(waveforms(c, a)->calculate(a["expression"].toString())); }});
     add({"waveform_select", "Selects a trace, cross-probing its net in the schematic.", cmd::object({{"run", kRun}, {"index", cmd::param("integer", "from 0")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             waveforms(a)->selectTrace(a["index"].toInt());
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->selectTrace(a["index"].toInt());
              return QJsonValue(true);
          }});
 

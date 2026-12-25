@@ -404,6 +404,32 @@ def run(ov, hands, gpu, work):
     for title in ("Python", "Tcl"):
         hands.press("tab_close", text=title)
 
+    print("S parameters on a Smith chart", flush=True)
+    for name, spice in (("prt", {"prefix": "V", "template": "[|P] [|N] portnum 1"}), ("load", {"prefix": "R", "template": "[|P] [|N] 50"})):
+        ov.cell_create(library="d", cell=name)
+        ov.view_create(**part(name, "symbol"), type="symbol")
+        for pin, y in (("P", 100), ("N", -100)):
+            ov.pin_add(**part(name, "symbol"), name=pin, direction="inputOutput", x=0, y=y)
+        ov.cell_prop_set(library="d", cell=name, key="spice", value=spice)
+    ov.cell_create(library="d", cell="match")
+    ov.view_create(**part("match"), type="schematic")
+    for name, master, x in (("P1", "prt", 0), ("R1", "load", 500)):
+        ov.instance_add(**part("match"), master_library="d", master_cell=master, name=name, x=x, y=0)
+        for net, y in (("in", 100), ("gnd!", -100)):
+            ov.label_add(**part("match"), name=net, x=x, y=y)
+    srun = ov.simulate(**part("match"), cards=[".sp dec 5 1meg 1g"])["run"]
+    ov.waveform_add(run=srun, expression="SP(1, 1)")
+    hands.press("button", text="Smith Chart")
+    check(ov.waveform_state(run=srun)["smith"], "Smith Chart, pressed on the viewer's toolbar, turns the plot into one")
+    hands.press("plot")
+    row = ov.waveform_state(run=srun)["readout"][1]
+    check(row[0] == "SP(1, 1)" and row[1].endswith("z = 1"), f"a click at its centre reads a matched load: {row}")
+    hands.press("button", text="Smith Chart")
+    ov.waveform_cursor(run=srun, cursor="B", x=1e8)
+    now = ov.waveform_state(run=srun)
+    check(not now["smith"] and now["readout"][0][2] == "100M", f"pressed again, back to its frequency; waveform_cursor places B: {now['readout'][0]}")
+    hands.press("tab_close", text=ov.ui_state()["active_title"])
+
     print("A guard ring, a chop, and a proof, by hand", flush=True)
     ov.cell_create(library="d", cell="ringed")
     r = dict(library="d", cell="ringed", view="layout")

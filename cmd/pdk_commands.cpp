@@ -72,6 +72,9 @@ std::vector<Cell> analogLib() {
                     source({line({{-10, 25}, {10, 25}}), line({{0, 15}, {0, 35}}), line({{-10, -25}, {10, -25}})}), "[@vdc] [@acm]"),
         // a 0 V source in a loop, + toward the loop's input: stb's probe (its element name: the instance's, V-prefixed)
         twoTerminal("iprobe", "V", "[|PLUS] [|MINUS] dc 0", {}, {line({{0, 50}, {0, -50}}), line({{-10, 10}, {0, -5}, {10, 10}})}, ""),
+        // a port of an sp analysis: a source behind r ohms, there in every analysis (its open voltage is vdc)
+        twoTerminal("port", "V", "[|PLUS] [|MINUS] dc [@vdc] [@acm:ac %] portnum [@num] z0 [@r]", {{"num", "1"}, {"r", "50"}, {"vdc", "0"}},
+                    source({line({{0, 50}, {0, 30}, {-12, 25}, {12, 15}, {-12, 5}, {12, -5}, {0, -10}, {0, -50}})}), "[@num] [@r]"),
         twoTerminal("idc", "I", "[|PLUS] [|MINUS] dc [@idc] [@acm:ac %]", {{"idc", "0"}},
                     source({line({{0, -30}, {0, 30}}), line({{-10, 15}, {0, 30}, {10, 15}})}), "[@idc] [@acm]"),
         twoTerminal("vpulse", "V", "[|PLUS] [|MINUS] dc [@v1] [@acm:ac %] pulse([@v1] [@v2] [@td] [@tr] [@tf] [@pw] [@per])",

@@ -368,7 +368,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Domain (Cadence) | Here | Missing |
 |---|---|---|
 | Schematic, config views, ERC (Virtuoso) | Editors, hierarchy editor, ERC, CDL and Verilog netlists | Buses, CDF callbacks, behavioral (Verilog-A) views in a config, EDIF/CDL import |
-| ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB; corners, temperature, Monte Carlo, yield, Assembler, Verifier | `sp` (S-parameters), accuracy presets (cx…vx), LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
+| ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB, sp (S, Y, Z and noise figures, a Smith chart); corners, temperature, Monte Carlo, yield, Assembler, Verifier | Accuracy presets (cx…vx), LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
 | Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, resistors, MIM), layout from schematic, flight lines, pad and seal rings, guard rings, chop, fill | Constraint manager (symmetry, matching), analog router, multi-patterning, in-layout RC/EM |
 | Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
@@ -394,7 +394,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
 4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
 5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
-6. `sp` and accuracy presets in TreeSPICE.
+6. `sp` in TreeSPICE (done 2026-12-24); accuracy presets.
 7. Layout: guard rings and chop (done 2026-12-24); symmetry and matching constraints.
 8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
 9. Sign-off depth: OCV derates, electromigration, power from activity (done 2026-12-24); SI, dynamic IR.

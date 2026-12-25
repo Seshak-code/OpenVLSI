@@ -9,6 +9,7 @@
 
 #include <QApplication>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QTableWidget>
 
 #include <cmath>
@@ -149,6 +150,50 @@ int main(int argc, char** argv) {
         const QString empty = sv ? sv->defaultAccess() : "";
         must("waveform_add", {{"run", prun}, {"expression", "mag(VH(out))"}});
         check(sv && empty == "VPSS" && sv->defaultAccess() == "VH", "a PSS run's nets plot as VPSS, or VH on a frequency plot (" + empty.toStdString() + ")");
+
+        // ── S parameters: 100 ohm between two 50 ohm ports, a Smith chart ──
+        {
+            for (auto [c, t] : {std::pair{"port1", "[|PLUS] [|MINUS] portnum 1"}, std::pair{"port2", "[|PLUS] [|MINUS] portnum 2"}, std::pair{"r100", "[|PLUS] [|MINUS] 100"}}) {
+                must("cell_create", {{"library", "l"}, {"cell", c}});
+                must("view_create", {{"library", "l"}, {"cell", c}, {"view", "symbol"}, {"type", "symbol"}});
+                for (auto [n, y] : {std::pair{"PLUS", 100}, std::pair{"MINUS", -100}})
+                    must("pin_add", {{"library", "l"}, {"cell", c}, {"view", "symbol"}, {"name", n}, {"direction", "inputOutput"}, {"x", 0}, {"y", y}});
+                must("cell_prop_set", {{"library", "l"}, {"cell", c}, {"key", "spice"}, {"value", QJsonObject{{"prefix", c[0] == 'p' ? "V" : "R"}, {"template", t}}}});
+            }
+            must("cell_create", {{"library", "l"}, {"cell", "two"}});
+            must("view_create", {{"library", "l"}, {"cell", "two"}, {"view", "schematic"}, {"type", "schematic"}});
+            for (const I& i : {I{"P1", "port1", 0, "gnd!", "a"}, I{"P2", "port2", 500, "gnd!", "b"}, I{"R1", "r100", 1000, "b", "a"}, I{"C1", "cap", 1500, "gnd!", "b"}}) {
+                must("instance_add", {{"library", "l"}, {"cell", "two"}, {"view", "schematic"}, {"master_library", "l"}, {"master_cell", i.master}, {"name", i.name}, {"x", i.x}, {"y", 0}});
+                for (auto [net, y] : {std::pair{i.minus, -100}, std::pair{i.plus, 100}})
+                    must("label_add", {{"library", "l"}, {"cell", "two"}, {"view", "schematic"}, {"name", net}, {"x", i.x}, {"y", y}});
+            }
+            const QString srun = must("simulate", {{"library", "l"}, {"cell", "two"}, {"view", "schematic"}, {"cards", QJsonArray{".sp dec 10 1k 1g 1"}}}).toObject()["run"].toString();
+            auto seval = [&](const char* e) { return must("wave_eval", {{"run", srun}, {"expression", e}}); };
+            // at 1 kHz the capacitor is nothing: S11 = S21 = 1/2, Y11 = 10 mS; at 1 GHz it is a short: S11 = 1/3
+            check(near(seval("real(value(SP(1, 1), 1k))").toDouble(), 0.5, 1e-4) && near(seval("real(value(SP(2,1), 1k))").toDouble(), 0.5, 1e-4) &&
+                      near(seval("real(value(YP(1, 1), 1k))").toDouble(), 0.01, 1e-4) && near(seval("real(value(SP(1 1), 1g))").toDouble(), 1.0 / 3, 1e-3),
+                  "sp: SP(1, 1), SP(2, 1) and YP(1, 1) of a resistor between two ports");
+            check(near(seval("value(SPN(nf), 1k)").toDouble(), 10 * std::log10(1 + 2 * 300.15 / 290), 1e-4), "SPN(nf) is an attenuator's noise figure");
+            check(error("wave_eval", {{"run", srun}, {"expression", "SP(3, 1)"}}).contains("has no s_3_1") && error("wave_eval", {{"run", srun}, {"expression", "SP(1)"}}).contains("two port numbers") &&
+                      error("wave_eval", {{"run", srun}, {"expression", "SPN(gain)"}}).contains("nf, nfmin, rn or sopt"),
+                  "a port the design lacks, one number, and an unknown noise figure are errors");
+            must("waveform_open", {{"run", srun}});
+            app::WaveformViewer* w = ciw.viewer(QString::fromStdString(fs::weakly_canonical(srun.toStdString()).string()));
+            must("waveform_add", {{"run", srun}, {"expression", "SP(1, 1)"}});
+            w->setSmith(true);
+            app::Plot* s = w->plot();
+            s->resize(500, 500);
+            QMouseEvent click(QEvent::MouseButtonPress, s->smithPoint(0.5), s->mapToGlobal(s->smithPoint(0.5)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(s, &click);
+            check(s->smith() && s->cursor(0) && *s->cursor(0) < 1e5 && w->readout()->item(1, 1)->text().contains("z = 3"),
+                  "a click on the Smith chart reads the nearest point: 0.5, an impedance of 3 (" + w->readout()->item(1, 1)->text().toStdString() + ")");
+            const QImage chart = s->grab().toImage();
+            int drawn = 0;
+            for (int y = 0; y < chart.height(); ++y)
+                for (int x = 0; x < chart.width(); ++x) { const QColor c = chart.pixelColor(x, y); drawn += c.red() > 180 && c.green() < 120 && c.blue() < 120; }
+            check(drawn > 60, "and draws the trace (" + std::to_string(drawn) + " pixels)");
+            if (const char* to = std::getenv("OPENVLSI_GRAB_SMITH")) w->grab().save(to);
+        }
 
         // ── an ADE result opens in the viewer ──
         must("view_create", {{"library", "l"}, {"cell", "rc"}, {"view", "ade"}, {"type", "maestro"}});
