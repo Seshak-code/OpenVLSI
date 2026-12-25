@@ -71,6 +71,7 @@ private:
     QComboBox* against_;
     void showSummary(const QString& history);
     QLineEdit* temperature_;
+    QComboBox* accuracy_;
     QCheckBox* nominal_;
     QComboBox* history_;
     QLabel* status_;

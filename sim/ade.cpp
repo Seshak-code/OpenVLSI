@@ -221,10 +221,19 @@ QJsonObject outputs(const QJsonObject& setup, const QString& test, const std::ve
     return out;
 }
 
+// The simulator's tolerances for a preset's name; a test's own options win over them
+QJsonObject accuracyOptions(const QJsonValue& preset) {
+    if (preset.isUndefined() || preset == "moderate") return {};  // the simulator's own: reltol 1e-3, trtol 7
+    if (preset == "liberal") return {{"reltol", "1e-2"}, {"trtol", "10"}};
+    if (preset == "conservative") return {{"reltol", "1e-4"}, {"vntol", "1e-7"}, {"abstol", "1e-13"}, {"trtol", "1"}};
+    bad("accuracy", "liberal, moderate or conservative");
+}
+
 }  // namespace
 
 void validateSetup(const QJsonObject& setup) {
-    keys(setup, {"tests", "variables", "temperature", "nominal", "corners", "outputs", "montecarlo"}, "setup");
+    keys(setup, {"tests", "variables", "temperature", "nominal", "corners", "outputs", "montecarlo", "accuracy"}, "setup");
+    if (setup.contains("accuracy")) accuracyOptions(setup["accuracy"]);
     temperatures(setup["temperature"], "temperature");
     if (setup.contains("montecarlo")) {
         const QJsonObject mc = setup["montecarlo"].toObject();
@@ -324,7 +333,9 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
         const Deck design = deck(ws, d[0].toStdString(), d[1].toStdString(), d[2].toStdString());
         std::string cards;
         for (const auto& a : t["analyses"].toArray()) cards += card(a.toObject(), "analysis") + "\n";
-        const QJsonObject opts = t["options"].toObject();
+        QJsonObject opts = accuracyOptions(setup["accuracy"]);
+        const QJsonObject own = t["options"].toObject();
+        for (auto it = own.begin(); it != own.end(); ++it) opts[it.key().toLower()] = it.value();
         for (const auto& corner : corners) {
             // the primitives' models, then the test's and the corner's: one of the same file replaces its section
             std::vector<Model> models = design.models;

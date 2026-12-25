@@ -206,6 +206,27 @@ int main() {
               "a point records its design, models and analyses; an output its equation, derivation and spec verdict (" +
                   QJsonDocument(bw).toJson(QJsonDocument::Compact).left(400).toStdString() + ")");
     }
+    {   // Accuracy: a preset for every test, its own options over it; and what it buys
+        must("view_create", {{"library", "sims"}, {"cell", "bench"}, {"view", "acc"}, {"type", "maestro"}});
+        const QJsonObject acc{{"library", "sims"}, {"cell", "bench"}, {"view", "acc"}};
+        const auto at = [&](const QString& preset, const QJsonObject& own) {
+            must("ade_setup_set", with(acc, {{"setup", QJsonObject{{"accuracy", preset}, {"variables", QJsonObject{{"rval", "1k"}, {"cval", "1n"}}},
+                {"tests", QJsonArray{QJsonObject{{"name", "tran"}, {"design", "sims/step/schematic"}, {"options", own}, {"analyses", QJsonArray{QJsonObject{{"type", "tran"}, {"step", "10u"}, {"stop", "60u"}}}}}}},
+                {"outputs", QJsonArray{QJsonObject{{"name", "tr"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}}, QJsonObject{{"name", "v"}, {"test", "tran"}, {"expression", "VT(out)"}}}}}}}));
+            const QJsonObject p = must("ade_run", acc).toObject()["points"].toArray()[0].toObject(), o = p["outputs"].toObject();
+            std::ifstream f(fs::path(p["dir"].toString().toStdString()) / "input.cir");
+            struct { std::string deck; int points; double error; } r{{(std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()}, o["v"].toObject()["value"].toObject()["wave"].toInt(),
+                                                                    std::abs(o["tr"].toObject()["value"].toDouble() / (std::log(9.0) * 1e-6) - 1)};
+            return r;
+        };
+        const auto liberal = at("liberal", {}), moderate = at("moderate", {}), conservative = at("conservative", {{"reltol", "1e-5"}});
+        check(has(liberal.deck, "reltol=1e-2 trtol=10") && !has(moderate.deck, ".options") && has(conservative.deck, "reltol=1e-5") && has(conservative.deck, "trtol=1 vntol=1e-7") && !has(conservative.deck, "reltol=1e-4"),
+              "an accuracy preset sets the simulator's tolerances, a test's own option wins");
+        check(liberal.points < moderate.points && moderate.points < conservative.points && conservative.error < 0.3 * liberal.error,
+              "more steps, less error: " + std::to_string(liberal.points) + ", " + std::to_string(moderate.points) + ", " + std::to_string(conservative.points) + " points, a rise time off by " +
+                  std::to_string(liberal.error * 100) + ", " + std::to_string(moderate.error * 100) + ", " + std::to_string(conservative.error * 100) + " %");
+        check(has(error("ade_setup_set", with(acc, {{"setup", QJsonObject{{"accuracy", "best"}}}})), "liberal, moderate"), "a preset there is none of is refused");
+    }
     check(bws, "the RC's 3 dB bandwidth is √(10^0.3 − 1)/(2πRC) at each point");
     check(trs, "the step's 10-90% rise time is ln 9 · RC, and VT(out) is a waveform");
     check(specs && fails == 1, "specs: dc passes everywhere; rise time < 5u fails only at 2k with 2n; a tran-only output in the ac test is an error");

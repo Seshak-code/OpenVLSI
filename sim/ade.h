@@ -26,6 +26,8 @@
 //   variables    {name: "1k"}; a space-separated list ("1k 2k 5k") is a parametric sweep. They are .params, so an
 //                instance parameter "{name}" uses one.
 //   temperature  "27" (the nominal corner's); a space-separated list ("-40 27 125") sweeps it, a corner's too
+//   accuracy     "liberal", "moderate" (default: the simulator's own tolerances) or "conservative": every test's reltol,
+//                trtol and, conservative, vntol and abstol; a test's own options win
 //   nominal      true: run the nominal corner too
 //   corners      [{name, enabled (true), temperature, variables: {name: "value"}, models: [{file, section}]}]: a
 //                corner's model file replaces the test's of the same file

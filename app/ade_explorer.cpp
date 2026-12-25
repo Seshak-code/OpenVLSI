@@ -117,6 +117,11 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     mc_ = table({"Samples", "Seed", "Temperature", "Variables", "Models (file:section)"}, this);
     mc_->setRowCount(1);
     temperature_ = new QLineEdit(this);
+    accuracy_ = new QComboBox(this);
+    accuracy_->setAccessibleName("Accuracy");
+    accuracy_->setToolTip("The simulator's tolerances for every test: liberal is quick, conservative takes about three times the time steps; a test's own options win");
+    accuracy_->setProperty("api", "ade_setup_set");
+    accuracy_->addItems({"liberal", "moderate", "conservative"});
     nominal_ = new QCheckBox("Run the nominal corner", this);
 
     auto* setup = new QTabWidget(this);
@@ -124,6 +129,7 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     auto* varPage = new QWidget(this);
     auto* varLayout = new QFormLayout(varPage);
     varLayout->addRow("Temperature", temperature_);
+    varLayout->addRow("Accuracy", accuracy_);
     varLayout->addRow(vars_);
     setup->addTab(varPage, "Variables");
     auto* cornerPage = new QWidget(this);
@@ -180,6 +186,7 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     for (QTableWidget* t : {tests_, vars_, corners_, outputs_, mc_})
         connect(t, &QTableWidget::itemChanged, this, [this] { if (!loading_) commit(); });
     connect(temperature_, &QLineEdit::editingFinished, this, [this] { if (!loading_) commit(); });
+    connect(accuracy_, &QComboBox::currentTextChanged, this, [this] { if (!loading_) commit(); });
     connect(nominal_, &QCheckBox::toggled, this, [this] { if (!loading_) commit(); });
     connect(history_, &QComboBox::currentTextChanged, this, [this](const QString& h) { if (!loading_) showHistory(h); });
     connect(poll_, &QTimer::timeout, this, &AdeExplorer::poll);
@@ -254,6 +261,7 @@ void AdeExplorer::load() {
     put(mc_, 0, 3, pairs(mcs["variables"].toObject()));
     put(mc_, 0, 4, modelsText(mcs["models"].toArray()));
     temperature_->setText(s["temperature"].toString());
+    accuracy_->setCurrentText(s["accuracy"].toString("moderate"));
     nominal_->setChecked(s["nominal"].toBool(true));
     for (QTableWidget* t : {tests_, vars_, corners_, mc_}) t->resizeColumnsToContents();
     const QString current = history_->currentText();
@@ -309,6 +317,7 @@ QJsonObject AdeExplorer::collect(QString& error) const {
         s["montecarlo"] = mc;
     }
     if (!temperature_->text().trimmed().isEmpty()) s["temperature"] = temperature_->text().trimmed();
+    if (accuracy_->currentText() != "moderate") s["accuracy"] = accuracy_->currentText();
     return s;
 }
 
