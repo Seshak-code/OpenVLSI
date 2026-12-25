@@ -170,8 +170,9 @@ From a run's tab:
   against the current the process allows its width or cuts. **Show on layout** draws the drop, red at the worst. The power is an estimate until **Setup…** names a gate-level test (`test`): then it is
   that test's activity, at the clock it ran.
   With `dynamic` too, it is also the drop from moment to moment: average current hides what thousands of cells switching together just after a clock edge do. Each cell draws its current when
-  the test says it switched, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
+  the test says it switched, what its Liberty says that event costs with its other pins as they are then, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
   enters the grid: a package's resistance and inductance would add to this.
+  Against the transistors on the same grid (`tools/drop_check.py`) it is on the safe side: about 1.3 times the real drop on average, 1.6 at the worst cell.
 - **Show DRC markers** walks the violations, zooming to each.
 
 ### 6. Test the chip

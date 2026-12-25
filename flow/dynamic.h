@@ -4,18 +4,39 @@
 #include "flow/vcd.h"
 
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace flow {
 
+// What a kind of cell spends inside as one of its pins switches, from its Liberty's internal_power: by the pin, the edge, the other pins (when) and which input did it
+struct CellEnergy {
+    struct Table {
+        std::vector<double> slews, loads, values;  // ns, F, J: values by slew, then load
+        double at(double slew, double load) const;
+    };
+    struct Arc { std::string related, when; Table fall, rise; };
+    std::map<std::string, std::vector<Arc>> pins;  // a bus's under its own name
+};
+// Of the kinds asked for, those the files describe
+std::map<std::string, std::shared_ptr<const CellEnergy>> readEnergies(const std::vector<std::string>& liberty, const std::set<std::string>& kinds);
+
+// A pulse of current end to end, over the 20 to 80 % slew of what makes it: SG13G2's buffer, gates and flip-flop on their transistors
+constexpr double kPulse = 2.5;
+
+struct DynamicPin { std::string name, net; bool output = false; double slew = 0; };  // ns
+
 struct DynamicCell {
     std::string name;
     std::vector<std::string> outputs;             // the nets it drives
     std::string clock;                            // the net on its clock pin; "" none
-    double ramp = 0.05;                           // ns: how long its output takes, end to end
+    double ramp = 0.05;                           // ns: how long a pulse of its current is, end to end
     double internal = 0, switching = 0, leakage = 0;  // W, on average over the recording
     double capacitance = 0;                       // F, its own between the supplies
+    std::vector<DynamicPin> pins;                 // with energy: each event is priced by it, in the state the recording has then. Without, `internal` is spread
+    std::shared_ptr<const CellEnergy> energy;     // evenly over the events of its outputs and clock
 };
 
 struct DynamicConfig {
@@ -36,13 +57,14 @@ struct DynamicDeck {
     double start = 0, stop = 0;      // s, in the recording: the part of the cycle simulated; the deck's time 0 is start
     long cycle = 0, cycles = 0;      // which, of how many
     double cycleCharge = 0, averageCharge = 0;  // C drawn in it, and in a cycle on average
+    double power = 0;                // W: what all the recording's events spend, over its length; leakage aside
     double peakCurrent = 0;          // A, of all cells together in one step
     double capacitance = 0;          // F, of all cells
     long events = 0;                 // that draw current in the window
     long nodes = 0, resistors = 0, nodesRead = 0;  // of the two grids, as simulated and as OpenROAD wrote them
 };
 // Every cell's average power times the recording's length is the energy its events share: switching energy by its outputs' transitions (drawn from VDD as one rises,
-// into VSS as it falls), internal energy by those and its clock's edges, leakage all along. Throws with what is missing: a grid, a clock, a cell the grid does not feed.
+// into VSS as it falls), leakage all along; internal energy as its Liberty prices each event, for a flip-flop's clock edge costs a third with its data still. Throws with what is missing: a grid, a clock, a cell the grid does not feed.
 DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& recording);
 
 }  // namespace flow

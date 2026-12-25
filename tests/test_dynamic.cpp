@@ -137,6 +137,41 @@ int main() {
     const auto fall = charges(other.text, other.stop - other.start);
     check(other.cycle == 3 && near(fall.at("Id1_0") + 1, 1), "another cycle, when asked for");
 
+    {   // Each event at its Liberty's price, in the state it happens in: a flip-flop's clock edge with its data still, and one that moves it
+        std::ofstream(file("cells.lib")) << "library (l) {\n  time_unit : \"1ns\";\n  voltage_unit : \"1V\";\n  capacitive_load_unit (1,pf);\n"
+            "  power_lut_template (byload) {\n    variable_1 : total_output_net_capacitance;\n    variable_2 : input_transition_time;\n    index_1 (\"0.001, 0.002\");\n    index_2 (\"0.1, 0.3\");\n  }\n"
+            "  power_lut_template (slew) {\n    variable_1 : input_transition_time;\n    index_1 (\"0.1, 0.3\");\n  }\n"
+            "  cell (other) { area : 1; }\n  cell (ff) {\n    pin (CK) {\n      direction : input;\n"
+            "      internal_power () { when : \"D*!Q+!D*Q\"; rise_power (scalar) { values (\"0\"); } fall_power (slew) { values (\"0.030, 0.050\"); } }\n"
+            "      internal_power () { when : \"D*Q+!D*!Q\"; rise_power (slew) { values (\"0.010, 0.020\"); } fall_power (slew) { values (\"0.012, 0.014\"); } }\n    }\n"
+            "    pin (Q) {\n      direction : output;\n      internal_power () { related_pin : \"RN\"; rise_power (scalar) { values (\"9\"); } fall_power (scalar) { values (\"9\"); } }\n"
+            "      internal_power () { related_pin : \"CK\"; rise_power (byload) { values (\"0.024, 0.044\", \"0.034, 0.054\"); } fall_power (byload) { values (\"0.025, 0.025\", \"0.025, 0.025\"); } }\n    }\n  }\n}\n";
+        const auto priced = flow::readEnergies({file("cells.lib")}, {"ff", "nothing"});
+        check(priced.size() == 1 && priced.at("ff")->pins.size() == 2, "the kinds a Liberty describes");
+        const auto& rise = priced.at("ff")->pins.at("Q")[1].rise;
+        check(near(rise.at(0.2, 1.5e-15), 0.039e-12) && near(rise.at(0.1, 2e-15), 0.034e-12) && near(rise.at(9, 0), 0.044e-12), "a table by load, then slew, read as by slew, then load; between its points, and no further than them");
+        // a 1 ns clock. d rises at 2.6 ns, and q with it 0.1 ns after the edge at 3; every other edge finds the data as it was
+        flow::Vcd w = v;
+        w.vars = {{"tb.dut.clk", 1, "!"}, {"tb.dut.d", 1, "%"}, {"tb.dut.q", 1, "&"}};
+        w.changes["%"] = {{0, "0"}, {2600, "1"}};
+        w.changes["&"] = {{0, "0"}, {3100, "1"}};
+        flow::DynamicConfig e = c;
+        e.cycle = -1;
+        e.cells = {{"reg[0]", {"q"}, "clk", 0.05, 1, 0.2e-12 / 6e-9 * 6, 0, 10e-15}, {"diode", {}, "", 0, 0, 0, 0, 0}, {"u2", {}, "", 0, 0, 0, 1e-18, 0}};
+        e.cells[0].switching = 1.2e-15 / 6e-9;  // one rise into 5/3 fF: C V^2 / 2 = 1.2 fJ
+        e.cells[0].pins = {{"CK", "clk", false, 0.2}, {"D", "d", false, 0.05}, {"Q", "q", true, 0.05}};
+        e.cells[0].energy = priced.at("ff");
+        const flow::DynamicDeck p = flow::dynamicDeck(e, w);
+        // in the cycle from 3 ns: the clock's rise costs nothing (its Q's does), Q's rise at a 0.2 ns slew into 1.667 fF 40.67 fJ, and the load C V; the fall at 3.5, with D = Q = 1, 13 fJ,
+        // and of the one at 2.5 what comes after the window's start at 2.8: its pulse is 0.5 ns long, 2.5 times the clock's slew, from the edge on
+        const auto spent = charges(p.text, p.stop - p.start);
+        const double inside = (40.6667e-15 + 13e-15 + 0.32 * 13e-15) / 1.2, load = 5e-15 / 3 * 1.2;
+        check(p.cycle == 2 && near(spent.at("Id0_0"), inside + load, 2e-3) && near(spent.at("Is0_0"), inside, 2e-3),
+              "the edge that moves it: Q's own price from the clock's slew, its load on VDD: " + std::to_string(spent.at("Id0_0") * 1e15) + " fC, " + std::to_string((inside + load) * 1e15));
+        // 5 rises of the clock, 6 falls (the first two states still, D ahead of Q at none of the falls): 4 still rises at 15 fJ, 6 still falls at 13
+        check(near(p.power, (4 * 15e-15 + 6 * 13e-15 + 40.6667e-15 + 1.2e-15) / 6e-9, 2e-3), "over the recording: " + std::to_string(p.power * 1e6) + " uW");
+    }
+
     const auto refused = [&](const std::function<void(flow::DynamicConfig&)>& change) {
         flow::DynamicConfig bad = c;
         change(bad);

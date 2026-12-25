@@ -552,20 +552,18 @@ QJsonObject electromigration(const fs::path& currents, const fs::path& shapes, c
 const char* kCells = R"TCL(report_worst_slack -max
 set out [open cells_nets.txt w]
 foreach inst [get_cells *] {
-  set clock ""
   set slew 0
-  set nets {}
+  set pins {}
   foreach pin [get_pins -of_objects $inst] {
     set net [lindex [get_nets -quiet -of_objects $pin] 0]
     if { $net eq "" || $net eq "NULL" } { continue }
-    if { [get_property $pin direction] eq "output" } {
-      lappend nets [get_full_name $net]
-      foreach s [list [get_property $pin slew_max_rise] [get_property $pin slew_max_fall]] { if { [string is double -strict $s] && $s < 1e9 } { set slew [expr {max($slew, $s)}] } }
-    } elseif { [get_property $pin is_register_clock] } {
-      set clock [get_full_name $net]
-    }
+    set own 0
+    foreach s [list [get_property $pin slew_max_rise] [get_property $pin slew_max_fall]] { if { [string is double -strict $s] && $s < 1e9 } { set own [expr {max($own, $s)}] } }
+    set way [get_property $pin direction]
+    if { $way eq "output" } { set slew [expr {max($slew, $own)}] } elseif { [get_property $pin is_register_clock] } { set way clock }
+    lappend pins "[string range [get_full_name $pin] [expr {[string last / [get_full_name $pin]] + 1}] end]\t[get_full_name $net]\t$way\t$own"
   }
-  puts $out "[get_full_name $inst]\t[get_property $inst ref_name]\t$slew\t$clock\t[join $nets { }]"
+  puts $out "[get_full_name $inst]\t[get_property $inst ref_name]\t$slew\t[join $pins \t]"
 }
 close $out
 )TCL";
@@ -599,7 +597,7 @@ std::map<std::string, double> gateAreas(const fs::path& cdl) {
     return out;
 }
 
-QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, const std::vector<QJsonObject>& power, const fs::path& dir, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
+QJsonObject dynamicDrop(const Run& r, const std::string& corner, double supply, const Activity& activity, const std::vector<QJsonObject>& power, const fs::path& dir, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
     std::map<std::string, QJsonObject> watts;
     const auto plain = [](std::string name) { name.erase(std::remove(name.begin(), name.end(), '\\'), name.end()); return name; };
     for (const auto& p : power) watts[plain(p["name"].toString().toStdString())] = p;
@@ -607,18 +605,22 @@ QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, c
     flow::DynamicConfig cfg;
     std::ifstream in(dir / "cells_nets.txt");
     long unmeasured = 0;
+    std::vector<std::string> kinds;
     for (std::string line; std::getline(in, line);) {
         std::vector<std::string> v;
         std::istringstream fields(line);
         for (std::string f; std::getline(fields, f, '\t');) v.push_back(plain(f));
         if (v.size() < 3) throw std::runtime_error("OpenSTA's list of cells does not read: " + line);
-        v.resize(5);
         flow::DynamicCell cell;
         cell.name = v[0];
-        cell.ramp = std::atof(v[2].c_str()) * r.pdk->nsPerTimeUnit / 0.6;  // its library's slew is from 20 to 80 %
-        cell.clock = v[3];
-        std::istringstream nets(v[4]);
-        for (std::string n; nets >> n;) cell.outputs.push_back(n);
+        cell.ramp = std::atof(v[2].c_str()) * r.pdk->nsPerTimeUnit * flow::kPulse;
+        for (size_t k = 3; k + 3 < v.size(); k += 4) {
+            const bool output = v[k + 2] == "output";
+            cell.pins.push_back({v[k], v[k + 1], output, std::atof(v[k + 3].c_str()) * r.pdk->nsPerTimeUnit});
+            if (output) cell.outputs.push_back(v[k + 1]);
+            if (v[k + 2] == "clock") cell.clock = v[k + 1];
+        }
+        kinds.push_back(v[1]);
         if (const auto p = watts.find(cell.name); p != watts.end())
             cell.internal = p->second["internal"].toDouble(), cell.switching = p->second["switching"].toDouble(), cell.leakage = p->second["leakage"].toDouble();
         std::string kind = v[1];
@@ -629,6 +631,10 @@ QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, c
         cfg.cells.push_back(std::move(cell));
     }
     if (cfg.cells.empty()) throw std::runtime_error("OpenSTA listed no cells");
+    std::vector<std::string> liberty = flow::macrosOf(*r.pdk, r.results.string(), corner).liberty;
+    for (const auto& f : flow::libertyFor(*r.pdk, corner)) liberty.push_back(flow::platformFile(*r.pdk, tools.flowDir, f));
+    const auto energies = flow::readEnergies(liberty, {kinds.begin(), kinds.end()});
+    for (size_t k = 0; k < kinds.size(); ++k) if (const auto e = energies.find(kinds[k]); e != energies.end()) cfg.cells[k].energy = e->second;
     cfg.vddGrid = (dir / "grid_VDD.sp").string(), cfg.vssGrid = (dir / "grid_VSS.sp").string();
     cfg.scope = activity.scope;
     std::replace(cfg.scope.begin(), cfg.scope.end(), '/', '.');
@@ -695,7 +701,7 @@ QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, c
     }
     return {{"worst_drop_mv", worst[0].drop * 1e3}, {"worst_percent", worst[0].drop / supply * 100}, {"average_worst_mv", sum / (double)worst.size() * 1e3}, {"worst_instance", q(worst[0].cell)},
             {"at_ns", (deck.start + worst[0].time) * 1e9}, {"cycle", (double)deck.cycle}, {"cycles", (double)deck.cycles}, {"cycle_pc", deck.cycleCharge * 1e12}, {"average_cycle_pc", deck.averageCharge * 1e12},
-            {"peak_current_ma", deck.peakCurrent * 1e3}, {"capacitance_pf", deck.capacitance * 1e12}, {"events", (double)deck.events}, {"window_ns", (deck.stop - deck.start) * 1e9}, {"nodes", (double)deck.nodes}, {"nodes_read", (double)deck.nodesRead}, {"unmeasured_cells", (double)unmeasured}, {"highest", list}};
+            {"peak_current_ma", deck.peakCurrent * 1e3}, {"capacitance_pf", deck.capacitance * 1e12}, {"events", (double)deck.events}, {"window_ns", (deck.stop - deck.start) * 1e9}, {"nodes", (double)deck.nodes}, {"nodes_read", (double)deck.nodesRead}, {"power_mw", deck.power * 1e3}, {"unmeasured_cells", (double)unmeasured}, {"highest", list}};
 }
 
 void analyzePower(const Run& r, double supply, const Activity& activity, const std::string& corner, const QJsonObject& analysis, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
@@ -818,7 +824,7 @@ void analyzePower(const Run& r, double supply, const Activity& activity, const s
             out["blocks_note"] = "what the blocks burn inside is not in these figures (" + names.join(", ") + "): analyze each block's own run";
         }
         out["nets"] = nets;
-        if (activity.dynamic) out["dynamic"] = dynamicDrop(r, supply, activity, cells, dir, tools, cancel);
+        if (activity.dynamic) out["dynamic"] = dynamicDrop(r, corner, supply, activity, cells, dir, tools, cancel);
     } catch (const std::exception& e) {
         return failed(e.what());
     }
