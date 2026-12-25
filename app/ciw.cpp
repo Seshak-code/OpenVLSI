@@ -2,6 +2,7 @@
 
 #include "app/library_manager.h"
 #include "app/ade_explorer.h"
+#include "app/explore.h"
 #include "app/implement.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -134,6 +135,23 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                              if (!e->selectInstance(a["instance"].toString()))
                                  throw std::runtime_error("no instance " + a["instance"].toString().toStdString() + " in " + a["cell"].toString().toStdString());
                              return QJsonValue(e->selection().begin()->second);
+                         },
+                         true});
+
+    session_.addCommand({"flow_explore_view", "Opens an exploration as a tab: its points on a chart and in a table (the GUI's command).",
+                         cmd::object({{"explore", cmd::param("string", "an exploration: <design>/explore.N")}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const QString name = a["explore"].toString();
+                             const cmd::Result known = session_.call("flow_explore_report", {{"explore", name}});
+                             if (!known.ok) throw std::runtime_error(known.error.toStdString());
+                             auto& view = exploreViews_[name];
+                             if (!view) {
+                                 view = new ExploreView(session_, name, this);
+                                 connect(view, &ExploreView::openRunRequested, this, [this](const QString& run) { session_.call("flow_view", {{"run", run}}); });
+                             }
+                             view->refresh();
+                             present(view);
+                             return QJsonValue(true);
                          },
                          true});
 

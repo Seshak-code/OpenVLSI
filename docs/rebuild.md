@@ -371,7 +371,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB; corners, temperature, Monte Carlo, yield, Assembler, Verifier | `sp` (S-parameters), accuracy presets (cx…vx), LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
 | Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, resistors, MIM), layout from schematic, flight lines, pad and seal rings, fill | Guard rings, stretch/chop, constraint manager (symmetry, matching), analog router, multi-patterning, in-layout RC/EM |
-| Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) and flip-flops (clock to output, clear and preset, setup, hold, recovery, removal), with leakage, edge energy and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Scan flip-flops and latches, minimum pulse widths, a flip-flop's leakage, CCS, LVF |
+| Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
 | Xcelium | Icarus with SDF | SystemVerilog/UVM, coverage, X-propagation, UPF power-aware simulation |
 | Jasper, Conformal | — | Property checking (BMC, k-induction, PDR), equivalence (RTL to netlist), CDC/RDC |
 | Verisium, SimVision | Waveforms, cross-probe | Driver/load tracing, schematic from RTL |
@@ -384,7 +384,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
 | Integrity 3D-IC, Clarity, Celsius, Sigrity | — | Out of scope for now: multi-die, field solvers, thermal |
-| Cerebrus | — | Settings sweeps of `flow_run` in parallel, PPA compared (ORFS ships autotuner settings per design) |
+| Cerebrus | `flow_explore`: a run at every combination of settings, several at once; frequency, die area, energy, DRC and LVS side by side, the front of the best trades | A search that chooses its next points from the last ones (this is a grid) |
 | Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each); every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | Menus added by scripts, OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
 | PDKs | IHP SG13G2 (cells, IO, SRAM), ASAP7, ASAP5, SkyWater 130 (sky130hd) | Foundry PDKs (licensed; encrypted models cannot be read) |
 
@@ -393,7 +393,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 2. Tcl and Python consoles (done 2026-11-21); menus and forms added by a script.
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
 4. Formal and equivalence (open tools: SymbiYosys, eqy; a download to ask for).
-5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side.
+5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
 6. `sp` and accuracy presets in TreeSPICE.
 7. Layout: guard rings, stretch and chop, symmetry and matching constraints.
 8. DFT: scan insertion (OpenROAD) and ATPG.

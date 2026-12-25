@@ -453,8 +453,12 @@ public:
         settings_ = new QLineEdit(this);
         settings_->setPlaceholderText("more ORFS settings: PLACE_DENSITY=0.6 CORE_ASPECT_RATIO=1");
         form->addRow("Settings", settings_);
+        sweep_ = new QLineEdit(this);
+        sweep_->setPlaceholderText("to compare: clock_period_ns=2,3,4 core_utilization=40,60 PLACE_DENSITY=0.6,0.7");
+        sweep_->setToolTip("Lists of values: a run at every combination, side by side (flow_explore). They replace the clock period and utilization above.");
+        form->addRow("Explore", sweep_);
         for (auto [w, n] : std::initializer_list<std::pair<QWidget*, const char*>>{{design_, "Design"}, {top_, "Top module"}, {platform_, "Platform"}, {clock_, "Clock period"},
-                                                                                {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}})
+                                                                                {port_, "Clock port"}, {util_, "Core utilization"}, {settings_, "Settings"}, {sweep_, "Explore"}})
             w->setAccessibleName(n);
         error_ = new QLabel(this);
         error_->setWordWrap(true);
@@ -498,7 +502,23 @@ private:
         QJsonObject args{{"design", design_->text()}, {"verilog", verilog}, {"top", top_->text()}, {"platform", platform_->currentData().toString()}, {"clock_period_ns", clock_->value()},
                          {"clock_port", port_->text()}, {"core_utilization", util_->value()}, {"wait", false}};
         if (!settings.isEmpty()) args["settings"] = settings;
-        const cmd::Result r = session_.call("flow_run", args);
+        QJsonObject sweep;
+        for (const QString& one : sweep_->text().split(' ', Qt::SkipEmptyParts)) {
+            const QString name = one.section('=', 0, 0);
+            QJsonArray values;
+            for (const QString& v : one.section('=', 1).split(',', Qt::SkipEmptyParts)) {
+                bool isNumber = false;
+                const double d = v.toDouble(&isNumber);
+                values.append(isNumber ? QJsonValue(d) : QJsonValue(v));
+            }
+            if (values.isEmpty()) {
+                error_->setText("Explore is NAME=value,value,…, a space between settings: " + one);
+                return;
+            }
+            sweep[name] = values;
+        }
+        if (!sweep.isEmpty()) args["sweep"] = sweep;
+        const cmd::Result r = session_.call(sweep.isEmpty() ? "flow_run" : "flow_explore", args);
         if (!r.ok) {
             error_->setText(r.error);  // the form stays open, with what was wrong
             return;
@@ -511,6 +531,7 @@ private:
     QLineEdit* top_;
     QLineEdit* port_;
     QLineEdit* settings_;
+    QLineEdit* sweep_;
     QLineEdit* path_;
     QComboBox* platform_;
     QDoubleSpinBox* clock_;
@@ -575,7 +596,13 @@ void ImplementPanel::refresh() {
     for (int k = 0; k < tree_->topLevelItemCount(); ++k)
         if (!tree_->topLevelItem(k)->isExpanded()) open.insert(tree_->topLevelItem(k)->text(0));
     tree_->clear();
-    for (const auto& v : r.value.toArray()) {
+    QJsonArray listed = r.value.toArray();
+    for (const auto& v : session_.call("flow_explore_list").value.toArray()) {
+        QJsonObject o = v.toObject();
+        o["run"] = o["explore"];
+        listed.append(o);
+    }
+    for (const auto& v : listed) {
         const QJsonObject o = v.toObject();
         const QString run = o["run"].toString(), design = run.section('/', 0, 0);
         auto [it, fresh] = designs.try_emplace(design, nullptr);

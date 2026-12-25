@@ -24,6 +24,7 @@ class WaveformViewer;
 class LayoutViewer;
 class NetlistView;
 class Verifier;
+class ExploreView;
 class FlowRunView;
 class TestRunView;
 class RtlEditor;
@@ -60,6 +61,7 @@ private:
     LibraryManager* libraryManager_ = nullptr;
     std::map<QString, QPointer<QWidget>> editors_;  // "lib/cell/view": a ViewEditor or an AdeExplorer
     std::map<QString, QPointer<FlowRunView>> flowViews_;
+    std::map<QString, QPointer<ExploreView>> exploreViews_;
     std::map<QString, QPointer<TestRunView>> testViews_;
     std::map<QString, QPointer<RtlEditor>> rtlEditors_;
     std::map<QString, QPointer<SignoffView>> signoffViews_;

@@ -90,7 +90,13 @@ QJsonObject job(const fs::path& ws, const Found& f) {
     if (state == "running" && rec.contains("pid") && !alive(rec["pid"].toInteger())) state = "interrupted";
     const QString kind = rec["kind"].toString();
     out["state"] = state;
-    if (root == "implementation") {
+    if (root == "implementation" && kind == "explore") {
+        out["kind"] = "Exploration";
+        out["name"] = rec["design"].toString() + " on " + rec["platform"].toString();
+        const QJsonArray points = rec["points"].toArray();
+        const int over = int(std::count_if(points.begin(), points.end(), [](const QJsonValue& p) { return p.toObject()["state"] != "pending" && p.toObject()["state"] != "running"; }));
+        out[state == "running" ? "stage" : "result"] = QString::number(over) + " of " + QString::number(points.size()) + " runs";
+    } else if (root == "implementation") {
         out["kind"] = "Implementation";
         out["name"] = rec["design"].toString() + " on " + rec["platform"].toString();
         for (const auto& v : rec["stages"].toArray())

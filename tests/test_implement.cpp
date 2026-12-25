@@ -1,5 +1,6 @@
 // test_implement: the Implement stage, offscreen, on run records written here: the pipeline follows a run's stages, a report's
 // failures are shown with their reasons, a finished flow is not called clean. A real run is tools/m5_gate.py's.
+#include "app/explore.h"
 #include "app/implement.h"
 #include "app/shell.h"
 
@@ -97,6 +98,49 @@ int main(int argc, char** argv) {
         const cmd::Result noGds = session.call("flow_import_layout", {{"run", "gcd/run.2"}});
         check(!noGds.ok && noGds.error.contains("GDS"), "importing a run with no GDS says so");
         check(session.call("ui_theme", {{"mode", "light"}}).ok, "the stage follows the theme");
+
+        // An exploration of four finished runs and one that failed: a passes and is fastest, b passes and is smallest, c passes and is worse than a in
+        // everything, d is the fastest of all but misses its timing
+        const auto writePoint = [&](const std::string& name, double slack, double area, double power) {
+            const fs::path run = writeRun(name, "done", {"done", "done", "done", "done", "done", "done", "done", "done"}), tail = fs::path("ihp-sg13g2") / "gcd" / "base";
+            for (const char* d : {"logs", "reports", "results"}) fs::create_directories(run / d / tail);
+            std::ofstream(run / "logs" / tail / "6_report.json") << QJsonDocument(QJsonObject{{"finish__design__instance__count", 500}, {"finish__design__instance__area", area}, {"finish__design__die__area", 2 * area},
+                {"finish__design__core__area", 14000}, {"finish__design__instance__utilization", 0.4}, {"finish__timing__setup__ws", slack}, {"finish__timing__setup__tns", std::min(0.0, slack)},
+                {"finish__timing__hold__ws", 0.1}, {"finish__power__total", power}, {"finish__power__internal__total", power}, {"finish__power__switching__total", 0.0}, {"finish__power__leakage__total", 0.0}}).toJson().toStdString();
+            std::ofstream(run / "reports" / tail / "6_drc.lyrdb") << "<report-database><categories></categories><items></items></report-database>";
+            std::ofstream(run / "results" / tail / "6_lvs.lvsdb") << "J(\n)\nZ(\n X(top TOP 1\n  Z(\n   N(1 2 1)\n   D(1 1 1)\n  )\n )\n)\n";
+        };
+        writePoint("run.3", 6.0, 7000, 0.0004);   // a: 4 ns, 7000 um2, 4 pJ
+        writePoint("run.4", 5.0, 6000, 0.0003);   // b: 5 ns, 6000 um2, 3 pJ
+        writePoint("run.5", 4.0, 7500, 0.0005);   // c
+        writePoint("run.6", -0.5, 5000, 0.0002);  // d
+        const fs::path explore = dir / "implementation" / "gcd" / "explore.1";
+        fs::create_directories(explore);
+        QJsonArray points;
+        for (int k = 3; k <= 6; ++k) points.append(QJsonObject{{"values", QJsonObject{{"PLACE_DENSITY", k / 10.0}}}, {"run", "gcd/run." + QString::number(k)}, {"state", "done"}});
+        points.append(QJsonObject{{"values", QJsonObject{{"PLACE_DENSITY", 0.7}}}, {"state", "failed"}, {"error", "no such platform"}});
+        std::ofstream(explore / "run.json") << QJsonDocument(QJsonObject{{"run", "gcd/explore.1"}, {"kind", "explore"}, {"design", "gcd"}, {"platform", "ihp-sg13g2"}, {"sweep", QJsonObject{{"PLACE_DENSITY", QJsonArray{0.3, 0.4, 0.5, 0.6, 0.7}}}},
+            {"points", points}, {"state", "done"}, {"pid", (qint64)::getpid()}, {"started", 1.0}, {"finished", 2.0}}).toJson().toStdString();
+        const cmd::Result compared = session.call("flow_explore_report", {{"explore", "gcd/explore.1"}});
+        const QJsonObject rep = compared.value.toObject();
+        const auto point = [&](int k) { return rep["points"].toArray().at(k).toObject(); };
+        check(compared.ok && point(0)["passes"].toBool() && point(1)["passes"].toBool() && point(2)["passes"].toBool() && !point(3)["passes"].toBool() && !point(4)["passes"].toBool(),
+              "flow_explore_report: a missed slack or a failed run does not pass: " + compared.error.toStdString());
+        check(std::abs(point(0)["fmax_mhz"].toDouble() - 250) < 1e-6 && std::abs(point(1)["energy_pj"].toDouble() - 3) < 1e-9, "the top frequency is the clock's less its slack, the energy the power over a cycle");
+        check(rep["best"].toObject() == QJsonObject{{"fastest", "gcd/run.3"}, {"smallest", "gcd/run.4"}, {"least_energy", "gcd/run.4"}}, "the best are of those that pass");
+        check(point(0)["front"].toBool() && point(1)["front"].toBool() && !point(2)["front"].toBool() && !point(3).contains("front"), "one beaten in everything is not on the front");
+        panel->refresh();
+        check(panel->runs()->topLevelItem(0)->childCount() == 7, "the panel lists the exploration with the runs");
+        check(session.call("flow_explore_view", {{"explore", "gcd/explore.1"}}).ok && shell.tabTitles().contains("gcd explore.1"), "it opens as a tab");
+        auto* compare = shell.findChild<app::ExploreView*>();
+        check(compare && compare->table()->rowCount() == 5 && compare->table()->item(0, 1)->text() == "passes, fastest" && compare->table()->item(3, 1)->text() == "misses timing" && compare->table()->item(4, 1)->text() == "failed",
+              "with how each point came out");
+        check(compare && compare->verdict() == "5 of 5 runs finished, 3 pass", "and its count: " + (compare ? compare->verdict().toStdString() : ""));
+        if (compare) compare->table()->setCurrentCell(1, 0);
+        for (auto* b : compare->findChildren<QPushButton*>())
+            if (b->text() == "Open Run") b->click();
+        check(shell.tabTitles().contains("gcd run.4"), "Open Run opens the chosen point's run");
+        for (const char* bad : {"gcd/explore.9", "../explore.1", "gcd/run.3"}) check(!session.call("flow_explore_view", {{"explore", bad}}).ok, std::string(bad) + " is no exploration");
     }
     QSettings().clear();
     fs::remove_all(dir);

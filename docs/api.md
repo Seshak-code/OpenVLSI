@@ -1691,6 +1691,14 @@ Adds a via between a metal and the next one up at a point: its cuts and both met
 
 ## Implement (*app*)
 
+### `flow_explore_view`
+
+Opens an exploration as a tab: its points on a chart and in a table (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `explore` | string | yes | an exploration: <design>/explore.N |
+
 ### `flow_open_layout`
 
 Imports a run's GDS if need be and opens its layout (the GUI's command); returns the library, cell and view.
@@ -1724,6 +1732,36 @@ The files an implementation run made, stage by stage: netlists, databases, const
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
+
+### `flow_explore`
+
+Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). Returns the finished comparison (flow_explore_report), or with wait false starts it in the background and returns its record.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `clock_period_ns` | number | yes | the clock's period in ns, where the sweep does not name it |
+| `clock_port` | string |  | the clock's port (default clk) |
+| `core_utilization` | number |  | as flow_run's (default 40) |
+| `design` | string | yes | the runs' design name: letters, digits, _ |
+| `parallel` | integer |  | runs at once (default 3): each gets its share of the cores |
+| `platform` | string | yes | a platform of flow_platforms |
+| `settings` | object |  | ORFS variables every run has |
+| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations |
+| `top` | string | yes | the top module |
+| `verilog` | array | yes | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for them all (default true) |
+
+### `flow_explore_list`
+
+The explorations on disk, per design oldest first: each one's name, platform, sweep and state.
+
+### `flow_explore_report`
+
+An exploration's points side by side: each one's values, run, state, and from its report the shortest clock period and top frequency, slacks, area, power, energy a cycle, DRC and LVS; whether it passes; `front` where no other passing point is as good in speed, area and energy; and the best of each.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `explore` | string | yes | an exploration: <design>/explore.N |
 
 ### `flow_import_layout`
 
@@ -2110,6 +2148,14 @@ What a job's tools have printed, as it grows: the text from a byte offset on, an
 | `from` | integer |  | the offset the last call returned as next |
 | `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
 
+### `job_stop`
+
+Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
 ### `jobs_list`
 
 The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
@@ -2121,11 +2167,11 @@ The workspace's jobs, the latest first, whoever started them: implementation, DR
 
 ### `lib_characterize`
 
-Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's setup, hold, recovery and removal; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `cell` | string | yes | a gate, or a flip-flop without scan, with a spice property |
+| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
 | `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
 | `library` | string | yes | the cell's library (pdk_install_cells) |
 | `loads` | array |  | output loads, pF, instead of the reference's |
@@ -2134,7 +2180,16 @@ Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function f
 | `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
 | `timeout_s` | integer |  | per simulation (default 600) |
 | `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, lib_characterize_result, job_stop) |
 | `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
+
+### `lib_characterize_result`
+
+A characterization run's result, as lib_characterize returned it when it finished; an error says why there is none (still running, failed).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
 
 ### `power_analyze`
 

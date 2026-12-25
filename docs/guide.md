@@ -14,7 +14,7 @@ Every form is its command's parameters. Right-click a field for the values it ca
 
 **Tools > Jobs** (⇧⌘J), beside the command log below, lists every run in the workspace with its stage, time and result, whoever started it: the
 window, a script or an agent. Choose one and its tools' output scrolls by as it is printed; double-click an implementation or a test for its own view.
-The command log says when each job starts and ends. From a script, `jobs_list` and `job_log` (which takes the offset to go on from) do the same:
+**Stop Job** stops one this window started. The command log says when each job starts and ends. From a script, `jobs_list` and `job_log` (which takes the offset to go on from) do the same:
 
 ```tcl
 foreach j [jobs_list -running true] { puts "[dict get $j kind] [dict get $j name]: [dict get $j stage]" }
@@ -41,10 +41,13 @@ verify_extract -run [dict get $lvs run]
 lib_characterize -library sg13g2_stdcell -cell sg13g2_nand2_1 -view extracted -wiring false
 ```
 
-Leakage per input state, each edge's energy and the pins' capacitance come with it. A flip-flop (one clock, one data pin, an optional clear and
-preset, as its reference Liberty's `ff` group says) also gets its setup, hold, recovery and removal: the closest offset at which clock to output is
-at most 10 % slower. It takes a few minutes. Scan flip-flops and latches are refused for now. Give `slews` and `loads` for other indices, `predriver ramp`
-for a linear input.
+Leakage per input state, each edge's energy (also of the edges that move no output) and the pins' capacitance come with it. A flip-flop, with scan or
+without, or a latch (as its reference Liberty's `ff` or `latch` group says) also gets its setup, hold, recovery and removal: the closest offset at
+which its output is at most 10 % slower; and the shortest pulse its clock, clear and preset work with. That takes from two minutes to ten. Clock gates and
+flip-flops with an enable are refused for now. Give `slews` and `loads` for other indices, `predriver ramp` for a linear input.
+
+From the menu, a characterization runs in the background: **Jobs** shows its stages, and stops it. From a script, `-wait false` does the same, and
+`lib_characterize_result` returns the result once it is done.
 
 ## Tcl and Python consoles
 
@@ -109,6 +112,10 @@ So a silent testbench does not pass. Every signal is recorded, and the run's tab
 - the layout at any stage: click a finished stage in the pipeline. **Open layout** shows the final GDS.
 
 Settings beyond clock and utilization are any ORFS variable, as `PLACE_DENSITY=0.6` in the run's Settings field.
+
+**To compare settings**, fill the **Explore** field of New run with lists of values, as `clock_period_ns=2.2,5 core_utilization=40,65` (`flow_explore`). Every
+combination is built, several at once, as an ordinary run. The exploration's tab puts them side by side: top frequency against die area on a chart, with the best
+trades joined, and a table of each one's slack, power, energy a cycle, DRC and LVS. The fastest, smallest and least-energy builds are named among those that pass.
 
 ### 4. Sign off
 

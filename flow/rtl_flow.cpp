@@ -414,7 +414,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     for (const auto& [key, value] : cfg.settings) mkFile << "export " << key << " = " << value << "\n";
     mkFile.close();
 
-    const std::string threads = std::to_string(std::max(1, (int)std::thread::hardware_concurrency() - 2));
+    const std::string threads = std::to_string(cfg.threads > 0 ? cfg.threads : std::max(1, (int)std::thread::hardware_concurrency() - 2));
     // Runs one tool, streaming whole lines to the log (and ORFS's stages to `stage`)
     auto runTool = [&](const std::string& exe, const std::vector<std::string>& args, std::string* output = nullptr) {
         return run(tools, work, exe, args, cancel, res.error, output, [&](const std::string& line) {
