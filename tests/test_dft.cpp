@@ -25,6 +25,10 @@ static const char* kLiberty = R"~(library (tiny) {
   cell (AOI21) { pin (A) { direction : input; } pin (B) { direction : input; } pin (C) { direction : input; } pin (Y) { direction : output; function : "!((A*B)+C)"; } }
   cell (MUX2) { pin (A) { direction : input; } pin (B) { direction : input; } pin (S) { direction : input; } pin (Y) { direction : output; function : "(A*!S)+(B*S)"; } }
   cell (RAM) { pin (A) { direction : input; } pin (B) { direction : input; } pin (Q) { direction : output; } }
+  cell (BUF) { pin (A) { direction : input; } pin (Y) { direction : output; function : "A"; } }
+  cell (CGT) { clock_gating_integrated_cell : "latch_posedge_precontrol"; statetable ("CK EN TE", "on") { table : "L L L : - : L, L H - : - : H, L - H : - : H, H - - : - : N"; }
+    pin (CK) { direction : input; clock_gate_clock_pin : true; } pin (EN) { direction : input; clock_gate_enable_pin : true; } pin (TE) { direction : input; clock_gate_test_pin : true; }
+    pin (GCK) { direction : output; clock_gate_out_pin : true; state_function : "CK * on"; } }
   cell (DFF) { ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; } pin (CK) { direction : input; } pin (D) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
   cell (SDFFR) { ff (IQ, IQN) { clocked_on : "CK"; next_state : "(SE*SI)+(!SE*D)"; clear : "!RN"; }
     pin (CK) { direction : input; } pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; } pin (RN) { direction : input; }
@@ -60,7 +64,7 @@ struct Builder {
 };
 
 // Random logic between a few inputs and registers, with some of it redundant on purpose
-static Builder randomDesign(unsigned seed, int inputs, int registers, int gates, bool memory = false) {
+static Builder randomDesign(unsigned seed, int inputs, int registers, int gates, bool memory = false, bool gated = false) {
     std::mt19937 r(seed);
     Builder b;
     const int clk = b.input("clk"), se = b.input("se"), si = b.input("si"), rn = b.input("rst_n");
@@ -91,11 +95,17 @@ static Builder randomDesign(unsigned seed, int inputs, int registers, int gates,
         }
         nets.push_back(y);
     }
-    int scan = si;
+    int scan = si, clock2 = clk;
+    if (gated) {  // the first two registers behind a clock gate that the scan enable opens, and a buffer
+        const int g = b.bit("gck"), h = b.bit("gck2");
+        b.cell("CGT", "cg", {{"CK", clk}, {"EN", any()}, {"TE", se2}}, {{"GCK", g}});
+        b.cell("BUF", "cgbuf", {{"A", g}}, {{"Y", h}});
+        clock2 = h;
+    }
     for (int k = 0; k < registers; ++k) {
         // every other register passes its inverse on: the chain keeps count
         const int qn = b.bit("qn" + QString::number(k));
-        b.cell("SDFFR", "r" + QString::number(k), {{"CK", clk}, {"D", nets[nets.size() - 1 - size_t(k)]}, {"SE", se2}, {"SI", scan}, {"RN", rn}}, {{"Q", q[size_t(k)]}, {"QN", qn}});
+        b.cell("SDFFR", "r" + QString::number(k), {{"CK", k < 2 ? clock2 : clk}, {"D", nets[nets.size() - 1 - size_t(k)]}, {"SE", se2}, {"SI", scan}, {"RN", rn}}, {{"Q", q[size_t(k)]}, {"QN", qn}});
         scan = k % 2 ? qn : q[size_t(k)];
     }
     b.output("so", scan);
@@ -189,10 +199,31 @@ int main() {
     const dft::Function f = dft::compile(4, [](unsigned b) { return ((b & 1) && (b & 2)) != ((b & 4) || (b & 8)); });
     check(f.table.size() == 16 && f.program.size() < 12, "a function compiles to a few choices (" + std::to_string(f.program.size()) + ")");
 
+    // a register behind a clock gate keeps what it has while the gate is off, takes its data when it is on, and has no fault on what is no pin of it
+    {
+        const Builder b = randomDesign(7, 4, 4, 14, false, true);
+        const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
+        bool right = c.clockGates.size() == 1 && c.clockGates[0].test == "TE";
+        int kept = 0, taken = 0;
+        const auto gate = std::find_if(c.gates.begin(), c.gates.end(), [](const dft::Gate& g) { return g.instance == "cg"; });
+        const auto data = std::find_if(c.gates.begin(), c.gates.end(), [](const dft::Gate& g) { return g.instance == "r0" && g.pin == "next"; });
+        right = right && gate != c.gates.end() && data != c.gates.end();
+        const auto pin = [&](const char* name) { return size_t(std::find(data->pins.begin(), data->pins.end(), name) - data->pins.begin()); };
+        for (unsigned bits = 0; right && bits < data->function->table.size(); ++bits) {
+            const auto is = [&](size_t p) { return bool(bits >> p & 1); };
+            if (is(pin("SE")) || !is(pin("RN"))) continue;
+            const bool on = is(pin("clock on"));
+            right = data->function->table[bits] == is(on ? pin("D") : pin("what it holds"));
+            ++(on ? taken : kept);
+        }
+        for (const auto& f : dft::faultsOf(c)) right = right && nameOf(c, f).find("clock on") == std::string::npos && nameOf(c, f).find("what it holds") == std::string::npos;
+        check(right && kept && taken, "a register behind a clock gate and a buffer: " + std::to_string(kept) + " states kept, " + std::to_string(taken) + " taken");
+    }
+
     int asked = 0, shadowed = 0;
     int testable = 0, untestable = 0, wrong = 0, missed = 0, unseen = 0, faults = 0, patterns = 0, chain = 0;
     for (unsigned seed = 1; seed <= 90; ++seed) {
-        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0);
+        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0, seed % 4 == 0);
         const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
         dft::Options o;
         o.randomBlocks = seed % 2 ? 1 : 0;  // half of them by the search alone
@@ -241,7 +272,7 @@ int main() {
     // Slow nets: the same generator on the circuit unrolled over two clocks, held to every pattern there is and to the definition
     int slowFaults = 0, shownSlow = 0, falsely = 0, overlooked = 0, badly = 0, slowPatterns = 0;
     for (unsigned seed = 1; seed <= 45 && !g_fail; ++seed) {
-        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0);
+        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0, seed % 4 == 0);
         const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
         const dft::AtSpeed two = dft::atSpeed(c);
         dft::Options o;

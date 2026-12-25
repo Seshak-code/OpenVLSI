@@ -111,7 +111,7 @@ const std::vector<Platform>& platforms() {
          {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
          "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"},
          // its 84 standard cells' transistors in an AC run at 1.2 V, inputs at random: 3.6 to 10.9, the median 7.1; the two decap cells 12.5 and 12.6
-         7.1, 12.5, 80, "sg13g2_lgcp_1 GATE:CLK:GCLK"},
+         7.1, 12.5, 80, "sg13g2_lgcp_1 GATE:CLK:GCLK", "sg13g2_slgcp_1 GATE:CLK:GCLK SCE"},
         // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
         {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
          "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",
@@ -460,7 +460,7 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
     }
     if (cfg.clockGating) {
         if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && p->clockGate.empty()) return "no clock gate is known on " + cfg.platform;
-        if (cfg.scanChains) return "clock gating and scan chains are not made together yet: a chain shifts only through clock gates that a test can hold open";
+        if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && cfg.scanChains && p->scanClockGate.empty()) return "no clock gate that a test can hold open is known on " + cfg.platform + ": clock gating or scan chains, not both";
     }
     if (cfg.eco) {
         // braces and backslashes would end or escape a Tcl word; a newline another command
@@ -827,7 +827,10 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     for (const auto& line : pdk.orfsConfig) mkFile << "export " << line << "\n";
     if (cfg.scanChains) {
         // Scan registers for the others and the chains through them, right after synthesis: the chains' ports are then placed with the rest
-        std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n";
+        std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n"
+                                          << (cfg.clockGating ? std::string("# the scan enable opens every clock gate, so that the chains shift\nset block [ord::get_db_block]\nset enable [[$block findBTerm scan_enable_0] getNet]\n"
+                                                                            "foreach inst [$block getInsts] {\n  if { [[$inst getMaster] getName] ne \"") + pdk.scanClockGate.substr(0, pdk.scanClockGate.find(' ')) +
+                                                                    "\" } { continue }\n  set pin [$inst findITerm " + pdk.scanClockGate.substr(pdk.scanClockGate.rfind(' ') + 1) + "]\n  $pin disconnect\n  $pin connect $enable\n}\n" : "");
         std::ofstream(src / "scan_order.tcl") << kScanOrder;
         mkFile << "export POST_GLOBAL_PLACE_TCL = " << (src / "scan_order.tcl").string() << "\n";
         // OpenROAD bfac054's timing-driven placement crashes on a netlist with chains
@@ -871,7 +874,8 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     }
     if (cfg.clockGating) {  // worth its cell from about four registers on
         settings["INFER_CLKGATES"] = "1";
-        settings["POS_CLKGATE_AND_PORTS"] = pdk.clockGate + " -min_net_size 4";
+        const std::string& scan = pdk.scanClockGate;
+        settings["POS_CLKGATE_AND_PORTS"] = (cfg.scanChains ? scan.substr(0, scan.rfind(' ')) + " -tie_lo " + scan.substr(scan.rfind(' ') + 1) : pdk.clockGate) + " -min_net_size 4";
     }
     if (cfg.eco) {
         std::ofstream(src / "eco.tcl") << ecoTcl(*cfg.eco);
@@ -1353,9 +1357,11 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     }
     // A second top module beside the testbench: it records every signal, annotates the layout's delays and ends a run that
     // never finishes on its own
+    std::string atRest;
+    if (gate) for (const auto& p : cfg.atRest) atRest += "    if (" + cfg.dut + "." + p + " === 1'bz) force " + cfg.dut + "." + p + " = 1'b0;\n";
     std::ofstream(work / "harness.v") << "`timescale 1ns/1ps\nmodule openvlsi_harness;\n  initial begin\n"
                                          "    $dumpfile(\"dump.vcd\");\n    $dumpvars(0, " << cfg.top << ");\n"
-                                      << annotations(delays, cfg.dut, "")
+                                      << annotations(delays, cfg.dut, "") << atRest
                                       << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n"
                                       << (verilator ? "bind " + cfg.top + " openvlsi_harness openvlsi_harness();\n" : "");  // it takes one top module
     std::vector<std::string> args{"-g2012", "-s", cfg.top, "-s", "openvlsi_harness", "-o", (work / "sim.vvp").string()};

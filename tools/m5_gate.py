@@ -292,7 +292,7 @@ def main():
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
     p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
     p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
-    p.add_argument("--gating", action="store_true", help="also build it with clock gates, and compare its power (about 2 minutes)")
+    p.add_argument("--gating", action="store_true", help="also build it with clock gates, and compare its power; and with a scan chain too (about 3 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
     gcd = os.path.join(a.flowdir, "designs/src/gcd/gcd.v")
@@ -543,13 +543,12 @@ def main():
         check("no scan input" in why, "a run without scan is refused")
     if a.gating:
         print("Clock gating", flush=True)
-        try:
-            m("flow_run", design="gcd_gated", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True, scan_chains=1)
-            why = ""
-        except RuntimeError as e:
-            why = str(e)
-        check("not made together" in why, "with scan chains it is refused: the chains would stop at the gates")
-        held = m("flow_run", design="gcd_gated", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True)
+        common = dict(verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, clock_gating=True, wait=False)
+        both = m("flow_run", design="gcd_both", scan_chains=1, **common)["run"]
+        held = m("flow_run", design="gcd_gated", **common)["run"]
+        while any(m("flow_status", run=r)["state"] == "running" for r in (both, held)):
+            time.sleep(1)
+        held = m("flow_status", run=held)
         rep = m("flow_report", run=held["run"])
         gates = open(os.path.join(held["dir"], "results", a.platform, "gcd_gated", "base", "6_final.v")).read().count("sg13g2_lgcp_1 ")
         check(rep["clean"] and gates >= 2, f"{held['run']}: {gates} clock gates, clean {rep['not_clean']} {held.get('error', '')}")
@@ -558,6 +557,13 @@ def main():
         check(t["passed"] and less < 0.92 * was, f"it gives the right answers, on {less:.3f} mW where {was:.3f} did {t.get('error', '')}")
         e = m("formal_equivalence", flow_run=held["run"])
         check(e["equivalent"], f"and is proven to do what the RTL says, its registers held as their enables say ({e['points']} points)")
+        # With scan chains too: gates that the scan enable opens
+        rep, e = m("flow_report", run=both), m("formal_equivalence", flow_run=both)
+        t = m("test_run", name="both", testbench=[bench], top="tb", dut="tb.dut", level="gate", flow_run=both, defines=["PERIOD=10", "FIRST=6"])
+        check(rep["clean"] and e["equivalent"] and t["passed"], f"{both}, with a scan chain too: clean {rep['not_clean']}, proven, and right under a testbench that knows nothing of the scan {t.get('error', '')}")
+        stuck, slow = (m("dft_patterns", run=both, faults=k, sample=100) for k in ("stuck", "transition"))
+        check(all(p["test_coverage"] == 1 and p["undecided"] == 0 and p["checked"]["faults_seen"] == 100 for p in (stuck, slow)) and stuck["fault_coverage"] > 0.95 and slow["fault_coverage"] > 0.8,
+              f"its patterns, through the clock gates, show {stuck['fault_coverage']:.1%} of the stuck nets and {slow['fault_coverage']:.1%} of the slow; Icarus agrees on 100 of each")
     if a.settings_run:
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")

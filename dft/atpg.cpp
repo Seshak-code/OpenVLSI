@@ -53,6 +53,9 @@ struct Library {
 };
 
 struct Trace { int net; bool inverted; };
+// The pins by which a register's data side reads its clock gate, and itself: neither is a pin of the cell, so neither has faults of its own
+const char *const kClockOn = "clock on", *const kKept = "what it holds";
+bool ownPin(const std::string& pin) { return pin != kClockOn && pin != kKept; }
 
 }  // namespace
 
@@ -113,6 +116,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
     std::map<int, int> netOf;  // Yosys's bit -> net
     const auto fresh = [&](const std::string& name) {
         c.nets.push_back(name);
+        if (!name.empty()) c.internal.insert(int(c.nets.size()) - 1);  // the netlist's have their names given later
         return int(c.nets.size()) - 1;
     };
     int constant[2] = {-1, -1};
@@ -156,6 +160,53 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
         }
     }
 
+    // The clock gates, and the buffers a gated clock goes through to its registers
+    struct Gated { int clock, on; };
+    std::map<int, Gated> gatedBy;                 // a gated clock's net
+    std::map<int, std::pair<int, bool>> through;  // a buffer's or an inverter's output net -> its input's, and whether it inverts
+    {
+        const QJsonObject all = module["cells"].toObject();
+        for (auto it = all.begin(); it != all.end(); ++it) {
+            const QJsonObject cell = it.value().toObject(), joined = cell["connections"].toObject();
+            const std::string type = str(cell["type"].toString()), instance = str(it.key());
+            const flow::LibGroup* k = kind(type);
+            if (!k) continue;
+            const auto at = [&](const std::string& pin) -> int {
+                const QJsonArray bits = joined[QString::fromStdString(pin)].toArray();
+                return bits.isEmpty() ? -1 : net(bits[0]);
+            };
+            Circuit::ClockGate g{type, "", "", "", ""};
+            std::string in, out, does;
+            int ins = 0, outs = 0;
+            for (const auto& p : k->groups) {
+                if (p.type != "pin") continue;
+                const auto is = [&](const char* attr) { return p.attrs.count(attr) && p.attrs.at(attr) == "true"; };
+                if (is("clock_gate_clock_pin")) g.clock = p.arg;
+                if (is("clock_gate_enable_pin")) g.enable = p.arg;
+                if (is("clock_gate_test_pin")) g.test = p.arg;
+                if (is("clock_gate_out_pin")) g.out = p.arg;
+                const std::string direction = p.attrs.count("direction") ? p.attrs.at("direction") : "";
+                if (direction == "input") ++ins, in = p.arg;
+                if (direction == "output") ++outs, out = p.arg, does = p.attrs.count("function") ? p.attrs.at("function") : "";
+            }
+            if (k->attrs.count("clock_gating_integrated_cell")) {
+                if (k->attrs.at("clock_gating_integrated_cell").rfind("latch_posedge", 0) != 0 || g.clock.empty() || g.enable.empty() || g.out.empty()) throw std::invalid_argument(instance + " (" + type + ") is a clock gate of a kind not tested yet");
+                if (at(g.out) < 0) continue;
+                Gate on;
+                on.instance = instance, on.cell = type, on.pin = g.out;
+                on.in = {at(g.enable)}, on.pins = {g.enable};
+                if (!g.test.empty() && at(g.test) >= 0) on.in.push_back(at(g.test)), on.pins.push_back(g.test);
+                on.function = function(on.in.size() == 2 ? "or" : "same", on.in.size() == 2 ? std::vector<std::string>{"A", "B"} : std::vector<std::string>{"A"}, [](const auto& of) { return std::any_of(of.begin(), of.end(), [](const auto& x) { return x.second; }); });
+                on.out = fresh(instance + ".on");
+                c.gates.push_back(on);
+                gatedBy[at(g.out)] = {at(g.clock), on.out};
+                if (std::none_of(c.clockGates.begin(), c.clockGates.end(), [&](const auto& x) { return x.cell == type; })) c.clockGates.push_back(g);
+            } else if (ins == 1 && outs == 1 && !does.empty() && at(in) >= 0 && at(out) >= 0) {
+                through[at(out)] = {at(in), flow::logic(does, {{in, false}})};
+            }
+        }
+    }
+
     struct Clocked { int clock; bool rises; int enable; bool enableHigh; struct Reset { int net; bool acts, sets; }; std::vector<Reset> asynchronous; };  // a reset: its net, the level that acts, what it leaves
     std::vector<Clocked> clocked;
     std::string unscanned;
@@ -183,6 +234,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
         for (const auto& g : k->groups) {
             if (g.type == "ff") ff = &g;
             if (g.type == "test_cell") scan = &g;
+            if (g.type == "statetable" && k->attrs.count("clock_gating_integrated_cell")) continue;
             if (g.type == "latch" || g.type == "statetable") throw std::invalid_argument(instance + " (" + type + ") is a latch or a clock gate: patterns are for scan registers and gates yet");
             wide = wide || g.type == "bus" || g.type == "bundle";
             if (g.type != "pin") continue;
@@ -193,6 +245,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
                 if (g.attrs.count("function")) functionOf[g.arg] = g.attrs.at("function");
             }
         }
+        if (k->attrs.count("clock_gating_integrated_cell")) continue;  // read above
         if (ff) {
             const auto literal = [&](const char* attr) -> std::pair<std::string, bool> {  // the pin, and the level at which it acts
                 if (!ff->attrs.count(attr)) return {"", true};
@@ -242,9 +295,19 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
                 }
             const std::string nextState = ff->attrs.at("next_state");
             if (std::regex_search(nextState, std::regex("\\b" + state + "\\b"))) next.in.push_back(r.q), pins.push_back(state);
-            next.function = function(type + " next", pins, [&](const std::map<std::string, bool>& of) {
+            // behind a clock gate, perhaps through buffers: it takes its data while the gate is on, and else what it has
+            int source = at(clock.first);
+            bool turned = false;
+            for (auto b = through.find(source); b != through.end() && !gatedBy.count(source); b = through.find(source)) source = b->second.first, turned = turned != b->second.second;
+            const auto gate = gatedBy.find(source);
+            if (gate != gatedBy.end()) {
+                next.in.push_back(gate->second.on), pins.push_back(kClockOn);
+                next.in.push_back(r.q), pins.push_back(kKept);
+            }
+            next.function = function(type + (gate == gatedBy.end() ? " next" : " next, gated"), pins, [&](const std::map<std::string, bool>& of) {
                 if (!clear.first.empty() && of.count(clear.first) && of.at(clear.first) == clear.second) return false;
                 if (!preset.first.empty() && of.count(preset.first) && of.at(preset.first) == preset.second) return true;
+                if (of.count(kClockOn) && !of.at(kClockOn)) return of.at(kKept);
                 return flow::logic(nextState, of);
             });
             next.pins = pins;
@@ -252,7 +315,7 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
             c.gates.push_back(next);
             r.scanIn = at(scanIn);
             r.clockRises = clock.second;
-            Clocked w{at(clock.first), clock.second, at(scanEnable), true, {}};
+            Clocked w{gate == gatedBy.end() ? at(clock.first) : gate->second.clock, gate == gatedBy.end() ? clock.second : clock.second != turned, at(scanEnable), true, {}};
             if (!preset.first.empty() && at(preset.first) >= 0) w.asynchronous.push_back({at(preset.first), preset.second, true});
             if (!clear.first.empty() && at(clear.first) >= 0) w.asynchronous.push_back({at(clear.first), clear.second, false});  // the clear wins, so it is last
             c.registers.push_back(r);
@@ -448,7 +511,7 @@ std::vector<Fault> faultsOf(const Circuit& c) {
         if (readers > 1)
             for (const int r : std::set<int>(c.readers[n].begin(), c.readers[n].end()))
                 for (size_t k = 0; k < c.gates[size_t(r)].in.size(); ++k)
-                    if (c.gates[size_t(r)].in[k] == int(n)) both(int(n), r, int(k));
+                    if (c.gates[size_t(r)].in[k] == int(n) && ownPin(c.gates[size_t(r)].pins[k])) both(int(n), r, int(k));
     }
     for (const auto& r : c.registers) both(c.clock, c.driver[size_t(r.next)], -2, Fault::chain);  // each clock pin
     return out;
@@ -507,7 +570,7 @@ AtSpeed atSpeed(const Circuit& c) {
             const int n = g.in[i], d = c.driver[(size_t)n];
             g.in[i] = after[(size_t)n];
             const bool register_ = std::any_of(c.registers.begin(), c.registers.end(), [&](const Register& x) { return x.q == n; });
-            if ((d < 0 && !register_) || (d >= 0 && (c.shiftPath[(size_t)d] || c.gates[(size_t)d].in.empty())) || c.shiftPath[k]) continue;  // an input, a memory's output, the scan's
+            if (!ownPin(g.pins[i]) || (d < 0 && !register_) || (d >= 0 && (c.shiftPath[(size_t)d] || c.gates[(size_t)d].in.empty())) || c.shiftPath[k]) continue;  // an input, a memory's output, the scan's
             if (c.readers[(size_t)n].size() + (size_t)ports[(size_t)n] < 2 || (data && r != c.registers.end() && r->scanIn == n)) continue;  // one reader: the net's own site; a scan input is not read then
             Fault f;
             f.net = n, f.gate = (int)k, f.input = (int)i;

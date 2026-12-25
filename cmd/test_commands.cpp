@@ -305,7 +305,7 @@ void addTestCommands(Registry& r) {
            },
            true});
     r.add({"test_run", "Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays "
-                       "of its layout; the macros it places run on the PDK's models. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is "
+                       "of its layout; the macros it places run on the PDK's models, and scan inputs the testbench leaves open rest at 0. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is "
                        "recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).",
            object({{"name", param("string", "the test's name: letters, digits, _")},
                    {"testbench", QJsonObject{{"type", "array"}, {"description", "the testbench's Verilog files: absolute paths"}, {"items", QJsonObject{{"type", "string"}}}}},
@@ -345,6 +345,10 @@ void addTestCommands(Registry& r) {
                    flowRun = a["flow_run"].toString();
                    cfg.platform = s(impl.record, "platform");
                    cfg.results = impl.results.string();
+                   if (const int chains = impl.record["scan_chains"].toInt()) {
+                       cfg.atRest.push_back("scan_enable_0");
+                       for (int k = 0; k < chains; ++k) cfg.atRest.push_back("scan_in_" + std::to_string(k));
+                   }
                    if (level == "rtl")
                        for (const auto& v : impl.record["verilog"].toArray()) cfg.rtl.push_back(v.toString().toStdString());
                }

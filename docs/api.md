@@ -2137,7 +2137,7 @@ Proves that a netlist does what its RTL says, for every input and without a test
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `clock` | string |  | the clock input (default the run's, or one of a usual name) |
-| `clock_gate` | string |  | the clock gate the netlist has and its ports, as CG EN:CK:GCK (a run built with clock_gating: done by itself) |
+| `clock_gate` | string |  | the clock gate the netlist has and its ports, as CG EN:CK:GCK, and a test pin after a space where it has one (a run built with clock_gating: done by itself) |
 | `flow_run` | string |  | an implementation run: <design>/run.N |
 | `liberty` | array |  | the netlist's cells, without a run: Liberty files |
 | `macros` | array |  | black boxes both sides place, as memories: their Liberty files |
@@ -2348,7 +2348,7 @@ The test runs on disk, per test oldest first: each one's run, level, state and w
 
 ### `test_run`
 
-Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout; the macros it places run on the PDK's models. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
+Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout; the macros it places run on the PDK's models, and scan inputs the testbench leaves open rest at 0. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

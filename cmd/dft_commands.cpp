@@ -63,6 +63,13 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     tool(tools.yosys, {"-q", "-l", "read.log", "read.ys"}, job, job.dir);
     const dft::Circuit c = dft::readCircuit(readJson(job.dir / "netlist.json"), top, liberty, s(a, "clock"), s(a, "scan_enable"));
 
+    // A clock gate's Liberty gives it no function Yosys could write: its model, open while the clock is low
+    std::ofstream gateModels(job.dir / "clock_gates.v");
+    gateModels << "\n";
+    for (const auto& g : c.clockGates)
+        gateModels << "module " << g.cell << "(input " << g.clock << ", input " << g.enable << (g.test.empty() ? "" : ", input " + g.test) << ", output " << g.out << ");\n  reg on;\n  always @* if (!" << g.clock << ") on = " << g.enable
+                   << (g.test.empty() ? "" : " | " + g.test) << ";\n  assign " << g.out << " = " << g.clock << " & on;\nendmodule\n";
+    gateModels.close();
     dft::Options o;
     o.randomBlocks = a["random_blocks"].toInt(32);
     o.backtracks = a["backtracks"].toInt(200);
@@ -138,7 +145,7 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
         const dft::Bench b = dft::testbench(c, found.patterns, top, fault, period);
         std::ofstream(dir / "patterns.v") << b.verilog;
         std::ofstream(dir / "patterns.mem") << b.patterns;
-        tool(tools.iverilog, {"-g2012", "-o", "patterns.vvp", "-s", "openvlsi_patterns", "patterns.v", s(a, "netlist"), (job.dir / "cells.v").string(), (job.dir / "boxes.v").string()}, job, dir);
+        tool(tools.iverilog, {"-g2012", "-o", "patterns.vvp", "-s", "openvlsi_patterns", "patterns.v", s(a, "netlist"), (job.dir / "cells.v").string(), (job.dir / "boxes.v").string(), (job.dir / "clock_gates.v").string()}, job, dir);
         return tool(tools.vvp, {"-n", "patterns.vvp"}, job, dir);
     };
     QJsonObject checked;
@@ -149,7 +156,7 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
         std::vector<const dft::Fault*> whole;  // on a net, not on one of its branches; a slow one's place in the chip
         for (size_t k = 0; k < found.faults.size(); ++k) {
             const dft::Fault &f = found.faults[k], &at = fast ? two.sites[k] : f;
-            if (at.gate < 0 && (f.state == dft::Fault::detected || f.state == dft::Fault::chain)) whole.push_back(&at);
+            if (at.gate < 0 && !c.internal.count(at.net) && (f.state == dft::Fault::detected || f.state == dft::Fault::chain)) whole.push_back(&at);
         }
         const size_t sample = std::min<size_t>(whole.size(), size_t(std::max(0, a["sample"].toInt(24))));
         job.stage("forcing " + std::to_string(sample) + " of the faults in Icarus");

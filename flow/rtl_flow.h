@@ -60,6 +60,7 @@ struct Platform {
     double cellCapacitance = 0, decapCapacitance = 0;
     double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
     std::string clockGate;                    // its clock gate and its ports, as Yosys's clockgate takes them: cell enable:clock:gated; "" none known
+    std::string scanClockGate;                // the one for a design with scan chains, with the pin that holds it open while they shift: cell enable:clock:gated test
 };
 
 const std::vector<Platform>& platforms();
@@ -210,6 +211,7 @@ struct TestbenchConfig {
     std::vector<std::string> defines;    // NAME or NAME=VALUE
     std::string passPattern = "PASS";
     double timeLimitNs = 1e6;
+    std::vector<std::string> atRest;     // gate level: inputs the netlist has and the RTL has not (the scan's), held at 0 where the testbench leaves them open
     bool verilator = false;              // the RTL in Verilator, not Icarus
     bool coverage = false;               // and its coverage counted: coverage.dat in workDir
     std::string workDir;

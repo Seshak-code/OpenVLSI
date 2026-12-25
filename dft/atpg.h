@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,11 @@ struct Circuit {
     // along the chain
     struct Chain { int in = -1, out = -1; std::vector<int> registers; std::vector<bool> inverted; bool outInverted = false; };
     std::vector<Chain> chains;
+    // The kinds of clock gate it has. A register behind one keeps its value while the gate is off: its data side reads the gate's "clock on", which is a gate of the
+    // circuit's own (enable or test), not a pin of the chip's
+    struct ClockGate { std::string cell, clock, enable, test, out; };  // its pins; test "": none
+    std::vector<ClockGate> clockGates;
+    std::set<int> internal;                // nets of this circuit that are none of the netlist's: a constant, a register's data side, a clock gate's "on"
     int clock = -1, scanEnable = -1;
     bool scanEnableHigh = true;
     std::vector<bool> shiftPath;           // gate -> it only carries the clock, the scan enable or the scan data: the chain test covers it

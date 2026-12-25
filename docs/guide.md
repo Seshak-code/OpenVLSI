@@ -204,7 +204,7 @@ A memory hides what is around it, as the scan neither sets nor reads its content
 
 ## Less power: stopping the clock
 
-Much of a chip's power goes into clocking registers that keep their value. Tick **Clock gating** in New run (`flow_run`'s `clock_gating`): registers that share an enable, four or more, then get their clock through a gate that the enable opens, instead of a multiplexer each. The run is checked as any other, the gate-level test shows the difference in **IR drop** (power with the test's activity), and **Check Equivalence** proves that every register still loads exactly when the RTL says. The RISC-V core with 32 clock gates runs its firmware on 1.07 mW where it took 1.82, with an eighth of the peak current and 2 ns more slack. It is on IHP's process so far, and not together with scan chains.
+Much of a chip's power goes into clocking registers that keep their value. Tick **Clock gating** in New run (`flow_run`'s `clock_gating`): registers that share an enable, four or more, then get their clock through a gate that the enable opens, instead of a multiplexer each. The run is checked as any other, the gate-level test shows the difference in **IR drop** (power with the test's activity), and **Check Equivalence** proves that every register still loads exactly when the RTL says. The RISC-V core with 32 clock gates runs its firmware on 1.07 mW where it took 1.82, with an eighth of the peak current and 2 ns more slack. It is on IHP's process so far. With **Scan chains** too, the scan enable holds every clock gate open while the chains shift, and the test patterns reach through the gates.
 
 ## A design of blocks
 
