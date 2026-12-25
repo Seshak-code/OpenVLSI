@@ -103,6 +103,7 @@ SWEEP = [
 
 
 PAIRS = [("nmos", 4000, 130, 4), ("nmos", 4000, 500, 4), ("pmos", 8000, 130, 4), ("pmos", 16000, 300, 8)]
+MIRRORS = [("nmos", 300, 130, [2, 4]), ("nmos", 2000, 500, [2, 4, 4]), ("pmos", 1000, 130, [4, 4]), ("pmos", 1500, 2000, [2, 8, 4, 12])]
 RESISTORS = [(kind, w, l) for kind in ("rsil", "rppd", "rhigh") for w, l in ((500, 500), (500, 2000), (845, 505), (1000, 1000), (2000, 10000))]
 
 
@@ -131,10 +132,12 @@ def step_sweep(m, a, work):
         m("layout_guard_ring", library="sweep", cell="top", type=tie, instances=[i])
     for k, (t, w, l, ng) in enumerate(PAIRS):
         m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_pair", library="sweep", type=t, w=w, l=l, ng=ng), at=[k * 25000, 110000])
+    for k, (t, w, l, ng) in enumerate(MIRRORS):
+        m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_mirror", library="sweep", type=t, finger_w=w, l=l, ng=ng), at=[k * 25000, 130000])
     gds = os.path.join(work, "sweep.gds")
     m("layout_export_gds", library="sweep", cell="top", file=gds)
     total, rules, report = run_drc(a.klayout, a.platform, gds, work, latch_up=False)  # ties are placement's, in the inverter below
-    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors and {len(PAIRS)} matched pairs: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
+    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors, {len(PAIRS)} matched pairs and {len(MIRRORS)} current mirrors: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
     check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd or rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
           "a resistor narrower than 500 nm, or of no such kind, is refused")
     check("below the process" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1000, l=100), "a gate below 130 nm is refused")
@@ -611,6 +614,60 @@ def step_pair(m, a, work):
     check(m("constraint_list", **sch) == [], "the constraint can be taken away")
 
 
+def step_mirror(m, a, work):
+    """A current mirror of 1 : 2 : 2, from a constraint on its schematic: one cell, each transistor's fingers about the same centre, checked by the decks."""
+    print("A current mirror, from a constraint on the schematic", flush=True)
+    lib = dict(library="design", cell="mirror")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    for k, (name, d, w, ng) in enumerate((("M1", "iref", "2u", "2"), ("M2", "out1", "4u", "4"), ("M3", "out2", "4u", "4"), ("M4", "x", "1u", "1"), ("M5", "x", "2u", "2"))):
+        place(m, "design", "mirror", name, "sg13g2", "sg13_lv_nmos", 1000 * k, 0, {"D": d, "G": "iref", "S": "vss", "B": "vss"}, {"w": w, "l": "1u", "ng": ng})
+    refused = lambda *names: m.refused("constraint_add", **sch, type="current_mirror", instances=list(names))  # noqa: E731
+    check("even number" in refused("M1", "M4") and "hold the middle" in refused("M1", "M5") and "more" in refused("M1") and "more" in refused("M1", "M1"),
+          "a transistor of one finger, two that both need the middle, or one alone, is no mirror")
+    for name, x in (("M4", 3000), ("M5", 4000)):
+        m("objects_delete", **sch, objects=[{"kind": "instance", "key": name}] + [{"kind": "label", "key": v["id"]} for v in m("view_get", **sch)["labels"] if v["at"][0] >= x - 300])
+    for k, pin in enumerate(["iref", "out1", "out2", "vss"]):
+        m("pin_add", **sch, name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    m("constraint_add", **sch, type="current_mirror", instances=["M1", "M2", "M3"])
+    check("already matched" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M2", "M3"]) and [i.get("matched") for i in m("view_get", **sch)["instances"]] == ["M2, M3", "M1, M3", "M1, M2"],
+          "each says whom it is matched with, and is in one constraint only")
+    made = m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    mirror = next(i for i in objects["instances"] if i["cell"].startswith("mirror_nmos"))
+    tie = next(i for i in objects["instances"] if i["cell"] == "ptap")
+    shapes = m("layout_objects_get", library="design", cell=mirror["cell"])["shapes"]
+    boxes = lambda layer: [bounds(s["points"]) for s in shapes if s["layer"] == layer]  # noqa: E731
+    terms = lambda i: (lambda t: json.loads(t) if isinstance(t, str) else t)(m("prop_get", library="design", cell=i["cell"], view="layout", key="terminals"))  # noqa: E731
+    where = {n: sorted((v[0] + v[2]) / 2 for v in boxes(19) if r[0][2] <= v[1] <= r[0][4]) for n, r in terms(mirror).items() if n[0] == "D"}
+    active = boxes(1)[0]
+    middle = (active[0] + active[2]) / 2
+    check(made["devices"] == 1 and [len(where[n]) for n in ("D1", "D2", "D3")] == [1, 2, 2] and all(abs(sum(x) / len(x) - middle) <= 5 for x in where.values()),
+          f"drawn as one cell, {mirror['cell']}: the three drains, one pair of fingers and two of two, each have their middle at the diffusion's, {middle:.0f} nm: {where}")
+    m("layout_objects_delete", **lib, shapes=[s["id"] for s in objects["shapes"]])
+    def pin(name, inst, term):
+        layer, x0, y0, x1, y1 = terms(inst)[term][0]
+        x, y = inst["at"]
+        m("layout_pin_add", **lib, name=name, metal=f"Metal{layer + 1}", box=[x + x0, y + y0, x + x1, y + y1])
+        return [x + x0, y + y0, x + x1, y + y1]
+    drain, gate = pin("iref", mirror, "D1"), terms(mirror)["G"][0]
+    for name, inst, term in (("out1", mirror, "D2"), ("out2", mirror, "D3"), ("vss", mirror, "S")):
+        pin(name, inst, term)
+    # The diode: the reference's drain rail to the gates' just below it, at its left end; and the sources to the tie
+    m("layout_shape_add", **lib, layer="Metal2", kind="polygon", points=[[drain[0], mirror["at"][1] + gate[2]], [drain[0] + 300, mirror["at"][1] + gate[2]], [drain[0] + 300, drain[3]], [drain[0], drain[3]]])
+    s, b = terms(mirror)["S"][0], terms(tie)["B"][0]
+    m("layout_shape_add", **lib, layer="Metal1", kind="polygon", points=[[x, y] for x, y in (
+        (mirror["at"][0] + s[3] - 300, mirror["at"][1] + s[2]), (tie["at"][0] + b[3], mirror["at"][1] + s[2]), (tie["at"][0] + b[3], tie["at"][1] + b[4]), (tie["at"][0] + b[1], tie["at"][1] + b[4]),
+        (tie["at"][0] + b[1], mirror["at"][1] + s[4]), (mirror["at"][0] + s[3] - 300, mirror["at"][1] + s[4]))])
+    wired = connectivity(m, "mirror")
+    check(wired["clean"], f"wired, connectivity is clean: {[n for n in wired['nets'] if n['groups'] > 1]} {wired['shorts']}")
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    lvs = m("verify_lvs", **lib)
+    check(drc.get("clean") is True and lvs.get("matched") is True and lvs["devices_layout"] == 3, f"IHP's decks: DRC clean {rules}, LVS matched, {lvs.get('devices_layout')} devices ({lvs.get('error', '')})")
+
+
 def step_resistors(m, a, work):
     """Three poly resistors in a chain, one of each kind: generated, joined by hand, checked by the decks, extracted and simulated."""
     print("Poly resistors: a chain drawn, checked, extracted and simulated", flush=True)
@@ -763,6 +820,7 @@ def main():
     step_extract(m, a, work, lvs)
     step_hierarchy(m, a, work)
     step_pair(m, a, work)
+    step_mirror(m, a, work)
     step_resistors(m, a, work)
     step_capacitor(m, a, work)
     m.p.stdin.close()

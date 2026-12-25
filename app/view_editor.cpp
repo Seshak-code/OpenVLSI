@@ -119,6 +119,7 @@ void ViewEditor::buildMenus() {
             status_->setText(r.ok ? done : "✗ " + r.error);
         };
         act(edit, "Match Pair", QKeySequence("Shift+M"), [constrain] { constrain("constraint_add", {{"type", "matched_pair"}}, "Matched: a generated layout draws the two as one cell, their fingers A B B A"); });
+        act(edit, "Match Mirror", {}, [constrain] { constrain("constraint_add", {{"type", "current_mirror"}}, "Matched: a generated layout draws them as one cell, their fingers about one centre"); });
         act(edit, "Unmatch", {}, [constrain] { constrain("constraint_delete", {}, "No longer matched"); });
         act(create, "Instance…", QKeySequence("I"), [this] {
             QString l = masterLib_.isEmpty() ? lib_ : masterLib_, c = masterCell_, v = masterView_;
@@ -183,7 +184,7 @@ void ViewEditor::buildMenus() {
     act(viewMenu, "Zoom In", QKeySequence("]"), [this] { canvas_->zoomBy(2); });
     act(viewMenu, "Zoom Out", QKeySequence("["), [this] { canvas_->zoomBy(0.5); });
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "editor_tool"}, {"Delete", "editor_delete"}, {"Cancel", "editor_escape"}, {"Rotate", "editor_rotate"},
-                       {"Properties…", "instance_set_params"}, {"Match Pair", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
+                       {"Properties…", "instance_set_params"}, {"Match Pair", "constraint_add"}, {"Match Mirror", "constraint_add"}, {"Unmatch", "constraint_delete"}, {"Instance…", "editor_tool"}, {"Wire", "editor_tool"}, {"Wire Name…", "editor_tool"}, {"Pin…", "editor_tool"},
                        {"Symbol from Schematic", "symbol_generate"}, {"Check", "schematic_check"}, {"Electrical Rules", "verify_erc"}, {"Plot Net", "editor_plot_nets"}, {"Descend", "editor_descend"}, {"Line", "editor_tool"},
                        {"Rectangle", "editor_tool"}, {"Polygon", "editor_tool"}, {"Ellipse", "editor_tool"}, {"Label…", "editor_tool"}, {"Fit", "editor_fit"}, {"Zoom In", "editor_zoom"},
                        {"Zoom Out", "editor_zoom"}});

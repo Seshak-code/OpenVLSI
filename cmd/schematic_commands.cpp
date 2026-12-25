@@ -1,10 +1,14 @@
 // The schematic and symbol editors' commands: what their tools do, callable from the GUI, scripts and MCP alike
 #include "cmd/registry.h"
+#include "layout/pcell.h"
 #include "oadb/oadb.h"
 #include "sch/schematic.h"
+#include "sim/calc.h"
 
 #include <QJsonDocument>
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -74,8 +78,12 @@ QJsonObject viewJson(oadb::Library& l, const std::string& cell, const std::strin
         pins.append(QJsonObject{{"id", (double)p.id}, {"name", q(p.name)}, {"direction", q(p.direction)}, {"at", json({p.at})[0]}});
     std::map<QString, QJsonValue> matched;  // by a layout constraint: with whom
     for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, view, "constraints").value_or("[]"))).array()) {
-        const QJsonArray two = v.toObject()["instances"].toArray();
-        matched[two[0].toString()] = two[1], matched[two[1].toString()] = two[0];
+        const QJsonArray all = v.toObject()["instances"].toArray();
+        for (const auto& one : all) {
+            QStringList others;
+            for (const auto& n : all) if (n != one) others << n.toString();
+            matched[one.toString()] = others.join(", ");
+        }
     }
     for (const auto& i : l.instances(cell, view)) {
         QJsonObject params;
@@ -113,7 +121,7 @@ void addSchematicCommands(Registry& r) {
                return parsed(*v);
            }, true});
 
-    r.add({"view_get", "Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.",
+    r.add({"view_get", "Returns a schematic's or symbol's objects: pins, instances (matched: those a constraint draws it with), wires, labels, shapes.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}}),
            [](Context& c, const QJsonObject& a) { return QJsonValue(viewJson(lib(c, a), s(a, "cell"), s(a, "view"))); }, true});
     r.add({"shape_add", "Adds a drawing shape (line, rect, polygon, ellipse, label) to a symbol or schematic; returns its id.",
@@ -193,8 +201,9 @@ void addSchematicCommands(Registry& r) {
                return a["instance"];
            }});
     // What the layout must keep, said on the schematic: its view property "constraints", [{type, instances}]
-    const QJsonObject kConstraint = {{"type", "string"}, {"enum", QJsonArray{"matched_pair"}},
-                                     {"description", "matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A"}};
+    const QJsonObject kConstraint = {{"type", "string"}, {"enum", QJsonArray{"matched_pair", "current_mirror"}},
+                                     {"description", "matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and "
+                                                     "finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4)"}};
     const QJsonObject kInstances = {{"type", "array"}, {"description", "the instances' names"}, {"items", QJsonObject{{"type", "string"}}}};
     const auto constraintsOf = [](oadb::Library& l, const QJsonObject& a) {
         return QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(s(a, "cell"), s(a, "view"), "constraints").value_or("[]"))).array();
@@ -203,20 +212,43 @@ void addSchematicCommands(Registry& r) {
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", kConstraint}, {"instances", kInstances}}),
            [constraintsOf](Context& c, const QJsonObject& a) {
                auto& l = lib(c, a);
-               QJsonArray names = a["instances"].toArray();
-               if (names.size() != 2 || names[0] == names[1]) throw std::invalid_argument("a matched pair is two instances");
-               std::vector<oadb::Instance> two;
-               for (const auto& n : names)
-                   for (const auto& i : l.instances(s(a, "cell"), s(a, "view"))) if (q(i.name) == n.toString()) two.push_back(i);
-               if (two.size() != 2) throw std::invalid_argument("no instance " + (two.empty() || q(two[0].name) != names[0].toString() ? names[0] : names[1]).toString().toStdString() + " in this schematic");
-               if (two[0].cell != "sg13_lv_nmos" && two[0].cell != "sg13_lv_pmos") throw std::invalid_argument(two[0].name + " is a " + two[0].cell + ": a matched pair is of sg13_lv_nmos or sg13_lv_pmos");
-               if (two[0].cell != two[1].cell || two[0].params != two[1].params) throw std::invalid_argument(two[0].name + " and " + two[1].name + " differ in kind or size: a matched pair is two alike");
+               const QJsonArray names = a["instances"].toArray();
+               const bool mirror = a["type"] == "current_mirror";
+               const std::string what = mirror ? "a current mirror" : "a matched pair";
+               QStringList given;
+               for (const auto& n : names) given << n.toString();
+               given.removeDuplicates();
+               if (given.size() != names.size() || (mirror ? names.size() < 2 : names.size() != 2)) throw std::invalid_argument(what + (mirror ? " is two instances or more, each named once" : " is two instances"));
+               std::vector<oadb::Instance> found;
+               for (const auto& n : names) {
+                   const auto here = l.instances(s(a, "cell"), s(a, "view"));
+                   const auto at = std::find_if(here.begin(), here.end(), [&](const oadb::Instance& i) { return q(i.name) == n.toString(); });
+                   if (at == here.end()) throw std::invalid_argument("no instance " + n.toString().toStdString() + " in this schematic");
+                   if (at->cell != "sg13_lv_nmos" && at->cell != "sg13_lv_pmos") throw std::invalid_argument(at->name + " is a " + at->cell + ": " + what + " is of sg13_lv_nmos or sg13_lv_pmos");
+                   found.push_back(*at);
+               }
+               const auto value = [&](const oadb::Instance& i, const char* p) {
+                   const auto own = i.params.find(p);
+                   const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(c.workspace.library(i.lib).cellProp(i.cell, "params").value_or("{}"))).object();
+                   return sim::siNumber(own != i.params.end() ? own->second : defaults[p].toVariant().toString().toStdString());
+               };
+               std::vector<int> units;
+               std::string together;
+               for (const auto& i : found) {
+                   const auto finger = [&](const oadb::Instance& x) { return value(x, "w") / value(x, "ng"); };
+                   if (i.cell != found[0].cell || (mirror ? value(i, "l") != value(found[0], "l") || std::abs(finger(i) / finger(found[0]) - 1) > 1e-6 : i.params != found[0].params))
+                       throw std::invalid_argument(found[0].name + " and " + i.name + " differ in kind or " + (mirror ? "length or the width of a finger: a mirror's ratio is in its fingers (ng)" : "size: a matched pair is two alike"));
+                   if (const int ng = mirror ? (int)value(i, "ng") : 2; ng >= 2 && ng % 2 == 0) units.push_back(ng / 2);
+                   else throw std::invalid_argument(i.name + " has " + std::to_string(ng) + " fingers: a mirror's transistors need an even number");
+                   together += (together.empty() ? "" : ", ") + i.name;
+               }
+               if (mirror) layout::commonCentroid(units);  // throws when they cannot lie about one centre
                QJsonArray all = constraintsOf(l, a);
                for (const auto& v : all)
                    for (const auto& n : v.toObject()["instances"].toArray())
-                       if (names.contains(n)) throw std::invalid_argument(n.toString().toStdString() + " is already in a matched pair");
+                       if (names.contains(n)) throw std::invalid_argument(n.toString().toStdString() + " is already matched");
                all.append(QJsonObject{{"type", a["type"]}, {"instances", names}});
-               l.change("match " + two[0].name + " and " + two[1].name, [&] { l.setProp(s(a, "cell"), s(a, "view"), "constraints", QJsonDocument(all).toJson(QJsonDocument::Compact).toStdString()); });
+               l.change("match " + together, [&] { l.setProp(s(a, "cell"), s(a, "view"), "constraints", QJsonDocument(all).toJson(QJsonDocument::Compact).toStdString()); });
                return QJsonValue(all);
            }});
     r.add({"constraint_delete", "Takes away the layout constraints that name any of these instances; returns those left.",
