@@ -84,12 +84,12 @@
       "well": {"height_um": 0.41, "covers": [{"layer": "NWell", "um": 0.31, "fills": true}]}
     },
     "cells": [
-      {"name": "sg13_lv_nmos", "make": "transistor", "polarity": "n", "min_l_um": 0.13},
-      {"name": "sg13_lv_pmos", "make": "transistor", "polarity": "p", "min_l_um": 0.13, "covers": [{"layer": "pSD", "x_um": 0.18, "y_um": 0.3}, {"layer": "NWell", "um": 0.31}]},
-      {"name": "rsil", "make": "resistor", "about": "silicided poly", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.12, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "RES", "um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}]},
-      {"name": "rppd", "make": "resistor", "about": "p-doped poly, salicide blocked", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.2, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "SalBlock", "x_um": 0.2, "y_um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}, {"layer": "pSD", "um": 0.18}]},
-      {"name": "rhigh", "make": "resistor", "about": "poly of both implants, salicide blocked", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.2, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "SalBlock", "x_um": 0.2, "y_um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}, {"layer": "pSD", "um": 0.18}, {"layer": "nSD", "um": 0.18}]},
-      {"name": "cap_cmim", "make": "capacitor", "about": "metal, insulator, metal", "min_w_um": 1.64, "min_l_um": 1.64, "max_area_um2": 5625, "plate": "MIM", "cut": "Vmim", "top": "TopMetal1", "bottom": "Metal5", "cut_um": 0.42, "cut_space_um": 0.42, "plate_over_cut_um": 0.42, "bottom_over_plate_um": 0.6}
+      {"name": "sg13_lv_nmos", "make": "transistor", "polarity": "n", "min_l_um": 0.13, "lvs": "M[@name] [|D] [|G] [|S] [|B] sg13_lv_nmos w=[@w] l=[@l] ng=[@ng] m=[@m]"},
+      {"name": "sg13_lv_pmos", "make": "transistor", "polarity": "p", "min_l_um": 0.13, "covers": [{"layer": "pSD", "x_um": 0.18, "y_um": 0.3}, {"layer": "NWell", "um": 0.31}], "lvs": "M[@name] [|D] [|G] [|S] [|B] sg13_lv_pmos w=[@w] l=[@l] ng=[@ng] m=[@m]"},
+      {"name": "rsil", "make": "resistor", "about": "silicided poly", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.12, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "RES", "um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}], "lvs": "R[@name] [|PLUS] [|MINUS] rsil w=[@w] l=[@l] m=[@m] b=0 ps=0"},
+      {"name": "rppd", "make": "resistor", "about": "p-doped poly, salicide blocked", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.2, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "SalBlock", "x_um": 0.2, "y_um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}, {"layer": "pSD", "um": 0.18}], "lvs": "R[@name] [|PLUS] [|MINUS] rppd w=[@w] l=[@l] m=[@m] b=0 ps=0"},
+      {"name": "rhigh", "make": "resistor", "about": "poly of both implants, salicide blocked", "min_w_um": 0.5, "min_l_um": 0.5, "contact_gap_um": 0.2, "body": [{"layer": "PolyRes", "um": 0}, {"layer": "SalBlock", "x_um": 0.2, "y_um": 0}], "covers": [{"layer": "EXTBlock", "um": 0.18}, {"layer": "pSD", "um": 0.18}, {"layer": "nSD", "um": 0.18}], "lvs": "R[@name] [|PLUS] [|MINUS] rhigh w=[@w] l=[@l] m=[@m] b=0 ps=0"},
+      {"name": "cap_cmim", "make": "capacitor", "about": "metal, insulator, metal", "min_w_um": 1.64, "min_l_um": 1.64, "max_area_um2": 5625, "plate": "MIM", "cut": "Vmim", "top": "TopMetal1", "bottom": "Metal5", "cut_um": 0.42, "cut_space_um": 0.42, "plate_over_cut_um": 0.42, "bottom_over_plate_um": 0.6, "lvs": "C[@name] [|PLUS] [|MINUS] cap_cmim w=[@w] l=[@l] m=1"}
     ],
     "placement": {"ring_gap_um": 0.36, "apart_um": 1.0, "rows_apart_um": 1.5, "tie_every_um": 18.0, "blocks_apart_um": 2.0, "pin_um": [0.26, 0.35]}
   },

@@ -336,7 +336,10 @@ QJsonObject report(const fs::path& dir, const QJsonObject& rec) {
         if (pdk->lvsDeck.empty()) {
             errors.append(q(pdk->noLvs));
         } else {
-            const LVSResult lvs = readLvsReport((results / "6_lvs.lvsdb").string());
+            LVSResult lvs = readLvsReport((results / "6_lvs.lvsdb").string());
+            std::ifstream said(logs / "6_lvs.log");
+            for (const auto& pin : flow::loosePins(std::string((std::istreambuf_iterator<char>(said)), std::istreambuf_iterator<char>())))
+                lvs.matched = false, ++lvs.mismatchCount, lvs.errors.push_back("the pin " + pin + " is on metal that reaches nothing");
             for (const auto& e : lvs.errors) errors.append(q(e));
             if (lvs.success) m = {{"matched", lvs.matched}, {"mismatches", lvs.mismatchCount}, {"devices_layout", lvs.deviceCountLayout},
                                   {"devices_schematic", lvs.deviceCountSchematic}, {"nets_layout", lvs.netCountLayout},

@@ -57,7 +57,8 @@ Platform platformFrom(const kit::Kit& k, std::vector<std::string>* problems) {
     drc.known({"deck", "defines", "edits"});
     p.drcDeck = drc.text("deck"), p.drcDefines = drc.texts("defines");
     for (const auto& e : drc.rows("edits")) e.known({"replace", "with"}), p.drcEdits.push_back({e.requiredText("replace"), e.text("with")});
-    lvs.known({"deck", "none_because", "cell_netlists", "flatten"});
+    lvs.known({"deck", "none_because", "cell_netlists", "flatten", "edits"});
+    for (const auto& e : lvs.rows("edits")) e.known({"replace", "with"}), p.lvsEdits.push_back({e.requiredText("replace"), e.text("with")});
     p.lvsDeck = lvs.text("deck"), p.cdl = lvs.text("cell_netlists"), p.lvsFlatten = lvs.text("flatten");
     if (p.lvsDeck.empty()) p.noLvs = lvs.text("none_because", "the kit " + k.name + " has no LVS deck (checks.lvs.deck)");
     p.digital = r.has("digital");
@@ -267,7 +268,42 @@ std::string pinsByName(std::string deck) {
   end
 end.call
 )RUBY");
+    // A pin that the schematic uses, labelled on metal that reaches nothing. Asked before the deck simplifies, which drops such a net; and where the substrate has the
+    // name too (SkyWater's VNB), it would stand in for the pin
+    if (const size_t align = deck.find("\nalign\n"); align != std::string::npos) deck.insert(align + 1, R"RUBY(lambda do
+  top = ($topcell || $top_cell).to_s
+  layout, circuit = [netlist, schematic].map { |nl| nl.each_circuit.find { |c| c.name.casecmp?(top) } }
+  next unless layout
+  next unless circuit
+  used = lambda { |n| n.each_terminal.any? || n.each_subcircuit_pin.any? }
+  wanted = circuit.each_pin.select { |p| n = circuit.net_for_pin(p.id); n ? used.call(n) : false }.map { |p| p.name.to_s.downcase }
+  loose = []
+  layout.each_net { |n| loose.concat(n.name.to_s.split(",")) unless used.call(n) }
+  loose.uniq.each { |x| puts "LOOSE PIN: " + x if wanted.include?(x.downcase) }
+end.call
+)RUBY");
     return deck;
+}
+
+std::vector<std::string> loosePins(const std::string& log) {
+    std::vector<std::string> out;
+    std::istringstream lines(log);
+    const std::string mark = "LOOSE PIN: ";
+    for (std::string line; std::getline(lines, line);)
+        if (line.rfind(mark, 0) == 0) out.push_back(line.substr(mark.size(), line.find_last_not_of(" \r") + 1 - mark.size()));
+    return out;
+}
+
+std::string lvsDeckText(const Platform& p, const std::string& file) {
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error("cannot read the LVS deck " + file);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    for (const auto& [from, to] : p.lvsEdits) {
+        const size_t at = text.find(from);
+        if (at == std::string::npos) throw std::runtime_error(p.name + "'s LVS deck changed (it has no '" + from + "'): update its kit's checks.lvs.edits");
+        text.replace(at, from.size(), to);
+    }
+    return text;
 }
 
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir) {
@@ -811,12 +847,15 @@ LVSResult readLvsReport(const std::string& lvsdb) {
     // The cross-reference is the last section, "Z(" at the margin: each circuit X(layout schematic status), in it its
     // nets N, pins P, devices D and subcircuits X(layout schematic status), "()" for no counterpart, 1 (or W) a match
     std::ifstream in(lvsdb);
-    static const std::regex entry(R"(\s*([NPDX])\((\S+) (\S+?)(?: (\S+?))?\)?)");
+    // (a status may carry a message: S B('Circuits ... could not be compared ...'), one that was not compared at all)
+    static const std::regex entry(R"(\s*([NPDX])\((\S+) ([^\s)]+|\(\))(?: ([^\s)]+))?(?: .*)?\)?)"), wrong(R"(\s*M\(E .*)");
     bool xref = false, any = false;
     std::smatch m;
     for (std::string line; std::getline(in, line);) {
         if (line == "Z(") xref = true;
-        if (!xref || !std::regex_match(line, m, entry)) continue;
+        if (!xref) continue;
+        if (std::regex_match(line, wrong)) ++r.mismatchCount;  // an error of the comparison itself
+        if (!std::regex_match(line, m, entry)) continue;
         any = true;
         const char kind = m[1].str()[0];
         const bool layout = m[2] != "()", schematic = m[3] != "()";
@@ -1124,7 +1163,12 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     // ponytail: the -rd names and this patching are the shape of IHP's deck, the only one; M3's asap7 deck shows what generalizes
     const fs::path lvsDeck = file(pdk.lvsDeck), lvsDir = lvsDeck.parent_path(),
                    deck = results / ("6_lvs" + lvsDeck.extension().string());
-    std::string deckText = slurp(lvsDeck);
+    std::string deckText;
+    try {
+        deckText = flow::lvsDeckText(pdk, lvsDeck.string());
+    } catch (const std::exception& e) {
+        return fail(std::string("RTL flow: ") + e.what());
+    }
     const std::string inc = "# %include rule_decks/", align = "\nalign\n";
     if (deckText.find(align) == std::string::npos) return fail("RTL flow: the LVS deck changed (no align): update rtl_flow.cpp");
     for (size_t at = 0; (at = deckText.find(inc, at)) != std::string::npos; at += inc.size())
@@ -1175,6 +1219,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     std::ofstream(logs / "6_lvs.log") << lvsLog;
     res.lvs = readLvsReport((results / "6_lvs.lvsdb").string());
     if (!res.lvs.success) return fail("RTL flow: LVS: " + res.lvs.errors.front());
+    for (const auto& pin : flow::loosePins(lvsLog)) res.lvs.matched = false, ++res.lvs.mismatchCount, res.lvs.errors.push_back("the pin " + pin + " is on metal that reaches nothing");
 
     res.success = pnr.timing.timingClean && pnr.routing.drcClean && res.drc.cleanDRC && res.lvs.matched;
     res.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

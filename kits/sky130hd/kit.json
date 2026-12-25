@@ -60,10 +60,10 @@
       "well": {"active": "tap", "height_um": 0.41, "covers": [{"layer": "nsdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.275, "y_um": 0.215, "fills": true}], "ring_corner_contacts": false}
     },
     "cells": [
-      {"name": "sky130_fd_pr__nfet_01v8", "make": "transistor", "polarity": "n", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}]},
-      {"name": "sky130_fd_pr__pfet_01v8", "make": "transistor", "polarity": "p", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}]},
-      {"name": "sky130_fd_pr__nfet_01v8_lvt", "make": "transistor", "polarity": "n", "about": "1.8 V, low threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}, {"layer": "lvtn", "x_um": 0.18, "y_um": 0.18}]},
-      {"name": "sky130_fd_pr__pfet_01v8_hvt", "make": "transistor", "polarity": "p", "about": "1.8 V, high threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}, {"layer": "hvtp", "um": 0.18}]},
+      {"name": "sky130_fd_pr__nfet_01v8", "make": "transistor", "polarity": "n", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}], "lvs": "M[@name] [|D] [|G] [|S] [|B] nfet_01v8 w=[@w:um] l=[@l:um]", "netlist": {"prefix": "X", "template": "[|D] [|G] [|S] [|B] sky130_fd_pr__nfet_01v8 w=[@w:um] l=[@l:um] nf=[@ng] m=[@m]"}},
+      {"name": "sky130_fd_pr__pfet_01v8", "make": "transistor", "polarity": "p", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}], "lvs": "M[@name] [|D] [|G] [|S] [|B] pfet_01v8 w=[@w:um] l=[@l:um]", "netlist": {"prefix": "X", "template": "[|D] [|G] [|S] [|B] sky130_fd_pr__pfet_01v8 w=[@w:um] l=[@l:um] nf=[@ng] m=[@m]"}},
+      {"name": "sky130_fd_pr__nfet_01v8_lvt", "make": "transistor", "polarity": "n", "about": "1.8 V, low threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}, {"layer": "lvtn", "x_um": 0.18, "y_um": 0.18}], "lvs": "M[@name] [|D] [|G] [|S] [|B] nfet_01v8_lvt w=[@w:um] l=[@l:um]", "netlist": {"prefix": "X", "template": "[|D] [|G] [|S] [|B] sky130_fd_pr__nfet_01v8_lvt w=[@w:um] l=[@l:um] nf=[@ng] m=[@m]"}},
+      {"name": "sky130_fd_pr__pfet_01v8_hvt", "make": "transistor", "polarity": "p", "about": "1.8 V, high threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}, {"layer": "hvtp", "um": 0.18}], "lvs": "M[@name] [|D] [|G] [|S] [|B] pfet_01v8_hvt w=[@w:um] l=[@l:um]", "netlist": {"prefix": "X", "template": "[|D] [|G] [|S] [|B] sky130_fd_pr__pfet_01v8_hvt w=[@w:um] l=[@l:um] nf=[@ng] m=[@m]"}},
       {"name": "sky130_fd_pr__cap_mim_m3_1", "make": "capacitor", "about": "metal, insulator, metal, over met3", "min_w_um": 2.0, "min_l_um": 2.0, "plate": "capm", "cut": "via3", "top": "met4", "bottom": "met3", "cut_um": 0.2, "cut_space_um": 0.2, "plate_over_cut_um": 0.14, "bottom_over_plate_um": 0.14}
     ],
     "placement": {"ring_gap_um": 0.4, "apart_um": 1.0, "rows_apart_um": 1.5, "tie_every_um": 12.0, "blocks_apart_um": 2.0, "pin_um": [0.17, 0.35]}
@@ -75,7 +75,13 @@
         {"replace": "\nFEOL    = false", "with": "\nFEOL    = true"}
       ]
     },
-    "lvs": {"cell_netlists": "cdl/sky130hd.cdl", "deck": "lvs/sky130hd.lylvs"}
+    "lvs": {
+      "cell_netlists": "cdl/sky130hd.cdl",
+      "deck": "lvs/sky130hd.lylvs",
+      "edits": [
+        {"replace": "\nSUB = polygons(236, 0)", "with": "\nSUB = extent - NWELL"}
+      ]
+    }
   },
   "digital": {
     "time_unit": "1ns",

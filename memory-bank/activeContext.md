@@ -1,5 +1,17 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-25 — LVS on any process, on `rebuild/kit-lvs` (on top of #74: open its PR once that is merged)**
+
+- **Done:** devices' `lvs`, `pins`, `params`, `netlist` and `models` in a kit; `kit_install`; `verify_lvs` on a process with no deck (`layout::boxesDeck`: generated devices as boxes on their terminals);
+  `checks.lvs.edits` (SkyWater's substrate); p-devices of two bodies get two wells (one had shorted them). `schematicDevices` (`cmd/devices`) is what layout_generate and LVS both take a schematic for.
+- **Two holes in LVS itself, closed, every process:** `readLvsReport` skipped a status with a message beside it (`X(a A S B('... could not be compared'))`): a circuit KLayout had given up on read as a match.
+  None of 1,505 reports kept here had hidden one. And a pin on metal that reaches nothing matched, as decks drop floating nets (`flow::loosePins`).
+- **Checked:** `kit_gate` puts four faults into a cell of each kind (a wire gone, a short, pins traded, another size); each is caught. 132 of 132 SkyWater cells clean and matched.
+- **Lesson:** test a check by what it must refuse. All of this matched at first.
+- **Next:** extraction by the kit.
+
+---
+
 **Last session: Claude Code (dev), 2026-12-25 — devices from the kit, on `rebuild/kit-devices` (after #73, merged)**
 
 - **Done:** a kit's `devices` (docs/kits.md): the recipes of `layout/pcell` know no process any more; `make: script` runs the kit's own Python (`cmd/devices`); `layout_devices`, `layout_device`, Create > Device…

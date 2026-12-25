@@ -85,4 +85,54 @@ std::string rulesDeck(const Tech& t) {
     return o.str();
 }
 
+std::string boxesDeck(const Tech& t, const std::map<std::string, std::vector<std::string>>& boxes, const std::set<std::string>& transistors) {
+    std::ostringstream o;
+    o << "# The wiring between a layout's generated devices, for the process " << quoted(t.name) << " (by OpenVLSI)\nsource($input)\nreport_lvs($report)\nschematic($schematic)\n"
+         "target_netlist($target_netlist, write_spice(true, false))\ndeep\n";
+    for (size_t m = 0; m < t.metals.size(); ++m) {
+        const auto [layer, datatype] = t.metals[m].layer;
+        o << "m" << m << " = polygons(" << layer << ", " << datatype << ")\nt" << m << " = labels(" << layer << ", " << t.textDatatype << ")\n";
+    }
+    for (size_t v = 0; v < t.vias.size(); ++v) o << "c" << v << " = polygons(" << t.vias[v].cutLayer.first << ", " << t.vias[v].cutLayer.second << ")\n";
+    for (size_t m = 0; m < t.metals.size(); ++m) o << "connect(m" << m << ", t" << m << ")\n";
+    for (size_t v = 0; v < t.vias.size(); ++v) o << "connect(m" << t.vias[v].lower << ", c" << v << ")\nconnect(c" << v << ", m" << t.vias[v].upper << ")\n";
+    o << "netlist\nboxes = [";
+    bool first = true;
+    for (const auto& [name, terminals] : boxes) {
+        o << (first ? "[" : ", [") << quoted(name) << ", [", first = false;
+        for (size_t k = 0; k < terminals.size(); ++k) o << (k ? ", " : "") << quoted(terminals[k]);
+        o << "]]";
+    }
+    // A box's pins are its named nets; several of one name are one terminal, which whoever wires it joins
+    o << "]\nboxes.each do |name, terminals|\n"
+         "  c = netlist.circuit_by_name(name)\n"
+         // One the layout has none of is put there, unused: else align takes the schematic's apart as unknown, and a device of the wrong size would go unseen
+         "  unless c\n"
+         "    c = RBA::Circuit::new\n"
+         "    c.name = name\n"
+         "    terminals.each { |t| c.create_pin(t) }\n"
+         "    netlist.add(c)\n"
+         "    next\n"
+         "  end\n"
+         "  c.each_pin.to_a.reject { |p| p.name.to_s.empty? }.group_by { |p| p.name }.each do |n, group|\n"
+         "    keep = group[0]\n"
+         "    group[1..-1].each do |more|\n"
+         "      c.each_ref do |sc|\n"
+         "        a, b = sc.net_for_pin(keep.id), sc.net_for_pin(more.id)\n"
+         "        if a && b then sc.circuit.join_nets(a, b) unless a == b\n"
+         "        elsif b then sc.connect_pin(keep.id, b)\n"
+         "        end\n"
+         "        sc.disconnect_pin(more.id)\n"
+         "      end\n"
+         "      c.remove_pin(more.id)\n"
+         "    end\n"
+         "  end\n"
+         "end\n"
+         "[netlist, schematic].each { |nl| nl.each_circuit.map(&:name).select { |n| boxes.any? { |b, _| b.casecmp?(n) } }.each { |n| nl.blank_circuit(n) } }\n";
+    for (const auto& name : transistors) o << "equivalent_pins(" << quoted(name) << ", \"S\", \"D\")\n";
+    // cells the schematic does not have (ties, guard rings, a designer's own grouping) are taken apart
+    o << "align\n[netlist, schematic].each { |nl| nl.make_top_level_pins; nl.each_circuit { |c| c.purge_nets_keep_pins } }\ncompare\n";
+    return o.str();
+}
+
 }  // namespace layout

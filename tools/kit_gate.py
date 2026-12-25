@@ -159,15 +159,21 @@ def main():
     refused = m("kit_set", kit="nano1", path=["devices", "cells", "cnfet_n"], value={"make": "script", "script": "nothere.py"})
     check(not refused["ok"] and "nothere.py" in refused["problems"][0], "a script the kit does not have is said")
     for name, polarity in (("cnfet_n", "n"), ("cnfet_p", "p")):
-        r = m("kit_set", kit="nano1", path=["devices", "cells", name], value={"make": "script", "script": "cnfet.py", "polarity": polarity, "about": "tubes under a gate"})
+        r = m("kit_set", kit="nano1", path=["devices", "cells", name], value={
+            "make": "script", "script": "cnfet.py", "polarity": polarity, "about": "tubes under a gate", "pins": ["D", "G", "S"], "params": {"tubes": "4", "l": "2u"},
+            "netlist": {"prefix": "X", "template": f"[|D] [|G] [|S] {name} tubes=[@tubes] l=[@l:um]"}})
     check(r["ok"] and [d["name"] for d in m("layout_devices", library="x")] == ["cnfet_n", "cnfet_p"], "two devices, one script")
     one, same = (m("layout_device", library="x", device="cnfet_n", params={"tubes": "3", "l": "2u"}) for _ in range(2))
     other = m("layout_device", library="x", device="cnfet_n", params={"tubes": "5", "l": "2u"})
     count = lambda cell: sum(o["layer"] == 1 for o in m("layout_objects_get", library="x", cell=cell)["shapes"])
     check(one == same and one != other and (count(one), count(other)) == (3, 5), "as many tubes as asked for, one cell per set of parameters")
     check("one tube at least" in m.refused("layout_device", library="x", device="cnfet_n", params={"tubes": "0", "l": "2u"}), "what the script says against a size is what the user reads")
-    for name in ("cnfet_n", "cnfet_p"):
-        device_cell(m, "x", name, {"tubes": "4", "l": "2u"}, ("D", "G", "S"))
+    made = m("kit_install", kit="nano1")
+    symbol = m("view_get", library="nano1", cell="cnfet_p", view="symbol")
+    check(set(made["added"]) == {"cnfet_n", "cnfet_p"} and {p["name"] for p in symbol["pins"]} == {"D", "G", "S"}, f"kit_install: its devices as cells to place, each with a symbol: {made}")
+    m("kit_set", kit="nano1", path=["devices", "cells", "cnfet_p", "params", "tubes"], value="6")
+    again = m("kit_install", kit="nano1")
+    check(again["added"] == [] and json.loads(json.dumps(m("cell_prop_get", library="nano1", cell="cnfet_p", key="params")))["tubes"] == "6", "and again after the kit changed: brought up to date")
     deck.write_text(".subckt cntinv a y vdd vss\nxn y a vss cnfet_n tubes=3\nxp y a vdd cnfet_p tubes=6\n.ends\n")
     m("netlist_import", file=str(deck), library="x")
     m("layout_generate", library="x", cell="cntinv")
@@ -175,6 +181,8 @@ def main():
     check(r["clean"] and not r["failed"], f"an inverter of them, from its schematic, every net joined: {[n['net'] for n in r['routed']]} {r['failed']} {r['open']} {r['shorts']}")
     d = m("verify_drc", library="x", cell="cntinv")
     check(d.get("clean") is True, f"and clean {'' if d.get('clean') else [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
+
+    faults(m, "x", "cntinv", "LVS made for a process with no deck", {"tubes": "4"})
 
     print("[6] SkyWater 130, by its kit's numbers alone")
     platform = Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none") / "platforms/sky130hd"
@@ -207,14 +215,45 @@ print(json.dumps({"shapes": shapes, "terminals": {"S": [{"metal": "Metal1", "rec
 '''
 
 
-def device_cell(m, library, name, params, pins):
-    """A device as a schematic places it: its pins, its parameters, its line in a netlist"""
-    m("cell_create", library=library, cell=name)
-    m("view_create", library=library, cell=name, view="symbol", type="symbol")
-    for pin, (x, y) in zip(pins, ((0, 100), (-100, 0), (0, -100), (100, 0))):
-        m("pin_add", library=library, cell=name, view="symbol", name=pin, direction="inputOutput", x=x, y=y)
-    m("cell_prop_set", library=library, cell=name, key="params", value=params)
-    m("cell_prop_set", library=library, cell=name, key="spice", value={"prefix": "X", "template": " ".join(f"[|{p}]" for p in pins) + f" {name} " + " ".join(f"{p}=[@{p}]" for p in params)})
+def faults(m, library, cell, what, resized):
+    """LVS matches a routed cell as it is, and does not with a fault in it. resized: parameters its first device is not drawn with"""
+    at = dict(library=library, cell=cell)
+
+    def matches():
+        return m("verify_lvs", **at).get("matched")
+    instance = m("view_get", **at, view="schematic")["instances"][0]["name"]
+    tech, shapes = m("layout_tech_get", library=library), m("layout_objects_get", **at)["shapes"]
+    names = {(x["layer"], x["datatype"]): x["name"] for x in tech["layers"]}
+    metals = [x["name"] for x in tech["metals"]]
+
+    def box(s):
+        xs, ys = [q[0] for q in s["points"]], [q[1] for q in s["points"]]
+        return min(xs), min(ys), max(xs), max(ys)
+    pins = [s for s in shapes if s["kind"] == "text"]
+    wires = [box(s) + (s["id"],) for s in shapes if s["kind"] != "text" and names.get((s["layer"], s["datatype"])) in metals]
+    wires = [w for w in wires if not any(w[0] <= t["points"][0][0] <= w[2] and w[1] <= t["points"][0][1] <= w[3] for t in pins)]
+    longest = max(wires, key=lambda w: w[2] - w[0] + w[3] - w[1])[4]
+    (ax, ay), (bx, by) = pins[0]["points"][0], pins[1]["points"][0]
+
+    def label(shape, text):
+        m("layout_shape_add", **at, layer=f"{shape['layer']}/{shape['datatype']}", kind="text", points=shape["points"], text=text)
+
+    def traded():
+        m("layout_objects_delete", **at, shapes=[pins[0]["id"], pins[1]["id"]])
+        label(pins[0], pins[1]["text"])
+        label(pins[1], pins[0]["text"])
+    seen = {"as drawn": matches()}
+    for fault, undo, change in (
+            ("a wire gone", 1, lambda: m("layout_objects_delete", **at, shapes=[longest])),
+            ("two nets joined", 1, lambda: m("layout_shape_add", **at, layer=metals[0], kind="rect", points=[[min(ax, bx) - 10, min(ay, by)], [max(ax, bx) + 10, max(ay, by)]])),
+            ("two pins traded", 3, traded),
+            ("another size", 1, lambda: m("instance_set_params", **at, view="schematic", instance=instance, params=resized))):
+        change()
+        seen[fault] = matches()
+        for _ in range(undo):
+            m("edit_undo", library=library)
+    seen["mended"] = matches()
+    check(seen.pop("as drawn") is True and seen.pop("mended") is True and set(seen.values()) == {False}, f"{what}: {cell} matches its schematic, and does not with a fault in it: {seen}")
 
 
 def skywater(m, work, platform):
@@ -245,9 +284,8 @@ def skywater(m, work, platform):
             ringed.append(at)
     for at, kind in zip(ringed, ("ptap", "ntap")):
         m("layout_guard_ring", library="sky", cell="all", type=kind, instances=[at])
-    for kind in ("nfet_01v8", "pfet_01v8_hvt"):
-        device_cell(m, "sky", "sky130_fd_pr__" + kind, {"w": "1u", "l": "0.15u", "ng": "1", "m": "1"}, ("D", "G", "S", "B"))
-    cdl, text, cells = (platform / "cdl/sky130hd.cdl").read_text().replace("\n+", " "), "", ["inv_1", "nand2_1", "a21oi_1", "xor2_1", "mux2_1", "o221a_1"]
+    m("kit_install", kit="sky130hd")
+    cdl, text, cells = (platform / "cdl/sky130hd.cdl").read_text().replace("\n+", " "), "", ["inv_1", "nand2_1", "a21oi_1", "xor2_1", "mux2_1", "o221a_1", "lpflow_lsbuf_lh_isowell_tap_1"]  # the last with p-devices in two wells
     um = lambda v: f"{float(v[:-1]) / 1e6 if v.endswith('u') else float(v):g}u"  # noqa: E731  (1.0, or 1000000u)
     for cell in cells:
         ports, body = re.search(rf"(?ms)^\.SUBCKT sky130_fd_sc_hd__{cell} (.*?)\n(.*?)^\.ENDS", cdl).groups()
@@ -264,6 +302,8 @@ def skywater(m, work, platform):
         joined.append(m("layout_route", library="sky", cell=cell)["clean"])
         beside(cell)
     check(all(joined), f"{len(cells)} of its cells, from its own netlists, laid out and routed on li1 and up")
+    check(all(m("verify_lvs", library="sky", cell=cell).get("matched") for cell in cells), "each is its schematic by SkyWater's LVS deck")
+    faults(m, "sky", "a21oi_1", "SkyWater's LVS deck", {"w": "0.8u"})
     d = m("verify_drc", library="sky", cell="all")
     check(d.get("clean") is True, f"those, and {len(made)} devices of every kind and two guard rings: clean under SkyWater's deck "
           f"{'' if d.get('clean') else d.get('error') or [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")

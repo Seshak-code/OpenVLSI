@@ -599,85 +599,23 @@ void addLayoutEditCommands(Registry& r) {
                const sch::Connectivity con = sch::extract(c.workspace, libName, cell, schematic);
                if (!con.ok()) throw std::invalid_argument("the schematic has errors: " + con.errors.front());
 
-               struct Device { std::string name; DrawnDevice drawn; std::map<std::string, std::string> nets;  // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
-                               std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; int rows = 1;
-                               bool upper() const { return drawn.spec->p; } bool transistor() const { return drawn.spec->make == "transistor"; } };
-               std::vector<Device> devices;
+               using Device = SchematicDevice;
+               const SchematicDevices found = schematicDevices(c.workspace, t, libName, cell, schematic, con);
+               const std::vector<Device>& devices = found.devices;
+               const auto& symmetric = found.symmetric;  // drawn as each other's mirror image about one axis
                struct Block { std::string name, lib, cell; std::map<std::string, std::string> nets; layout::Box box; };
                std::vector<Block> blocks;
-               for (const auto& i : sch::instances(l, cell, schematic)) {
-                   const layout::DeviceSpec* spec = layout::deviceNamed(t, i.cell);
-                   if (!spec) {
-                       if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
-                       // Another cell, by its own layout
-                       bool drawn = false;
-                       for (const auto& v : c.workspace.library(i.lib).views(i.cell)) drawn = drawn || (v.name == "layout" && v.type == "layout");
-                       std::string known;
-                       for (const auto& d : t.devices) known += (known.empty() ? "" : ", ") + d.name;
-                       if (!drawn) throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " in the kit " + t.kit + " (" + (known.empty() ? "it has none" : known) + "), and " + i.lib + "/" + i.cell + " has no layout to place");
-                       const auto nets = con.instanceNets.find(i.name);
-                       if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
-                       blocks.push_back({i.name, i.lib, i.cell, nets->second, layout::Hierarchy(c.workspace, i.lib, i.cell, "layout").box()});
-                       if (blocks.back().box.empty()) throw std::invalid_argument("the layout of " + i.lib + "/" + i.cell + " is empty");
-                       continue;
-                   }
-                   oadb::Library& master = c.workspace.library(i.lib);
-                   const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(master.cellProp(i.cell, "params").value_or("{}"))).object();
-                   const auto value = [&](const std::string& p) {
-                       const auto it = i.params.find(p);
-                       return it != i.params.end() ? it->second : defaults.value(q(p)).toVariant().toString().toStdString();
-                   };
-                   if (!value("m").empty() && value("m") != "1") throw std::invalid_argument(i.name + " has m=" + value("m") + ": draw it as fingers (ng), or several instances");
-                   std::set<std::string> params;
-                   for (const auto& k : defaults.keys()) params.insert(k.toStdString());
-                   for (const auto& [k, v] : i.params) params.insert(k);
-                   const auto nets = con.instanceNets.find(i.name);
-                   if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
-                   devices.push_back({i.name, drawDevice(t, *spec, value, {params.begin(), params.end()}, i.name), nets->second});
+               for (const auto& i : found.others) {
+                   // Another cell, by its own layout
+                   bool drawn = false;
+                   for (const auto& v : c.workspace.library(i.lib).views(i.cell)) drawn = drawn || (v.name == "layout" && v.type == "layout");
+                   std::string known;
+                   for (const auto& d : t.devices) known += (known.empty() ? "" : ", ") + d.name;
+                   if (!drawn) throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " in the kit " + t.kit + " (" + (known.empty() ? "it has none" : known) + "), and " + i.lib + "/" + i.cell + " has no layout to place");
+                   blocks.push_back({i.name, i.lib, i.cell, con.instanceNets.at(i.name), layout::Hierarchy(c.workspace, i.lib, i.cell, "layout").box()});
+                   if (blocks.back().box.empty()) throw std::invalid_argument("the layout of " + i.lib + "/" + i.cell + " is empty");
                }
                if (devices.empty() && blocks.empty()) throw std::invalid_argument(cell + "/" + schematic + " has no transistors or resistors to draw");
-               // A matched pair's transistors are one cell, and a mirror's, where the first of them was
-               std::vector<std::pair<std::string, std::string>> symmetric;  // drawn as each other's mirror image about one axis
-               for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, schematic, "constraints").value_or("[]"))).array()) {
-                   const QJsonArray names = v.toObject()["instances"].toArray();
-                   if (v.toObject()["type"] == "symmetry") {
-                       const Device* two[2] = {};
-                       for (int k = 0; k < 2; ++k)
-                           for (const Device& d : devices) if (q(d.name) == names[k].toString()) two[k] = &d;
-                       if (!two[0] || !two[1]) throw std::invalid_argument("the schematic has no " + names[two[0] ? 1 : 0].toString().toStdString() + ", which a constraint makes symmetric (constraint_delete)");
-                       if (two[0]->drawn.spec != two[1]->drawn.spec || two[0]->drawn.master != two[1]->drawn.master)
-                           throw std::invalid_argument(two[0]->name + " and " + two[1]->name + " are symmetric but differ in kind or size");
-                       symmetric.push_back({two[0]->name, two[1]->name});
-                       continue;
-                   }
-                   const bool mirror = v.toObject()["type"] == "current_mirror";
-                   const std::string what = mirror ? "a current mirror" : "a matched pair";
-                   std::vector<Device> all;
-                   std::string together;
-                   for (const auto& n : names) {
-                       const auto at = std::find_if(devices.begin(), devices.end(), [&](const Device& d) { return q(d.name) == n.toString(); });
-                       if (at == devices.end()) throw std::invalid_argument("the schematic has no " + n.toString().toStdString() + ", which a constraint makes part of " + what + " (constraint_delete)");
-                       all.push_back(*at);
-                       together += (together.empty() ? "" : n == names.last() ? " and " : ", ") + at->name;
-                   }
-                   Device& one = all.front();
-                   for (const Device& d : all) {
-                       const DrawnDevice &x = d.drawn, &y = one.drawn;
-                       if (!d.transistor()) throw std::invalid_argument(d.name + " is a " + x.spec->name + ": " + what + " is of transistors");
-                       const bool alike = x.spec == y.spec && x.l == y.l && (mirror ? x.w / x.ng == y.w / y.ng && x.w % x.ng == 0 : x.w == y.w && x.ng == y.ng);
-                       if (!alike) throw std::invalid_argument(together + " are " + what + " but differ in " + (mirror ? "length or finger width" : "size"));
-                       for (const char* shared : {"S", "B", "G"})
-                           if ((mirror || *shared != 'G') && one.nets[shared] != d.nets.at(shared))
-                               throw std::invalid_argument(together + " are " + what + " but do not share their " + (*shared == 'S' ? "source" : *shared == 'B' ? "body" : "gate"));
-                       if (mirror) one.mirror.push_back(x.ng);
-                       if (&d != &one) one.partners.push_back({d.name, d.nets});
-                   }
-                   DrawnDevice& o = one.drawn;
-                   o.g = mirror ? layout::mosMirrorCell(t, *o.spec, o.w / o.ng, o.l, one.mirror) : layout::mosPairCell(t, *o.spec, o.w, o.l, o.ng, one.rows = v.toObject()["rows"].toInt(1));
-                   o.master = mirror ? mirrorMaster(t, *o.spec, o.w / o.ng, o.l, one.mirror) : (one.rows == 2 ? "quad_" : "pair_") + mosMaster(t, *o.spec, o.w, o.l, o.ng);
-                   for (auto& d : devices) if (d.name == one.name) d = one;
-                   devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device& d) { return std::any_of(one.partners.begin(), one.partners.end(), [&](const auto& p) { return p.first == d.name; }); }), devices.end());
-               }
 
                QJsonObject placedNets;
                int pinCount = 0;
@@ -695,14 +633,15 @@ void addLayoutEditCommands(Registry& r) {
                    int64_t kMargin = 0;  // the largest reach left of a cell's origin: the well's, in most processes
                    for (const auto& d : t.devices) for (const auto& k : d.covers) kMargin = std::max(kMargin, k.x);
                    for (const auto& d : devices) if (d.drawn.spec->make == "script") kMargin = std::max(kMargin, -layout::extentOf(d.drawn.g).x0);
-                   int64_t rowTop = 0, x[2] = {0, 0}, nwellX0 = INT64_MAX, nwellX1 = INT64_MIN, nwellY0 = INT64_MAX, nwellY1 = INT64_MIN;
+                   int64_t rowTop = 0, x[2] = {0, 0};
+                   std::map<std::string, layout::CellExtent> wells;  // of the upper row, one for each net its devices' bodies are on
                    // (a capacitor, far taller than a transistor, stands beside both rows; in a symmetric layout it is on the axis, in the lower one)
                    const bool aside = symmetric.empty() && std::any_of(devices.begin(), devices.end(), [](const Device& d) { return d.drawn.spec->make != "capacitor"; });
                    for (const auto& d : devices)
                        if (!d.upper() && !(aside && d.drawn.spec->make == "capacitor")) rowTop = std::max(rowTop, layout::extentOf(d.drawn.g).y1);
                    const int64_t pY = rowTop + (rules ? t.planar->rowsApart : 2 * coarse);
                    std::map<std::pair<bool, std::string>, bool> tied;
-                   struct Cell { std::string master; layout::Generated g; bool upper; QJsonObject nets; bool aside = false; };
+                   struct Cell { std::string master; layout::Generated g; bool upper; QJsonObject nets; bool aside = false; std::string body = {}; };
                    std::vector<Cell> cells;
                    const auto place = [&](const std::string& master, const layout::Generated& g, bool upper, const QJsonObject& nets) { cells.push_back({master, g, upper, nets}); };
                    const auto put = [&](const Cell& c, int64_t at, bool mirrored) {
@@ -713,10 +652,8 @@ void addLayoutEditCommands(Registry& r) {
                        i.at = {at, upper ? pY + kMargin : 0};
                        if (mirrored) i.mirrorX = true, i.angle = 180;  // about the x axis and half round: about the y axis
                        if (upper) {
-                           nwellX0 = std::min(nwellX0, i.at.x + e.x0);
-                           nwellX1 = std::max(nwellX1, i.at.x + e.x1);
-                           nwellY0 = std::min(nwellY0, i.at.y + e.y0);
-                           nwellY1 = std::max(nwellY1, i.at.y + e.y1);
+                           layout::CellExtent& well = wells.emplace(c.body, layout::CellExtent{INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN}).first->second;
+                           well = {std::min(well.x0, i.at.x + e.x0), std::min(well.y0, i.at.y + e.y0), std::max(well.x1, i.at.x + e.x1), std::max(well.y1, i.at.y + e.y1)};
                        }
                        const int64_t id = l.addLayoutInstance(cell, view, i);
                        placedNets[QString::number(id)] = c.nets;
@@ -724,32 +661,20 @@ void addLayoutEditCommands(Registry& r) {
                    for (const auto& d : devices) {
                        const std::string master = ensureMaster(l, d.drawn.g, d.drawn.master, t);
                        const auto body = d.nets.find("B");
+                       QJsonObject nets;
+                       for (const auto& [term, net] : d.terminalNets()) nets[q(term)] = q(net);
                        if (!d.transistor()) {
-                           // By the terminals it was drawn with (a resistor's body, the substrate under it, has none in the layout)
-                           QJsonObject nets;
-                           for (const auto& [term, where] : d.drawn.g.terminals) {
-                               const auto n = d.nets.find(term);
-                               if (n == d.nets.end()) throw std::invalid_argument(d.name + " has no net on " + term);
-                               nets[q(term)] = q(n->second);
-                           }
                            place(master, d.drawn.g, d.upper(), QJsonObject{{"instance", q(d.name)}, {"nets", nets}});
+                           if (body != d.nets.end()) cells.back().body = body->second;
                            cells.back().aside = aside && d.drawn.spec->make == "capacitor";
                            if (d.drawn.spec->make == "script" && body != d.nets.end() && !d.drawn.g.terminals.count("B") && t.tie[d.upper()]) tied[{d.upper(), body->second}] = true;
                            continue;
                        }
-                       const bool pair = !d.partners.empty() && d.mirror.empty();
-                       QJsonObject nets;
                        std::string names = d.name;
-                       for (const char* term : {"D", "G", "S"}) {
-                           const auto n = d.nets.find(term);
-                           if (n == d.nets.end()) throw std::invalid_argument(d.name + " has no net on " + term);
-                           const bool each = !d.partners.empty() && (*term == 'D' || (*term == 'G' && pair));  // a terminal of each one's: DA and DB, D1, D2, ...
-                           nets[each ? QString(term) + (pair ? "A" : "1") : QString(term)] = q(n->second);
-                           for (size_t k = 0; each && k < d.partners.size(); ++k) nets[QString(term) + (pair ? QString("B") : QString::number(k + 2))] = q(d.partners[k].second.at(term));
-                       }
                        for (const auto& p : d.partners) names += " " + p.first;
                        place(master, d.drawn.g, d.upper(), QJsonObject{{"instance", q(names)}, {"nets", nets}});
                        if (body == d.nets.end()) throw std::invalid_argument(d.name + " has no net on B");
+                       cells.back().body = body->second;
                        if (t.tie[d.upper()]) tied[{d.upper(), body->second}] = true;
                    }
                    for (const auto& [key, unused] : tied) {
@@ -757,19 +682,35 @@ void addLayoutEditCommands(Registry& r) {
                        const layout::Generated g = layout::tapCell(t, key.first);
                        const std::string master = ensureMaster(l, g, key.first ? "ntap" : "ptap", t);
                        place(master, g, key.first, QJsonObject{{"instance", q("tie " + key.second)}, {"nets", QJsonObject{{"B", q(key.second)}}}});
+                       cells.back().body = key.second;
+                   }
+                   // p-devices of one body beside each other, in the order they came; two bodies are two wells, apart
+                   std::vector<std::string> bodies;
+                   for (const Cell& c : cells) if (c.upper && std::find(bodies.begin(), bodies.end(), c.body) == bodies.end()) bodies.push_back(c.body);
+                   if (bodies.size() > 1) {
+                       if (!symmetric.empty()) throw std::invalid_argument(cell + "'s p-devices have bodies on " + bodies[0] + " and " + bodies[1] + ": two wells, which a symmetric layout cannot place about its axis");
+                       std::stable_sort(cells.begin(), cells.end(), [&](const Cell& a1, const Cell& b1) {
+                           const auto at = [&](const Cell& c) { return c.upper ? std::find(bodies.begin(), bodies.end(), c.body) - bodies.begin() : -1; };
+                           return at(a1) < at(b1);
+                       });
                    }
                    if (symmetric.empty()) {
                        // A tie near enough to every transistor (SG13G2's LU.a, LU.b: within 20 um): in a long row, one more wherever the last, or the row's start, would be too far
                        const int64_t kTieEvery = rules ? t.planar->tieEvery : INT64_MAX;
                        int64_t since[2] = {0, 0};
+                       const Cell* before = nullptr;  // of the upper row
                        const auto next = [&](const Cell& c) { put(c, x[c.upper] + kMargin, false), x[c.upper] += kMargin + layout::extentOf(c.g).x1 + kGap; };
                        const auto isTie = [](const Cell& c) { return c.nets["instance"].toString().startsWith("tie "); };
                        const auto isAside = [](const Cell& c) { return c.aside; };
                        for (const Cell& c : cells) {
                            if (isAside(c)) continue;
+                           if (c.upper) {
+                               if (before && before->body != c.body) x[1] += rules ? t.planar->blocksApart : 2 * coarse, since[1] = x[1];
+                               before = &c;
+                           }
                            if (!isTie(c) && x[c.upper] > since[c.upper] && x[c.upper] + kMargin + layout::extentOf(c.g).x1 - since[c.upper] > kTieEvery) {
                                for (const Cell& tie : cells)
-                                   if (isTie(tie) && tie.upper == c.upper) next(tie);
+                                   if (isTie(tie) && tie.upper == c.upper && (!c.upper || tie.body == c.body)) next(tie);
                                since[c.upper] = x[c.upper];
                            }
                            next(c);
@@ -836,8 +777,8 @@ void addLayoutEditCommands(Registry& r) {
                            atX += w + kApart, shelf = std::max(shelf, h);
                        }
                    }
-                   // One well across the p row: the devices share their tie (LU.a)
-                   if (rules && t.planar->well && nwellX0 < nwellX1) l.addLayoutShape(cell, view, layout::rectShape(*t.planar->well, {nwellX0, nwellY0, nwellX1, nwellY1}));
+                   // One well across the p row's devices of one body, which share their tie (SG13G2's LU.a)
+                   for (const auto& [body, w] : wells) if (rules && t.planar->well) l.addLayoutShape(cell, view, layout::rectShape(*t.planar->well, {w.x0, w.y0, w.x1, w.y1}));
                    // A pin for each schematic pin, in a column to the left of the rows; in a symmetric layout, those of two nets that mirror each other across from one another, each on its device's side
                    std::map<std::string, std::string> twin;
                    std::set<std::string> right;

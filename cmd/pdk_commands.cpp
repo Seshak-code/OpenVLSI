@@ -1,6 +1,7 @@
 // PDK setup: analogLib (ideal sources and passives) and a PDK's device library, as primitives with symbols, spice
 // templates, parameter defaults and the model files they need (sim/netlist.h)
 #include "cmd/registry.h"
+#include "kit/kit.h"
 #include "flow/rtl_flow.h"
 #include "layout/gds.h"
 #include "layout/pcell.h"
@@ -247,6 +248,55 @@ QString install(Context& c, const std::string& name, const std::vector<Cell>& ce
         }
     });
     return QString::fromStdString(name);
+}
+
+// A kit's devices as cells to place: a symbol by what each one is, its parameters, its line in a netlist
+std::vector<Cell> kitCells(const kit::Kit& k, const layout::Tech& t) {
+    QJsonArray models;
+    for (const auto& [file, section] : t.models) {
+        QJsonObject m{{"file", QString::fromStdString(kit::path(k, file))}};
+        if (!section.empty()) m["section"] = QString::fromStdString(section);
+        models.append(m);
+    }
+    std::vector<Cell> out;
+    for (const auto& d : t.devices) {
+        Cell c;
+        const auto has = [&](const char* p) { return std::find(d.pins.begin(), d.pins.end(), p) != d.pins.end(); };
+        if (d.make == "transistor" || (d.pins.size() <= 4 && has("D") && has("G") && has("S"))) {
+            c = mos(d.name, d.p, d.name, models);
+            c.pins.erase(std::remove_if(c.pins.begin(), c.pins.end(), [&](const oadb::Pin& p) { return !has(p.name.c_str()); }), c.pins.end());
+            if (!has("B")) c.shapes.erase(std::remove_if(c.shapes.begin(), c.shapes.end(), [](const oadb::Shape& s) { return s.points == std::vector<Point>{{-20, 0}, {100, 0}}; }), c.shapes.end());
+        } else if (d.pins.size() == 2 && has("PLUS") && has("MINUS")) {
+            c = twoTerminal(d.name.c_str(), "X", "", {},
+                            d.make == "capacitor" ? std::vector<oadb::Shape>{line({{-40, 10}, {40, 10}}), line({{-40, -10}, {40, -10}}), line({{0, 50}, {0, 10}}), line({{0, -10}, {0, -50}})}
+                                                  : std::vector<oadb::Shape>{{0, "rect", "device", {{-20, -50}, {20, 50}}, "", ""}}, "");
+            c.instPrefix = d.make == "capacitor" ? "C" : "R", c.models = models;
+        } else {  // a box, its pins down the two sides
+            const int rows = int(d.pins.size() + 1) / 2, h = 100 * std::max(1, rows);
+            c.name = d.name, c.instPrefix = "X", c.models = models;
+            for (size_t n = 0; n < d.pins.size(); ++n) {
+                const bool right = int(n) >= rows;
+                const int y = h / 2 - 50 - 100 * (int(n) - (right ? rows : 0)), x = right ? 200 : -200;
+                c.pins.push_back(pin(d.pins[n].c_str(), "inputOutput", {x, y}));
+                c.shapes.push_back(line({{x, y}, {right ? 100 : -100, y}}, "pin"));
+                c.shapes.push_back({0, "label", "annotate", {{right ? 90 : -90, y}}, d.pins[n], right ? "centerRight" : "centerLeft"});
+            }
+            c.shapes.push_back({0, "rect", "device", {{-100, -h / 2}, {100, h / 2}}, "", ""});
+            c.shapes.push_back(label({-100, h / 2 + 15}, "[@instanceName]"));
+        }
+        // its size under its name, as the schematic has it
+        std::string shown;
+        QJsonObject params;
+        for (const auto& [key, value] : d.params) {
+            params[QString::fromStdString(key)] = QString::fromStdString(value);
+            if (key != "m" && key != "ng" && shown.size() < 24) shown += (shown.empty() ? "[@" : " [@") + key + "]";
+        }
+        c.shapes.erase(std::remove_if(c.shapes.begin(), c.shapes.end(), [](const oadb::Shape& s) { return s.text == "[@w] [@l]"; }), c.shapes.end());
+        if (!shown.empty()) c.shapes.push_back(label({c.pins.empty() || c.pins.back().at.x < 200 ? 30 : -100, -50}, shown.c_str(), "upperLeft"));
+        c.params = params, c.prefix = d.prefix, c.tmpl = d.netlist;
+        out.push_back(c);
+    }
+    return out;
 }
 
 // analogLib, unless an earlier pdk_install made it (a workspace with SG13G2 and a FinFET PDK shares one)
@@ -1463,6 +1513,56 @@ void addPdkCommands(Registry& r) {
                    l.addLayoutInstance(cell, view, i);
                });
                return QJsonValue(QString::fromStdString(name));
+           }});
+    r.add({"kit_install", "Brings a process kit's devices into the workspace as cells to place in a schematic: each with a symbol by what it is, its parameters and its line in a netlist (docs/kits.md). Again after "
+                          "the kit changed, it brings them up to date and adds what is new; a symbol you changed stays. analogLib (ideal sources and passives) comes with the first.",
+           object({{"kit", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "the kit's name (kit_list)"}}}}, {{"library", param("string", "the library to make (default: the process's name)")}}),
+           [](Context& c, const QJsonObject& a) {
+               const std::string name = a["kit"].toString().toStdString();
+               const kit::KitPtr k = kit::find(name);
+               if (!k) throw std::invalid_argument("no process kit " + name + " (kit_list)");
+               std::vector<std::string> problems;
+               if (k->error.empty()) layout::techOf(*k, &problems);
+               if (!k->error.empty() || !problems.empty()) throw std::invalid_argument("the kit " + name + " has a problem: " + (k->error.empty() ? problems.front() : k->error) + " (kit_check)");
+               const layout::Tech t = layout::techOf(*k, &problems);
+               if (t.devices.empty()) throw std::invalid_argument("the kit " + name + " names no devices (devices.cells)");
+               const std::string library = a.contains("library") ? a["library"].toString().toStdString() : t.name;
+               const auto json = [](const QJsonValue& v) {
+                   const QByteArray text = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
+                   return text.mid(1, text.size() - 2).toStdString();
+               };
+               const auto libs = c.workspace.libraries();
+               const bool there = std::find(libs.begin(), libs.end(), library) != libs.end();
+               if (there && c.workspace.library(library).libraryProp("kit").value_or("") != json(QString::fromStdString(name)))
+                   throw std::invalid_argument("the library " + library + " is there already, and is not the kit " + name + "'s: give library another name");
+               QJsonArray made = withAnalogLib(c), added, silent;
+               oadb::Library& l = there ? c.workspace.library(library) : c.workspace.createLibrary(library, (fs::path(c.workspace.file()).parent_path() / (library + ".oalib")).string());
+               const auto had = l.cells();
+               l.change("install the kit " + name, [&] {
+                   l.setLibraryProp("kit", json(QString::fromStdString(name)));
+                   for (const Cell& cell : kitCells(*k, t)) {
+                       if (std::find(had.begin(), had.end(), cell.name) == had.end()) {
+                           l.createCell(cell.name);
+                           l.createView(cell.name, "symbol", "symbol");
+                           for (const auto& p : cell.pins) l.addPin(cell.name, "symbol", p);
+                           for (const auto& s : cell.shapes) l.addShape(cell.name, "symbol", s);
+                           added.append(QString::fromStdString(cell.name));
+                       }
+                       if (cell.tmpl.empty()) silent.append(QString::fromStdString(cell.name));
+                       else {
+                           QJsonObject spice{{"prefix", QString::fromStdString(cell.prefix)}, {"template", QString::fromStdString(cell.tmpl)}};
+                           if (!cell.models.isEmpty()) spice["models"] = cell.models;
+                           l.setCellProp(cell.name, "spice", json(spice));
+                       }
+                       l.setCellProp(cell.name, "params", json(cell.params));
+                       l.setCellProp(cell.name, "instNamePrefix", json(QString::fromStdString(cell.instPrefix)));
+                   }
+               });
+               if (!there) made.append(QString::fromStdString(library));
+               QJsonObject out{{"library", QString::fromStdString(library)}, {"libraries_made", made}, {"added", added}};
+               if (!silent.isEmpty()) out["without_netlist"] = silent;  // to draw and compare, not to simulate
+               if (t.models.empty()) out["note"] = "the kit names no models (devices.models): its devices can be drawn and compared, not simulated";
+               return QJsonValue(out);
            }});
     r.add({"pdk_install", "Creates the libraries analogLib (ideal sources and passives) and a PDK's device library (sg13g2 for "
                           "IHP SG13G2: lv/hv MOS, MIM cap, poly resistors; asap7 / asap5 for the FinFET and nanowire PDKs: "
