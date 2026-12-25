@@ -21,7 +21,12 @@
 // An arc's energy is all the cell takes in that edge. (IHP's latches have the clock pin's own energy taken out of theirs, its flip-flops do not:
 // a tool that adds pin and arc counts it twice there.)
 //
-// ponytail: gates, flip-flops and latches; no clock gates, no flip-flop with an enable (next_state naming its state), no clear-to-preset
+// A clock gate (a latch open while the clock is low, and its output that value AND the clock) is a flip-flop here, of its enables, whose output
+// follows the clock both ways: a gate held off must give no glitch (a tenth of the supply), and a high pulse must come out whole. Its output says
+// nothing of a hold time until the latch has flipped, a picosecond from working to not, so the latch's own node (the Liberty names it) must stay
+// within 15 % of the supply of its value: IHP's hold times are that, within some 6 ps.
+//
+// ponytail: gates, flip-flops, latches and clock gates that rest low; no flip-flop with an enable (next_state naming its state), no clear-to-preset
 // limits; NLDM only (no CCS, no LVF); a function written as a sum of minterms (correct, not minimal).
 #include "cmd/registry.h"
 #include "cmd/run_record.h"
@@ -302,10 +307,26 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     std::optional<LibGroup> ref;
     if (!reference.empty()) ref = libertyCell(reference, cell);
     const LibGroup* flop = nullptr;
-    if (ref)
+    LibGroup gating;  // a clock gate, as the flip-flop it is timed as
+    if (ref && ref->attrs.count("clock_gating_integrated_cell")) {
+        const std::string kind = ref->attrs.at("clock_gating_integrated_cell");
+        if (kind != "latch_posedge" && kind != "latch_posedge_precontrol") throw std::invalid_argument(cell + " is a clock gate of the kind " + kind + ": latch_posedge ones are characterized (with a test pin before the latch too)");
+        const auto marked = [&](const char* mark) {
+            for (const auto& g : ref->groups)
+                if (g.type == "pin" && g.attrs.count(mark) && g.attrs.at(mark) == "true") return g.arg;
+            return std::string();
+        };
+        const std::string clk = marked("clock_gate_clock_pin"), enable = marked("clock_gate_enable_pin"), test = marked("clock_gate_test_pin");
+        if (clk.empty() || enable.empty() || outputs.size() != 1 || marked("clock_gate_out_pin") != outputs.front()) throw std::invalid_argument(cell + "'s Liberty does not say which pins are its clock gate's clock, enable and output");
+        gating.type = "ff";
+        gating.attrs = {{"clocked_on", clk}, {"next_state", test.empty() ? enable : enable + "|" + test}};
+        flop = &gating;
+    }
+    const bool gate = flop;
+    if (ref && !gate)
         for (const auto& g : ref->groups) {
             if (g.type == "ff" || g.type == "latch") flop = &g;
-            if (g.type == "statetable") throw std::invalid_argument(cell + " has a statetable in its Liberty: gates, flip-flops and latches are characterized yet, not clock gates");
+            if (g.type == "statetable") throw std::invalid_argument(cell + " has a statetable in its Liberty: gates, flip-flops, latches and clock gates are characterized");
         }
     std::vector<double> slews, loads;
     for (const auto& v : a["slews"].toArray()) slews.push_back(v.toDouble());
@@ -752,6 +773,10 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         std::map<std::string, bool> inverted;  // output -> it shows the inverse of the state
         const std::string stateNames = flop->arg;
         for (const auto& o : outputs) {
+            if (gate) {
+                inverted[o] = false;
+                continue;
+            }
             std::string f;
             for (const auto& g : ref->groups)
                 if (g.type == "pin" && g.arg == o && g.attrs.count("function")) f = g.attrs.at("function");
@@ -802,8 +827,12 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             bool through = false;                    // an open latch's data
         };
         std::vector<FlopArc> flopArcs;
-        const auto edgeUpOf = [&](const FlopArc& arc, bool up) { return arc.through ? (up != inverted[arc.output]) == data.high : arc.force ? arc.force->high : clock.high; };  // the input's way for the output's
+        const auto edgeUpOf = [&](const FlopArc& arc, bool up) { return gate ? up : arc.through ? (up != inverted[arc.output]) == data.high : arc.force ? arc.force->high : clock.high; };  // the input's way for the output's
         for (const auto& o : outputs) {
+            if (gate) {
+                flopArcs.push_back({o, clock.name, "combinational", "positive_unate", {true, true}, {}, {}});
+                continue;
+            }
             flopArcs.push_back({o, clock.name, clock.high ? "rising_edge" : "falling_edge", "non_unate", {true, true}, {}, {}});
             if (latch) flopArcs.push_back({o, data.name, "combinational", data.high != inverted[o] ? "positive_unate" : "negative_unate", {true, true}, {}, {}, nullptr, false, true});
             for (const auto& [pin, state] : {std::pair{&clear, false}, {&preset, true}}) {
@@ -838,6 +867,9 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                             nets[arc.force->name] = "a" + id;
                         } else if (arc.through) {
                             d += clockDrive(id, "", true) + "ED" + id + " d" + id + " 0 p" + e + " 0 1\n";
+                        } else if (gate) {  // on throughout: the clock comes, or it goes
+                            d += clockDrive(id, e, false, !up);
+                            nets[data.name] = tie(data.high, id);
                         } else {
                             d += clockDrive(id, e) + "VDATA" + id + " d" + id + " 0 " + pwl({{0, to ? 0 : on}, {tReady, to ? 0 : on}, {tReady + ramp, to ? on : 0}}) + "\n";
                         }
@@ -946,6 +978,21 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         // same way, and is never shorter than its two edges need to reach the rail. A comb of offsets, narrowed between the last failing and the
         // first passing.
         const bool captures = latch != clock.high;  // the capturing edge's way
+        std::string latchNode;  // a clock gate's, where the netlist has a node of the name its Liberty gives
+        if (gate) {
+            std::string text = extracted.empty() ? "" : cards;
+            const std::string own = ".subckt " + lower(extracted.empty() ? cell : extracted) + " ";
+            if (extracted.empty())
+                for (const auto& m : models) {
+                    std::ifstream in(m.toObject()["file"].toString().toStdString());
+                    text += std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()) + "\n";
+                }
+            text = lower(text);
+            const size_t at = text.find(own);
+            if (at != std::string::npos) text = text.substr(at, text.find("\n.ends", at) - at);
+            for (const auto& g : ref->groups)
+                if (at != std::string::npos && g.type == "pin" && g.attrs.count("internal_node") && std::regex_search(text, std::regex("[ \t]" + lower(g.arg) + "[ \t]"))) latchNode = lower(g.arg);
+        }
         struct Search {
             enum Kind { ahead, after, pulse } kind;
             std::string pin, type;   // timing_type
@@ -976,7 +1023,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             }
             const double full = constraintSlews[i] / 0.6;
             for (const bool to : {false, true}) {  // the clock's active pulse, and a flip-flop's idle one, whichever value they capture
-                searches.push_back({Search::pulse, clock.name, "min_pulse_width", clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
+                if (to || !gate) searches.push_back({Search::pulse, clock.name, "min_pulse_width", clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
                 if (!latch) searches.push_back({Search::pulse, clock.name, "min_pulse_width", !clock.high, nullptr, nullptr, to, i, 0, full, full + 0.8, {}});
             }
             for (const auto& [pin, state] : {std::pair{&clear, false}, {&preset, true}})
@@ -1011,6 +1058,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                 }
                 d += cellAt(id, nets, watched, loads.front(), f.toggled);
                 save += " v(p" + id + ") v(y" + id + "_" + lower(watched) + ")";
+                if (!latchNode.empty() && f.kind == Search::after) save += " v(xc" + id + "." + latchNode + ")";
             }
             return d + save + tran(tClock + cs / 0.6 + 1.5 + (f.kind == Search::ahead ? 0 : 0.5 * ds), std::min(ds, cs));
         };
@@ -1064,6 +1112,10 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                 const auto delay = [&](size_t k) {  // NaN: the wrong state
                     const std::string id = "o" + std::to_string(k);
                     const Wave out{&time, &vec(tr, "v(y" + id + "_" + lower(watched) + ")")};
+                    if (gate && f.kind == Search::pulse && f.up == clock.high) {  // the pulse itself comes out, up to the rail
+                        const double at = Wave{&time, &vec(tr, "v(k" + id + ")")}.cross(vdd / 2, f.up, tReady * 1e-9);
+                        return std::isnan(out.cross(0.9 * vdd, true, at)) || out.v->back().real() > 0.1 * vdd ? std::nan("") : out.cross(vdd / 2, true, at) - at;
+                    }
                     if (std::abs(out.v->back().real() - (shown ? vdd : 0)) > 0.1 * vdd) return std::nan("");
                     double from;
                     if (f.kind == Search::pulse) {
@@ -1071,9 +1123,16 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
                         from = pin.cross(vdd / 2, f.up, tReady * 1e-9);
                         if (!f.force && f.up != clock.high) from = pin.cross(vdd / 2, !f.up, from);  // an idle pulse ends at the edge that captures
                         if (std::isnan(from)) return std::nan("");
+                        if (gate && !shown) return std::isnan(out.cross(vdd / 2, true, from)) ? 0.0 : std::nan("");
                         return out.cross(vdd / 2, shown, from - 0.05e-9) - from;
                     }
                     from = Wave{&time, &vec(tr, "v(pck)")}.cross(vdd / 2, captures, tReady * 1e-9);
+                    if (!latchNode.empty() && f.kind == Search::after) {
+                        const auto& node = vec(tr, "v(xc" + id + "." + latchNode + ")");
+                        for (size_t n = 0; n < node.size(); ++n)
+                            if (time[n].real() > (tReady + 0.4) * 1e-9 && std::abs(node[n].real() - (f.state ? vdd : 0)) > 0.15 * vdd) return std::nan("");
+                    }
+                    if (gate && !shown) return std::isnan(out.cross(0.1 * vdd, true, tReady * 1e-9)) ? 0.0 : std::nan("");  // held off: no glitch
                     if (f.kind == Search::after && (f.force || latch)) return std::isnan(out.cross(vdd / 2, !shown, from)) ? 0.0 : std::nan("");  // it never leaves
                     if (latch) from = Wave{&time, &vec(tr, "v(p" + id + ")")}.cross(vdd / 2, f.up, tReady * 1e-9);  // open: from the pin itself
                     return out.cross(vdd / 2, shown, from - 1e-9) - from;
@@ -1246,9 +1305,24 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         out << head();
         if (ref->attrs.count("area")) out << "    area : " << ref->attrs.at("area") << ";\n";
         for (const auto& [when, pw] : leakage) out << "    leakage_power () {\n      when : \"" << when << "\";\n      value : " << num(pw) << ";\n    }\n";
-        out << "    cell_leakage_power : " << num(leaks) << ";\n    " << flop->type << " (" << stateNames << ") {\n";
-        for (const auto& [k, v] : flop->attrs) out << "      " << k << " : \"" << v << "\";\n";
-        out << "    }\n";
+        out << "    cell_leakage_power : " << num(leaks) << ";\n";
+        const auto marks = [&](const std::string& pin) {  // what a clock gate's Liberty says of a pin
+            for (const auto& g : ref->groups)
+                if (gate && g.type == "pin" && g.arg == pin)
+                    for (const auto& [k, v] : g.attrs)
+                        if (k.rfind("clock_gate_", 0) == 0) out << "      " << k << " : " << v << ";\n";
+        };
+        if (gate) {  // its latch: the reference's own words
+            out << "    clock_gating_integrated_cell : \"" << ref->attrs.at("clock_gating_integrated_cell") << "\";\n";
+            for (const auto& g : ref->groups) {
+                if (g.type == "statetable") out << "    statetable (\"" << g.arg << "\") {\n      table : \"" << std::regex_replace(g.attrs.at("table"), std::regex("\\s+"), " ") << "\";\n    }\n";  // (the reader took the outer quotes)
+                if (g.type == "pin" && g.attrs.count("internal_node")) out << "    pin (" << g.arg << ") {\n      direction : internal;\n      internal_node : \"" << g.attrs.at("internal_node") << "\";\n    }\n";
+            }
+        } else {
+            out << "    " << flop->type << " (" << stateNames << ") {\n";
+            for (const auto& [k, v] : flop->attrs) out << "      " << k << " : \"" << v << "\";\n";
+            out << "    }\n";
+        }
         QJsonObject pinsOut;
         for (const auto& in : inputs) {
             auto [rise, fall] = capacitance[in];
@@ -1256,6 +1330,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
             for (const auto& g : ref->groups)
                 if (g.type == "pin" && g.arg == in) theirs = &g;
             out << "    pin (" << in << ") {\n      direction : input;\n" << (in == clock.name ? "      clock : true;\n" : "");
+            marks(in);
             if (theirs && theirs->attrs.count("nextstate_type")) out << "      nextstate_type : " << theirs->attrs.at("nextstate_type") << ";\n";  // which pin is the scan chain's
             out << capacitanceText(in, rise, fall);
             for (const Constraint& k : constraints) {
@@ -1274,9 +1349,12 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         QJsonObject functions;
         for (const auto& o : outputs) {
             const size_t comma = stateNames.find(',');
-            const std::string f = LibReader::unquote(inverted[o] ? stateNames.substr(comma + 1) : stateNames.substr(0, comma));
+            std::string f = LibReader::unquote(inverted[o] ? stateNames.substr(comma + 1) : stateNames.substr(0, comma));
+            for (const auto& g : ref->groups)
+                if (gate && g.type == "pin" && g.arg == o && g.attrs.count("state_function")) f = g.attrs.at("state_function");
             functions[q(o)] = q(f);
-            out << "    pin (" << o << ") {\n      direction : output;\n      function : \"" << f << "\";\n      max_capacitance : " << num(*std::max_element(loads.begin(), loads.end())) << ";\n";
+            out << "    pin (" << o << ") {\n      direction : output;\n      " << (gate ? "state_function" : "function") << " : \"" << f << "\";\n      max_capacitance : " << num(*std::max_element(loads.begin(), loads.end())) << ";\n";
+            marks(o);
             for (const FlopArc& arc : flopArcs) {
                 if (arc.output != o) continue;
                 out << "      timing () {\n        related_pin : \"" << arc.input << "\";\n        timing_sense : " << arc.sense << ";\n        timing_type : " << arc.type << ";\n";
@@ -1294,7 +1372,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
         const fs::path libFile = dir / (cell + ".lib");
         std::ofstream(libFile) << out.str();
         const QJsonObject result{{"run", job.rec["run"]}, {"liberty", q(libFile.string())}, {"function", functions}, {"arcs", arcsOut}, {"constraints", constraintsOut},
-                                 {"constraint_worst_ns", constraintWorst}, {"pins", pinsOut}, {"netlist", extracted.empty() ? QString("spice") : q(s(a, "view"))}, {"corner", q(cornerName)}, {"supply_v", vdd},
+                                 {"constraint_worst_ns", constraintWorst}, {"latch_node", latchNode.empty() ? QJsonValue() : q(latchNode)}, {"pins", pinsOut}, {"netlist", extracted.empty() ? QString("spice") : q(s(a, "view"))}, {"corner", q(cornerName)}, {"supply_v", vdd},
                                  {"temperature_c", corner->celsius}, {"points", double(slews.size() * loads.size())}, {"simulations", simulations}, {"predriver", predriver.empty() ? QString("ramp") : q(predriver)},
                                  {"reference", q(reference)}, {"worst_relative", worst}, {"leakage_pw", leaks}, {"leakage", leakageOut}, {"reference_leakage_pw", ref->attrs.count("cell_leakage_power") ? std::stod(ref->attrs.at("cell_leakage_power")) : QJsonValue()}, {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count()}};
         std::ofstream(dir / "result.json") << QJsonDocument(result).toJson().toStdString();
@@ -1778,7 +1856,7 @@ QJsonObject varyLibrary(Context& c, const QJsonObject& a, RunRecord& job) {
     int simulations = 0;
     for (int k = 0; k < wanted.size(); ++k) {
         const std::string cell = wanted[k].toString().toStdString();
-        if (fs::exists(kept / (cell + ".json"))) continue;
+        if (fs::exists(kept / (cell + ".json")) && !read(kept / (cell + ".json")).contains("without")) continue;  // one refused before may be known now
         job.stage(cell + " (" + std::to_string(k + 1) + " of " + std::to_string(wanted.size()) + ")");
         RunRecord one = job;
         one.dir = job.dir / cell;
@@ -1786,7 +1864,7 @@ QJsonObject varyLibrary(Context& c, const QJsonObject& a, RunRecord& job) {
         QJsonObject found;
         try {
             found = characterize(c, QJsonObject{{"library", q(lib)}, {"cell", q(cell)}, {"corner", q(corner)}, {"variation", true}}, one);
-        } catch (const std::invalid_argument& e) {  // a kind of cell this does not know, as a clock gate
+        } catch (const std::invalid_argument& e) {  // a kind of cell this does not know
             found = {{"cell", q(cell)}, {"without", e.what()}};
         }
         simulations += found["simulations"].toInt();
@@ -1833,7 +1911,7 @@ void addCharCommands(Registry& r) {
     r.add({"lib_variation",
            "On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the "
            "process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as "
-           "ocv_sigma tables. For the cells a run uses, or those named. Clock gates have none yet.",
+           "ocv_sigma tables. For the cells a run uses, or those named.",
            object({}, {{"flow_run", param("string", "an implementation run, <design>/run.N: every cell in it that has a delay")}, {"cells", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "or these cells"}}},
                        {"library", param("string", "the cells' library (default sg13g2_stdcell; pdk_install_cells)")}, {"corner", param("string", "slow, typ (the default) or fast")},
                        {"wait", param("boolean", "wait for the result (default true); false starts it in the background (jobs_list, job_stop)")}}),
@@ -1890,12 +1968,12 @@ void addCharCommands(Registry& r) {
            },
            true});
     r.add({"lib_characterize",
-           "Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; "
+           "Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's, latch's or clock gate's setup, hold, recovery, removal and shortest pulses; "
            "then its power and each timing arc's "
            "delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference "
            "Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the "
            "function, the arcs with their tables and their differences from the reference, and the pins' capacitance.",
-           object({{"library", param("string", "the cell's library (pdk_install_cells)")}, {"cell", param("string", "a gate, flip-flop (scan too) or latch with a spice property")}},
+           object({{"library", param("string", "the cell's library (pdk_install_cells)")}, {"cell", param("string", "a gate, flip-flop (scan too), latch or clock gate with a spice property")}},
                   {{"view", param("string", "an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, "
                                              "which counts every transistor's diffusions whole")},
                    {"wiring", param("boolean", "with view: its wiring capacitance too (default true)")},

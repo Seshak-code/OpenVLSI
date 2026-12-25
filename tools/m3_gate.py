@@ -462,6 +462,14 @@ def step_extract(m, a, work, lvs):
     print(f"    delay, in to out: schematic {delays['schematic']:.2f} ps, extracted {delays['post']:.2f} ps, with the stub {delays['post_stub']:.2f} ps", flush=True)
     check(delays["schematic"] < delays["post"] < delays["post_stub"] and delays["post_stub"] < 5 * delays["schematic"],
           "the layout is slower than its schematic, and slower again with the stub")
+    # With its wires' resistance: the same capacitance, spread along them
+    rc = m("verify_extract", run=lvs["run"], to="rc", resistance=True)
+    held = sum(float(x.split()[3].rstrip("f")) for x in rc["netlist"].splitlines() if x.startswith("Cpar"))
+    check(rc["resistors"] > 20 and abs(held - ext["total_ff"]) < 1e-6 and abs(rc["total_ff"] - ext["total_ff"]) < 1e-9, f"with resistance: {rc['resistors']} resistors, and the same {held:.4f} fF along the wires")
+    m("config_set", library="design", cell="tb", view="post_rc", top="design/tb/schematic", viewList=["rc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="tb", view="post_rc", cards=[".tran 1p 1n"])
+    slower = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
+    check(delays["post"] < slower < 1.1 * delays["post"], f"and a little slower for it: {slower:.3f} ps against {delays['post']:.3f}")
     m("layout_objects_delete", library="design", cell="inv", shapes=[added["id"] if isinstance(added, dict) else added])
     check(connectivity(m)["clean"], "the stub removed, the layout is as it was")
     refusals = [m.refused("verify_extract", run=lvs["run"], to="schematic"), m.refused("verify_extract", run="design_inv/drc.1")]
@@ -546,6 +554,11 @@ def step_hierarchy(m, a, work):
         delay[view] = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
     print(f"    buffer delay: schematic {delay['schematic']:.2f} ps, extracted {delay['post']:.2f} ps", flush=True)
     check(delay["schematic"] < delay["post"] < 2 * delay["schematic"], "the extracted buffer is slower than its schematic, by its wiring")
+    rc = m("verify_extract", run=lvs["run"], to="rc", resistance=True)
+    m("config_set", library="design", cell="btb", view="post_rc", top="design/btb/schematic", viewList=["rc", "schematic", "spice"])
+    run = m("simulate", library="design", cell="btb", view="post_rc", cards=[".tran 1p 1n"])
+    slower = m("wave_eval", run=run["run"], expression="delay(VT(a), 0.6, VT(y), 0.6)") * 1e12
+    check(rc["resistors"] > 5 and delay["post"] < slower < 1.1 * delay["post"], f"with resistance at both levels, {rc['resistors']} of its own in the buffer: {slower:.3f} ps against {delay['post']:.3f}")
     # Across libraries: a top in a library of its own places the buffer from design, and one GDS file holds them all
     m("library_create", library="top", path=os.path.join(work, "top.oalib"))
     m("layout_tech_set", library="top", tech="sg13g2")
@@ -823,6 +836,29 @@ def step_resistors(m, a, work):
         current[view] = abs(values["i(v1)"])
     print(f"    supply current through the chain: schematic {current['schematic'] * 1e6:.3f} uA, extracted {current['post'] * 1e6:.3f} uA", flush=True)
     check(current["schematic"] > 1e-7 and abs(current["post"] / current["schematic"] - 1) < 1e-6, "simulated, the extracted chain draws the schematic's current: the same three resistors")
+    # Resistance by hand: c's pin moved to the end of 50 um of Metal1, a via and 30 um of Metal2
+    lef = open(os.path.join(a.platform, "lef", "sg13g2_tech.lef")).read()
+    ohms = {k: float(re.search(r"\n\s*RESISTANCE\s+(?:RPERSQ\s+)?(\S+)", lef[lef.index("LAYER " + k + "\n"):lef.index("END " + k)]).group(1)) for k in ("Metal1", "Via1", "Metal2")}
+    end = terminal("rhigh", "MINUS")
+    x0, x1, y = end[2], end[2] + 50000, (end[1] + end[3]) // 2 // 5 * 5
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[x0 - 100, y - 80], [x1 + 80, y + 80]])
+    m("layout_via_add", **lib, **{"from": "Metal1"}, at=[x1, y])
+    m("layout_shape_add", **lib, layer="Metal2", kind="rect", points=[[x1 - 100, y - 100], [x1 + 100, y + 30000]])
+    objects = m("layout_objects_get", **lib)
+    text = next(s for s in objects["shapes"] if s["kind"] == "text" and s["text"] == "c")
+    m("layout_objects_delete", **lib, shapes=[text["id"]])
+    m("layout_pin_add", **lib, name="c", metal="Metal2", box=[x1 - 100, y + 29800, x1 + 100, y + 30000])
+    long = m("verify_lvs", **lib)
+    check(long.get("matched") is True, f"with c's pin at the end of a long wire, LVS still matches {long.get('error', '')}")
+    seen = {}
+    for view, resistance in (("extracted", False), ("rc", True)):
+        got = m("verify_extract", run=long["run"], to=view, resistance=resistance)
+        m("config_set", library="design", cell="rtb", view="long_" + view, top="design/rtb/schematic", viewList=[view, "schematic", "spice"])
+        run = m("simulate", library="design", cell="rtb", view="long_" + view, cards=[".op"])
+        seen[view] = 1.2 / abs(run["plots"][0]["values"]["i(v1)"])
+    by_hand = 50000 / 160 * ohms["Metal1"] + ohms["Via1"] + 29900 / 200 * ohms["Metal2"]
+    wire = seen["rc"] - seen["extracted"]
+    check(abs(wire / by_hand - 1) < 0.05, f"extracted with resistance, 50 um of Metal1, a via and 30 um of Metal2 add {wire:.2f} ohm to the chain; by hand, {by_hand:.2f}")
 
 
 def step_capacitor(m, a, work):

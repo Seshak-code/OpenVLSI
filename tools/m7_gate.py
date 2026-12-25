@@ -764,6 +764,21 @@ def step_liberate(m, work, flowdir):
               all(v["max_absolute_ns"] * 1e3 < 2.5 * LIB_LIMIT or v["worst"]["ours_ns"] > v["worst"]["reference_ns"] for v in select),
               f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {far:.0f} ps from IHP's at worst"
               + (f" (the scan enable's {max(v['max_absolute_ns'] for v in select) * 1e3:.0f} longer: the worst of what it chooses between)" if select else "") + f"; in {r['seconds']:.0f} s")
+    # A clock gate with a scan enable: the clock comes through or it does not. IHP's energies have the clock pin's own taken out: ours less our clock pin's
+    icg = "sg13g2_slgcp_1"
+    m("verify_extract", run=m("verify_lvs", library="sg13g2_stdcell", cell=icg)["run"])
+    r = m("lib_characterize", library="sg13g2_stdcell", cell=icg, view="extracted")
+    gating = r["liberty"]
+    mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values())
+    held = {k: 1e3 * max(v[x] for c in r["constraints"] if c["type"] == "hold_rising" for v in c["compare"].values()) for k, x in (("mean", "mean_absolute_ns"), ("worst", "max_absolute_ns"))}
+    set_up = 1e3 * max(v["mean_absolute_ns"] for c in r["constraints"] if c["type"] == "setup_rising" for v in c["compare"].values())
+    own = next(x["power"] for x in r["pins"]["CLK"]["quiet"] if x["when"].startswith("!GATE"))
+    fj = 1e3 * max(abs(v["worst"]["ours_pj"] - v["worst"]["reference_pj"] - own[k][0][min(range(7), key=lambda i: abs([0.0186, 0.0966, 0.174, 0.3294, 0.6408, 1.263, 2.5074][i] - v["worst"]["index_1"]))])
+                   for k, v in r["arcs"][0]["power_compare"].items())
+    check(r["function"] == {"GCLK": "CLK * int_GATE"} and len(r["arcs"]) == 1 and r["latch_node"] == "int_gate" and {c["pin"] for c in r["constraints"]} == {"CLK", "GATE", "SCE"} and
+          mean < LIB_MEAN and r["worst_relative"] < LIB_WORST and held["mean"] < 10 and held["worst"] < 25 and set_up < 1.5 * LIB_LIMIT and fj < LIB_FJ,
+          f"{icg}, a clock gate: its clock through it within {mean:.1%} of IHP's on average, {r['worst_relative']:.1%} at worst; hold of its enables {held['mean']:.0f} ps from IHP's on average, "
+          f"{held['worst']:.0f} at worst, setup {set_up:.0f} longer; an edge's energy within {fj:.2f} fJ; in {r['seconds']:.0f} s")
     check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")
@@ -799,6 +814,13 @@ def step_liberate(m, work, flowdir):
     ours, log = period(libs.values())
     theirs, _ = period([ihp])
     check(ours is not None and theirs is not None and 0 <= ours / theirs - 1 < 0.10, f"register to register: a fastest clock of {ours} ns, against {theirs} ns with IHP's, the cautious side {'' if ours else log[-300:]}")
+    # and with the second register's clock gated by the first
+    with open(os.path.join(work, "path.v"), "w") as f:
+        f.write(f"module path (clk, rst_n, d, b, q); input clk, rst_n, d, b; output q; wire en, g;\n  {ff} r1 (.CLK(clk), .D(d), .RESET_B(rst_n), .Q(en));\n  {icg} cg (.CLK(clk), .GATE(en), .SCE(b), .GCLK(g));\n"
+                f"  {ff} r2 (.CLK(g), .D(en), .RESET_B(rst_n), .Q(q));\nendmodule\n")
+    ours, log = period([gating] + list(libs.values()))
+    theirs, _ = period([ihp])
+    check(ours is not None and theirs is not None and -0.01 <= ours - theirs < 0.05, f"a gated clock: its enable needs a clock of {ours} ns, against {theirs} ns with IHP's {'' if ours else log[-300:]}")
 
 
 def step_variation(m, work, flowdir, samples=400):
