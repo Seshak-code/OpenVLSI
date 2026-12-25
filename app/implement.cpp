@@ -24,6 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QCheckBox>
@@ -214,7 +215,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     eco_->setToolTip("A small change to the finished layout, as a new run: cells swapped, buffers put in, timing repaired to a margin (an ECO)");
     equivalence_ = new QPushButton("Check Equivalence", central);
     patterns_ = new QPushButton("Test Patterns", central);
-    patterns_->setToolTip("Makes the manufacturing test: patterns through the scan chains that show its stuck-at faults");
+    patterns_->setToolTip("Makes the manufacturing test: patterns through the scan chains that show nets stuck at 0 or 1, or too slow for the clock");
     patterns_->setVisible(false);
     equivalence_->setToolTip("Proves that the routed netlist does what the RTL says, for every input");
     power_ = new QPushButton("IR drop", central);
@@ -270,7 +271,10 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     connect(lvs_, &QPushButton::clicked, this, [this] { emit showMarkersRequested(run_, "lvs"); });
     pipeline_->setToolTip("Click a finished stage to see the layout at that point");
     connect(pipeline_, &StagePipeline::stageClicked, this, [this](const QString& stage) { emit stageRequested(run_, stage); });
-    connect(patterns_, &QPushButton::clicked, this, [this] { emit patternsRequested(run_); });
+    auto* kinds = new QMenu(patterns_);
+    kinds->addAction("For stuck nets", this, [this] { emit patternsRequested(run_, "stuck"); })->setProperty("api", "dft_patterns");
+    kinds->addAction("For slow nets, at the run's clock", this, [this] { emit patternsRequested(run_, "transition"); })->setProperty("api", "dft_patterns");
+    patterns_->setMenu(kinds);
     connect(eco_, &QPushButton::clicked, this, [this] { emit ecoRequested(run_); });
     connect(equivalence_, &QPushButton::clicked, this, [this] { emit equivalenceRequested(run_); });
     connect(timing_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, true); });

@@ -91,10 +91,12 @@ void PatternsView::refresh() {
     if (state != "done") return say(state == "stopped" ? "Stopped" : o["error"].toString(), t.fail);
     const double coverage = o["test_coverage"].toDouble();
     const double all = o["fault_coverage"].toDouble();
-    say(QString("%1 % of all faults and %2 % of those that can be shown, with %3 patterns").arg(all * 100, 0, 'f', 1).arg(coverage * 100, 0, 'f', 1).arg(o["patterns"].toInt()), all >= 0.95 ? t.pass : t.warn);
+    const bool slow = o["kind"] == "transition";  // fewer can be shown: two clocks reach fewer states than a scan
+    say(QString("%1 % of all faults and %2 % of those that can be shown, with %3 patterns").arg(all * 100, 0, 'f', 1).arg(coverage * 100, 0, 'f', 1).arg(o["patterns"].toInt()), all >= (slow ? 0.8 : 0.95) ? t.pass : t.warn);
     const QJsonObject checked = o["checked"].toObject();
     const QLocale l;
-    summary_->setText(QString("%1 stuck-at faults: %2 shown by the patterns, %3 by the chains and resets themselves, %4 that no pattern can show%10, %5 undecided. %6 registers in %7 %8, %9 clock cycles in all. ")
+    if (slow) title_->setText(QString("Test patterns for %1, at speed: %2 ns from launch to capture").arg(o["flow_run"].toString()).arg(o["period_ns"].toDouble()));
+    summary_->setText(QString((slow ? "%1 slow rises and falls: %2 shown by the patterns, %3 by the chains," : "%1 stuck-at faults: %2 shown by the patterns, %3 by the chains and resets themselves,") + QString(" %4 that no pattern can show%10, %5 undecided. %6 registers in %7 %8, %9 clock cycles in all. "))
                           .arg(l.toString(o["faults"].toInt()), l.toString(o["detected"].toInt()), l.toString(o["by_chain_test"].toInt()), l.toString(o["untestable"].toInt()), l.toString(o["undecided"].toInt()),
                                l.toString(o["registers"].toInt()), QString::number(o["chains"].toInt()), o["chains"].toInt() == 1 ? "chain" : "chains", l.toString(qlonglong(o["cycles"].toDouble())),
                                o["untestable_behind_memory"].toInt() ? QString(" (%1 of them behind a memory, whose contents the scan does not set)").arg(l.toString(o["untestable_behind_memory"].toInt())) : QString()) +

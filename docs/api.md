@@ -2085,13 +2085,15 @@ The pattern runs on disk, per design: each one's run, the implementation run it 
 
 ### `dft_patterns`
 
-Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
+Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `backtracks` | integer |  | how long to search for one fault before it goes to the SAT solver (default 200) |
 | `check` | boolean |  | run them on the netlist in Icarus (default true) |
 | `clock` | string |  | the clock input (default the run's) |
+| `faults` | string |  | stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks a period apart after the scan (launch on capture), the inputs held |
+| `period_ns` | number |  | transition: from launch to capture (default the run's clock period) |
 | `random_blocks` | integer |  | at most this many blocks of 64 random patterns (default 32) |
 | `run` | string | yes | an implementation run with scan: <design>/run.N |
 | `sample` | integer |  | faults to force in that check (default 24) |

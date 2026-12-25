@@ -454,7 +454,102 @@ std::vector<Fault> faultsOf(const Circuit& c) {
     return out;
 }
 
+AtSpeed atSpeed(const Circuit& c) {
+    AtSpeed out;
+    Circuit& two = out.circuit;
+    const int N = (int)c.nets.size();
+    two.nets = c.nets;  // the first clock's, then the second's as their gates give them; behind a site, a net of its own
+    for (const auto& n : c.nets) two.nets.push_back(n);
+    const auto fresh = [&](const std::string& name) { two.nets.push_back(name); return (int)two.nets.size() - 1; };
+    two.inputs = c.inputs, two.inputName = c.inputName, two.held = c.held;
+    two.clock = c.clock, two.scanEnable = c.scanEnable, two.scanEnableHigh = c.scanEnableHigh;
+    const int one = fresh("(1)"), zero = fresh("(0)");
+    for (const auto& [n, level] : {std::pair{one, true}, {zero, false}}) two.inputs.push_back(n), two.inputName[n] = two.nets[(size_t)n], two.held[n] = level;
+    static const Function same = compile(1, [](unsigned b) { return b & 1; });
+    static const Function slow = compile(4, [](unsigned b) { const bool now = b & 1, before = b & 2, rises = b & 4, falls = b & 8; return (now && (before || rises)) || (before && falls); });
+
+    struct Site { int out; Fault at; };
+    std::vector<Site> sites;
+    const auto site = [&](int now, int before, const std::string& name, Fault at) {  // the net that is read from there on
+        Gate g;
+        g.instance = name, g.pin = "slow", g.function = &slow;
+        g.in = {now, before, one, zero}, g.pins = {"now", "before", "rises", "falls"};
+        g.out = fresh(name);
+        two.gates.push_back(g);
+        sites.push_back({g.out, at});
+        return g.out;
+    };
+    const auto place = [&](int net, int gate, int input) { Fault f; f.net = net, f.gate = gate, f.input = input; return nameOf(c, f).substr(0, nameOf(c, f).find(" stuck")); };
+    std::vector<int> ports((size_t)N, 0), after((size_t)N);  // after: a net at the second clock, behind its site
+    for (const int o : c.outputs) ++ports[(size_t)o];
+    for (int n = 0; n < N; ++n) after[(size_t)n] = N + n;
+    for (const int n : c.inputs) after[(size_t)n] = n;  // the tester holds them
+    for (Gate g : c.gates) two.gates.push_back(g);  // the first clock
+    const auto stem = [&](int n) {
+        const int d = c.driver[(size_t)n];
+        const bool shifts = d >= 0 && c.shiftPath[(size_t)d], constant = d >= 0 && c.gates[(size_t)d].in.empty();  // a tie: it never moves
+        if (shifts || constant || c.readers[(size_t)n].empty()) return;
+        Fault f;
+        f.net = n;
+        after[(size_t)n] = site(N + n, n, place(n, -1, -1), f);
+    };
+    for (const auto& r : c.registers) {
+        Gate g;
+        g.instance = r.instance, g.pin = "held", g.function = &same, g.in = {r.next}, g.pins = {"D"}, g.out = N + r.q;
+        two.gates.push_back(g);
+        stem(r.q);
+    }
+    for (size_t k = 0; k < c.gates.size(); ++k) {
+        Gate g = c.gates[k];
+        const bool data = g.pin == "next";
+        const auto r = data ? std::find_if(c.registers.begin(), c.registers.end(), [&](const Register& x) { return x.next == g.out; }) : c.registers.end();
+        for (size_t i = 0; i < g.in.size(); ++i) {
+            const int n = g.in[i], d = c.driver[(size_t)n];
+            g.in[i] = after[(size_t)n];
+            const bool register_ = std::any_of(c.registers.begin(), c.registers.end(), [&](const Register& x) { return x.q == n; });
+            if ((d < 0 && !register_) || (d >= 0 && (c.shiftPath[(size_t)d] || c.gates[(size_t)d].in.empty())) || c.shiftPath[k]) continue;  // an input, a memory's output, the scan's
+            if (c.readers[(size_t)n].size() + (size_t)ports[(size_t)n] < 2 || (data && r != c.registers.end() && r->scanIn == n)) continue;  // one reader: the net's own site; a scan input is not read then
+            Fault f;
+            f.net = n, f.gate = (int)k, f.input = (int)i;
+            g.in[i] = site(after[(size_t)n], n, place(n, (int)k, (int)i), f);
+        }
+        g.out += N;
+        two.gates.push_back(g);
+        if (!data) stem(c.gates[k].out);
+    }
+    for (Register r : c.registers) r.next += N, two.registers.push_back(r);  // loaded before the first clock, seen after the second
+    for (const int n : c.unknown) two.unknown.push_back(n), two.unknown.push_back(N + n);
+    for (const int n : c.swallowed) two.swallowed.push_back(after[(size_t)n]);
+
+    // in order, as a circuit's gates are
+    std::vector<int> level(two.nets.size(), 0);
+    for (Gate& g : two.gates) {
+        g.level = 0;
+        for (const int n : g.in) g.level = std::max(g.level, level[(size_t)n] + 1);
+        level[(size_t)g.out] = g.level;
+    }
+    std::stable_sort(two.gates.begin(), two.gates.end(), [](const Gate& a, const Gate& b) { return a.level < b.level; });
+    two.driver.assign(two.nets.size(), -1);
+    two.readers.assign(two.nets.size(), {});
+    two.shiftPath.assign(two.gates.size(), false);
+    for (size_t k = 0; k < two.gates.size(); ++k) {
+        two.driver[(size_t)two.gates[k].out] = (int)k;
+        for (const int n : two.gates[k].in)
+            if (auto& to = two.readers[(size_t)n]; to.empty() || to.back() != (int)k) to.push_back((int)k);
+    }
+    for (const Site& s : sites)
+        for (const bool falls : {false, true}) {
+            Fault f;
+            f.net = falls ? zero : one, f.gate = two.driver[(size_t)s.out], f.input = falls ? 3 : 2, f.stuck = falls;
+            out.faults.push_back(f);
+            out.sites.push_back(s.at);
+            out.sites.back().stuck = falls;
+        }
+    return out;
+}
+
 std::string nameOf(const Circuit& c, const Fault& f) {
+    if (f.gate >= 0 && c.gates[size_t(f.gate)].pin == "slow") return c.gates[size_t(f.gate)].instance + (f.stuck ? " slow to fall" : " slow to rise");
     const std::string at = f.stuck ? " stuck at 1" : " stuck at 0";
     if (f.gate >= 0) {
         const Gate& g = c.gates[size_t(f.gate)];
@@ -989,7 +1084,7 @@ void expect(const Circuit& c, Pattern& p) {
 
 Result generate(const Circuit& c, const Options& o) {
     Result out;
-    out.faults = faultsOf(c);
+    out.faults = o.faults.empty() ? faultsOf(c) : o.faults;
     std::mt19937_64 random(o.seed);
     const auto stopped = [&] { return o.cancel && *o.cancel; };
     const auto say = [&](const std::string& what) { if (o.say) o.say(what); };
@@ -1103,6 +1198,7 @@ Result generate(const Circuit& c, const Options& o) {
     // What only the clock, scan enable, reset or scan data path carries, and no capture can show: a chain that does not shift shows it
     for (auto& f : out.faults) {
         if (f.state != Fault::untestable && f.state != Fault::aborted) continue;
+        if (f.gate >= 0 && c.gates[size_t(f.gate)].pin == "slow") continue;  // the chains shift too slowly to tell
         const int d = f.gate < 0 ? c.driver[size_t(f.net)] : -1;
         const bool port = f.net == c.scanEnable || (c.held.count(f.net) > 0) || std::any_of(c.chains.begin(), c.chains.end(), [&](const auto& k) { return k.in == f.net; });
         bool pin = false;  // a register's own scan or reset pin
@@ -1133,7 +1229,8 @@ Result generate(const Circuit& c, const Options& o) {
     return out;
 }
 
-Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault) {
+Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault, double periodNs) {
+    const bool fast = periodNs > 0;
     const size_t R = c.registers.size(), I = c.inputs.size(), O = c.outputs.size();
     size_t longest = 0;
     for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
@@ -1185,7 +1282,20 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
       << "  reg [2*R+I+O-1:0] pattern [0:N];\n  reg [R-1:0] state, capture, was;\n  reg [I-1:0] inputs;\n  reg [O-1:0] outputs;\n  integer n, t, k, bad = 0;\n"
       << "  localparam IDLE = 1'b" << (c.registers[0].clockRises ? 0 : 1) << ";\n"
       << "  task wrong(input integer at, input [8*24:1] what); begin bad = bad + 1; " << (fault ? "$display(\"FAIL at once\"); $finish; " : "") << "if (bad <= 10) $display(\"mismatch: %0s %0d, pattern %0d\", what, at, n); end endtask\n"
-      << "  task pulse; begin #5 clock = !IDLE; #5 clock = IDLE; end endtask\n"
+      << "  task pulse; begin #5 clock = !IDLE; #5 clock = IDLE; end endtask\n";
+    std::string faulty;  // the net a fault is on, by its name in the netlist
+    if (fault) {
+        const std::string net = c.nets[size_t(fault->net)];
+        const size_t b = net.rfind('[');
+        const bool bus = b != std::string::npos && (c.inputName.count(fault->net) || std::any_of(c.outputs.begin(), c.outputs.end(), [&](int o) { return o == fault->net; }));
+        faulty = "dut." + (bus ? net : "\\" + net + " ");
+    }
+    if (fast) {  // launch and capture a clock period apart: a fault holds its net at the old value over the second, when that is what it is slow to leave
+        v << "  localparam real PERIOD = " << periodNs << ";  // ns, from launch to capture\n  reg old;\n  task at_speed; begin\n    #5 ";
+        if (fault) v << "old = " << faulty << "; if (old === 1'b" << fault->stuck << ") force " << faulty << " = 1'b" << fault->stuck << ";\n    ";
+        v << "clock = !IDLE; #(PERIOD / 2) clock = IDLE; #(PERIOD / 2) clock = !IDLE; #5 clock = IDLE;\n" << (fault ? "    release " + faulty + ";\n" : "") << "  end endtask\n";
+    }
+    v
       << "  // in goes state, out comes what the registers held: checked against was where that is known\n  task shift; begin\n    in[" << enable << "] = 1'b" << c.scanEnableHigh << ";\n    for (t = 0; t < LONGEST; t = t + 1) begin\n";
     for (const auto& ch : c.chains) {
         const size_t L = ch.registers.size(), pin = indexOf(ch.in);
@@ -1203,12 +1313,7 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
         v << "      endcase\n";
     }
     v << "      pulse;\n    end\n    in[" << enable << "] = 1'b" << !c.scanEnableHigh << ";\n  end endtask\n  initial begin\n    $readmemb(\"patterns.mem\", pattern, 0, N - 1);\n    n = -1; clock = IDLE; in = 0; was = {R{1'bx}};\n";
-    if (fault) {
-        std::string net = c.nets[size_t(fault->net)];
-        const size_t b = net.rfind('[');
-        const bool bus = b != std::string::npos && (c.inputName.count(fault->net) || std::any_of(c.outputs.begin(), c.outputs.end(), [&](int o) { return o == fault->net; }));
-        v << "    force dut." << (bus ? net : "\\" + net + " ") << " = 1'b" << fault->stuck << ";\n";
-    }
+    if (fault && !fast) v << "    force " << faulty << " = 1'b" << fault->stuck << ";\n";
     for (const auto& [net, level] : c.held) v << "    in[" << indexOf(net) << "] = 1'b" << level << ";\n";
     v << "    // the chains alone: what goes in comes out\n    for (k = 0; k < R; k = k + 1) state[k] = (k / 2) % 2;\n    shift;\n    was = state; state = ~state;\n    shift;\n";
     std::string resets, after;
@@ -1218,7 +1323,7 @@ Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const st
         v << "    // the resets: every register they set or clear, from the other value\n    was = state; state = " << vector(R, [&](size_t k) { return c.registers[k].resetsTo == 1 ? '0' : '1'; }) << ";\n    shift;\n    #5 " << resets << "#5 " << after
           << "\n    was = " << vector(R, [&](size_t k) { return c.registers[k].resetsTo < 0 ? '1' : char('0' + c.registers[k].resetsTo); }) << ";\n    state = 0;\n    shift;\n";
     v << "    was = {R{1'bx}};\n    for (n = 0; n < N; n = n + 1) begin\n      {state, inputs, outputs, capture} = pattern[n];\n      shift;\n      in = inputs;\n      #4 for (k = 0; k < O; k = k + 1) if (outputs[k] !== 1'bx && out[k] !== outputs[k]) wrong(k, \"output\");\n"
-      << "      pulse;\n      was = capture;\n    end\n    state = 0;\n    shift;\n    if (bad == 0) $display(\"PASS %0d patterns\", N); else $display(\"FAIL %0d mismatches\", bad);\n    $finish;\n  end\nendmodule\n";
+      << "      " << (fast ? "at_speed" : "pulse") << ";\n      was = capture;\n    end\n    state = 0;\n    shift;\n    if (bad == 0) $display(\"PASS %0d patterns\", N); else $display(\"FAIL %0d mismatches\", bad);\n    $finish;\n  end\nendmodule\n";
     out.verilog = v.str();
     return out;
 }

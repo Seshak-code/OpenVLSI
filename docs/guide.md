@@ -192,6 +192,8 @@ chains, so that a tester can load and read them all. Then **Test Patterns** on t
 - finds patterns that show its stuck-at faults (a net or a pin stuck at 0 or 1): random ones first, then a search and a SAT solver for the hard ones, so each fault is either shown or **proven** to be beyond
   any pattern. gcd: 98.7 % of all faults with 81 patterns, and none undecided;
 - runs them on the routed netlist in Icarus: the good chip must pass, and must fail with each of a sample of faults forced on it;
+- the same button makes patterns for nets that are **too slow** (`faults` transition): the scan loads a state, two clocks a period apart launch and capture, and the answer is shifted out. A chip that passes
+  the stuck-at test at a tester's slow clock can still fail at its own; these show it. gcd: 86 % of all slow rises and falls with 130 patterns, the rest proven to be out of reach of two clocks;
 - gives a testbench and its vectors. The tab shows how the coverage grows with the patterns, and each fault not shown, with why.
 
 A memory hides what is around it, as the scan neither sets nor reads its contents: the report counts those faults apart.

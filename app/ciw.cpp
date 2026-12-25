@@ -238,8 +238,8 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      if (layout.ok) session_.call("editor_open", layout.value.toObject());
                                      else runLine("flow_stage_layout " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
                                  });
-                                 connect(view, &FlowRunView::patternsRequested, this, [this](const QString& r) {
-                                     const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"wait", false}});
+                                 connect(view, &FlowRunView::patternsRequested, this, [this](const QString& r, const QString& faults) {
+                                     const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"faults", faults}, {"wait", false}});
                                      if (p.ok) session_.call("dft_view", {{"run", p.value.toObject()["run"]}});
                                      else note(p.error, true);
                                  });

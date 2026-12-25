@@ -138,6 +138,46 @@ static dft::Options::Answer bruteForce(const std::string& aig) {
     return out;
 }
 
+// What the registers take after launch and capture when one place of the circuit is slow, by the definition and with nothing of dft's but the gates' truth tables: at the
+// second clock the net (or the one gate input reading it) stays at its old value if that is the one it is slow to leave. -1: not known (a memory's output)
+static std::vector<int> captured(const dft::Circuit& c, const std::vector<int>& inputs, const std::vector<int>& state, const dft::Fault* slow) {
+    std::vector<int> before(c.nets.size(), -1), now(c.nets.size(), -1);
+    const auto gate = [](const dft::Gate& g, const std::vector<int>& in) {  // known when every value of the unknown inputs gives the same
+        int seen = -2;
+        for (unsigned b = 0; b < (1u << in.size()); ++b) {
+            bool fits = true;
+            for (size_t k = 0; k < in.size(); ++k) fits = fits && (in[k] < 0 || in[k] == int(b >> k & 1));
+            if (!fits) continue;
+            const int v = g.function->table[b];
+            seen = seen == -2 || seen == v ? v : -1;
+            if (seen == -1) return -1;
+        }
+        return seen;
+    };
+    const auto late = [&](int n) {
+        const int from = slow->stuck, a = before[size_t(n)], b = now[size_t(n)];
+        return b == from ? b : a == from ? from : a < 0 || b < 0 ? -1 : b;
+    };
+    const auto clock = [&](std::vector<int>& v, const std::vector<int>& q, bool faulty) {
+        for (size_t k = 0; k < c.inputs.size(); ++k) v[size_t(c.inputs[k])] = inputs[k];
+        for (size_t k = 0; k < c.registers.size(); ++k) v[size_t(c.registers[k].q)] = q[k];
+        if (faulty && slow->gate < 0 && c.driver[size_t(slow->net)] < 0) v[size_t(slow->net)] = late(slow->net);
+        for (size_t g = 0; g < c.gates.size(); ++g) {
+            std::vector<int> in;
+            for (size_t k = 0; k < c.gates[g].in.size(); ++k)
+                in.push_back(faulty && slow->gate == int(g) && slow->input == int(k) ? late(c.gates[g].in[k]) : v[size_t(c.gates[g].in[k])]);
+            const int out = c.gates[g].out;
+            v[size_t(out)] = gate(c.gates[g], in);
+            if (faulty && slow->gate < 0 && slow->net == out) v[size_t(out)] = late(out);
+        }
+        std::vector<int> next;
+        for (const auto& r : c.registers) next.push_back(v[size_t(r.next)]);
+        return next;
+    };
+    const std::vector<int> launched = clock(before, state, false);
+    return clock(now, launched, slow != nullptr);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("dft" + std::to_string(::getpid()));
@@ -197,6 +237,49 @@ int main() {
     check(wrong == 0, "none called untestable can be shown (" + std::to_string(wrong) + ")");
     check(missed == 0, "none that can be shown is missed (" + std::to_string(missed) + ")");
     check(unseen == 0, "none is said to be shown that cannot be (" + std::to_string(unseen) + ")");
+
+    // Slow nets: the same generator on the circuit unrolled over two clocks, held to every pattern there is and to the definition
+    int slowFaults = 0, shownSlow = 0, falsely = 0, overlooked = 0, badly = 0, slowPatterns = 0;
+    for (unsigned seed = 1; seed <= 45 && !g_fail; ++seed) {
+        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0);
+        const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
+        const dft::AtSpeed two = dft::atSpeed(c);
+        dft::Options o;
+        o.randomBlocks = seed % 2 ? 1 : 0;
+        o.seed = seed, o.faults = two.faults;
+        o.solve = [&](const std::vector<std::string>& problems) {
+            std::vector<dft::Options::Answer> answers;
+            for (const auto& x : problems) answers.push_back(bruteForce(x));
+            return answers;
+        };
+        const dft::Result r = dft::generate(two.circuit, o);
+        slowPatterns += int(r.patterns.size());
+        for (const auto& p : r.patterns) {  // what it expects of a good chip
+            const std::vector<int> took = captured(c, {p.inputs.begin(), p.inputs.begin() + long(c.inputs.size())}, {p.state.begin(), p.state.end()}, nullptr);
+            badly += took != std::vector<int>(p.capture.begin(), p.capture.end());
+        }
+        std::vector<char> can(r.faults.size(), 0);
+        for (unsigned bits = 0; bits < 512; ++bits) {
+            std::vector<int> in, state;
+            unsigned at = 0;
+            for (const int n : c.inputs) in.push_back(c.held.count(n) ? c.held.at(n) : n == c.clock ? 0 : int(bits >> at++ & 1));
+            for (size_t k = 0; k < c.registers.size(); ++k) state.push_back(int(bits >> at++ & 1));
+            const std::vector<int> good = captured(c, in, state, nullptr);
+            for (size_t k = 0; k < r.faults.size(); ++k) {
+                if (can[k]) continue;
+                const std::vector<int> bad = captured(c, in, state, &two.sites[k]);
+                for (size_t q = 0; q < good.size(); ++q) can[k] = can[k] || (good[q] >= 0 && bad[q] >= 0 && good[q] != bad[q]);
+            }
+        }
+        for (size_t k = 0; k < r.faults.size(); ++k) {
+            ++slowFaults, shownSlow += can[k];
+            falsely += r.faults[k].state == dft::Fault::detected && !can[k];
+            overlooked += can[k] && r.faults[k].state != dft::Fault::detected;
+            badly += !can[k] && r.faults[k].state != dft::Fault::untestable;
+        }
+    }
+    check(slowFaults > 1500 && shownSlow > 600 && shownSlow < slowFaults, std::to_string(slowFaults) + " slow rises and falls, " + std::to_string(shownSlow) + " of which some pattern shows, with " + std::to_string(slowPatterns) + " patterns");
+    check(!falsely && !overlooked && !badly, "each is shown exactly when it can be, by the definition (" + std::to_string(falsely) + ", " + std::to_string(overlooked) + ", " + std::to_string(badly) + ")");
 
     // what is refused
     const auto refused = [&](const std::function<void(Builder&)>& change, const char* why) {

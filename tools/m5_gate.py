@@ -528,6 +528,10 @@ def main():
         check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.95 and p["undecided"] == 0,
               f"{p['patterns']} patterns show {p['detected']} of {p['faults']} faults, the chain {p['by_chain_test']} more; {p['untestable']} are proven to be beyond any pattern: {p['fault_coverage']:.1%} of all")
         check(p["checked"].get("faults_seen") == 200, "in Icarus, on the routed netlist, the patterns pass, and fail with each of 200 faults forced")
+        p = m("dft_patterns", run=scan["run"], faults="transition", sample=200)
+        check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.8 and p["undecided"] == 0 and p["checked"].get("faults_seen") == 200,
+              f"at speed, {p['patterns']} patterns, each launched and captured {p['period_ns']:g} ns apart, show {p['detected']} of {p['faults']} slow rises and falls ({p['fault_coverage']:.1%}), the rest proven beyond "
+              "two clocks; in Icarus the good chip passes and each of 200 nets held back over the second clock fails")
         try:
             m("dft_patterns", run=run)
             why = ""

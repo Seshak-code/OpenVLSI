@@ -69,6 +69,16 @@ std::vector<Fault> faultsOf(const Circuit& c);
 std::string nameOf(const Circuit& c, const Fault& f);
 bool behindMemory(const Circuit& c, const Fault& f);  // a memory's output, which no pattern knows, bears on it, or it ends in a memory's input
 
+// A net too slow for the clock, as a stuck-at fault: the circuit unrolled over the two clocks of an at-speed test (launch, then capture), the inputs held, only what the
+// registers capture seen. At each site of the second clock a gate of its own passes the net's value, but with its fault the value from before the launch where that is the
+// slower one: old AND new for a slow rise, old OR new for a slow fall. A pattern's state is what the scan loads, its capture what is there after both clocks.
+struct AtSpeed {
+    Circuit circuit;
+    std::vector<Fault> faults;  // of it: what generate is given in Options::faults
+    std::vector<Fault> sites;   // the same faults' places in the circuit given: stuck at the value the net is slow to leave; a branch with its gate and input
+};
+AtSpeed atSpeed(const Circuit& c);
+
 struct Pattern {
     std::vector<int8_t> inputs, state;     // applied: per input port, per register (0, 1)
     std::vector<int8_t> outputs, capture;  // expected: per output port, per register; -1 unknown
@@ -81,6 +91,7 @@ struct Options {
     struct Answer { enum { yes, no, open } state = open; std::vector<bool> inputs; };
     std::function<std::vector<Answer>(const std::vector<std::string>& problems)> solve;
     unsigned seed = 1;
+    std::vector<Fault> faults;  // to look for, when not every stuck-at fault
     const std::atomic<bool>* cancel = nullptr;
     std::function<void(const std::string&)> say;
 };
@@ -96,10 +107,11 @@ void expect(const Circuit& c, Pattern& p);  // fills in outputs and capture
 
 // A testbench for the netlist itself, on another simulator: it shifts a pattern of its own through the chains, tests the resets, then shifts every
 // pattern in and its capture out and checks each output. It prints PASS, or FAIL with the number of mismatches after the first ten.
-// Given fault (a whole net's), that net is forced to its stuck value throughout: then it should fail.
+// Given fault (a whole net's), that net is forced to its stuck value throughout: then it should fail. With periodNs, each pattern gets two clocks that far apart, as
+// atSpeed's patterns want (cut to this circuit's inputs), and the fault, one of its sites, holds the net at its old value over the second.
 struct Bench {
     std::string verilog, patterns;  // patterns: for $readmemb, as patterns.mem
 };
-Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault = nullptr);
+Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault = nullptr, double periodNs = 0);
 
 }  // namespace dft

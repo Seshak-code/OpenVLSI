@@ -101,7 +101,15 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     };
     o.cancel = job.cancel;
     o.say = [&](const std::string& what) { job.stage(what); };
-    const dft::Result found = dft::generate(c, o);
+    // Slow nets are stuck-at faults of the circuit unrolled over two clocks; what comes back is cut to the chip's own inputs
+    const bool fast = a["faults"] == "transition";
+    const double period = fast ? a["period_ns"].toDouble() : 0;
+    const dft::AtSpeed two = fast ? dft::atSpeed(c) : dft::AtSpeed{};
+    const dft::Circuit& where = fast ? two.circuit : c;
+    o.faults = two.faults;
+    dft::Result found = dft::generate(where, o);
+    if (fast)
+        for (auto& p : found.patterns) p.inputs.resize(c.inputs.size()), p.outputs.assign(c.outputs.size(), -1);  // a tester cannot look at the outputs that fast
     if (job.stopped()) throw std::runtime_error("stopped");
     fs::remove_all(job.dir / "solve");
     std::map<int, int> count;
@@ -109,10 +117,10 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     int shadowed = 0;
     for (const auto& f : found.faults) {
         ++count[f.state];
-        const bool memory = f.state == dft::Fault::untestable && dft::behindMemory(c, f);
+        const bool memory = f.state == dft::Fault::untestable && dft::behindMemory(where, f);
         shadowed += memory;
         if ((f.state == dft::Fault::aborted || f.state == dft::Fault::open || f.state == dft::Fault::untestable) && missed.size() < 200)
-            missed.append(QJsonObject{{"fault", q(nameOf(c, f))}, {"why", memory ? "no pattern can show it: a memory, whose contents the scan does not set or read, is in its way" : f.state == dft::Fault::untestable ? "no pattern can show it" : "not found in the search allowed"}});
+            missed.append(QJsonObject{{"fault", q(nameOf(where, f))}, {"why", memory ? "no pattern can show it: a memory, whose contents the scan does not set or read, is in its way" : f.state == dft::Fault::untestable ? "no pattern can show it" : "not found in the search allowed"}});
     }
     const double total = double(found.faults.size()), seen = double(count[dft::Fault::detected] + count[dft::Fault::chain]), testable = total - count[dft::Fault::untestable];
     // the coverage as the patterns build it up: what each one adds
@@ -127,7 +135,7 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     // On the netlist itself, by Icarus: every pattern passes; and with a fault forced on a net, it fails
     const auto simulate = [&](const fs::path& dir, const dft::Fault* fault) {
         fs::create_directories(dir);
-        const dft::Bench b = dft::testbench(c, found.patterns, top, fault);
+        const dft::Bench b = dft::testbench(c, found.patterns, top, fault, period);
         std::ofstream(dir / "patterns.v") << b.verilog;
         std::ofstream(dir / "patterns.mem") << b.patterns;
         tool(tools.iverilog, {"-g2012", "-o", "patterns.vvp", "-s", "openvlsi_patterns", "patterns.v", s(a, "netlist"), (job.dir / "cells.v").string(), (job.dir / "boxes.v").string()}, job, dir);
@@ -138,9 +146,11 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
         job.stage("checking " + std::to_string(found.patterns.size()) + " patterns on the netlist in Icarus");
         const std::string said = simulate(job.dir, nullptr);
         if (said.find("PASS ") == std::string::npos) throw std::runtime_error("the patterns do not pass on the good netlist in Icarus: " + said.substr(0, 400));
-        std::vector<const dft::Fault*> whole;
-        for (const auto& f : found.faults)
-            if (f.gate < 0 && (f.state == dft::Fault::detected || f.state == dft::Fault::chain)) whole.push_back(&f);
+        std::vector<const dft::Fault*> whole;  // on a net, not on one of its branches; a slow one's place in the chip
+        for (size_t k = 0; k < found.faults.size(); ++k) {
+            const dft::Fault &f = found.faults[k], &at = fast ? two.sites[k] : f;
+            if (at.gate < 0 && (f.state == dft::Fault::detected || f.state == dft::Fault::chain)) whole.push_back(&at);
+        }
         const size_t sample = std::min<size_t>(whole.size(), size_t(std::max(0, a["sample"].toInt(24))));
         job.stage("forcing " + std::to_string(sample) + " of the faults in Icarus");
         std::vector<int> caught(sample, 0);
@@ -155,8 +165,8 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     }
     size_t longest = 0;
     for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
-    const double cycles = double(found.patterns.size() + 1) * double(longest + 1);
-    return {{"faults", total}, {"detected", count[dft::Fault::detected]}, {"by_chain_test", count[dft::Fault::chain]}, {"untestable", count[dft::Fault::untestable]}, {"untestable_behind_memory", shadowed}, {"undecided", count[dft::Fault::aborted] + count[dft::Fault::open]},
+    const double cycles = double(found.patterns.size() + 1) * double(longest + (fast ? 2 : 1));
+    return {{"kind", fast ? "transition" : "stuck"}, {"period_ns", fast ? QJsonValue(period) : QJsonValue()}, {"faults", total}, {"detected", count[dft::Fault::detected]}, {"by_chain_test", count[dft::Fault::chain]}, {"untestable", count[dft::Fault::untestable]}, {"untestable_behind_memory", shadowed}, {"undecided", count[dft::Fault::aborted] + count[dft::Fault::open]},
             {"fault_coverage", seen / total}, {"test_coverage", testable > 0 ? seen / testable : 0.0}, {"patterns", qint64(found.patterns.size())}, {"registers", qint64(c.registers.size())}, {"chains", qint64(c.chains.size())},
             {"longest_chain", qint64(longest)}, {"cycles", cycles}, {"not_seen", missed}, {"curve", curve}, {"checked", checked}, {"testbench", q((job.dir / "patterns.v").string())}, {"vectors", q((job.dir / "patterns.mem").string())}};
 }
@@ -164,11 +174,13 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
 }  // namespace
 
 void addDftCommands(Registry& r) {
-    r.add({"dft_patterns", "Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), random ones first, then a search for each fault left that "
+    r.add({"dft_patterns", "Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), or with faults transition its nets too slow for the clock, launched and captured at speed; random ones first, then a search for each fault left that "
                            "finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the "
                            "coverage, the counts, what is not seen and why, and a testbench with its vectors.",
            object({{"run", param("string", "an implementation run with scan: <design>/run.N")}},
-                  {{"scan_enable", param("string", "the scan enable input (default scan_enable_0, the flow's)")}, {"clock", param("string", "the clock input (default the run's)")},
+                  {{"faults", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"stuck", "transition"}}, {"description", "stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks "
+                                                                                                                     "a period apart after the scan (launch on capture), the inputs held"}}},
+                   {"period_ns", param("number", "transition: from launch to capture (default the run's clock period)")}, {"scan_enable", param("string", "the scan enable input (default scan_enable_0, the flow's)")}, {"clock", param("string", "the clock input (default the run's)")},
                    {"random_blocks", param("integer", "at most this many blocks of 64 random patterns (default 32)")}, {"backtracks", param("integer", "how long to search for one fault before it goes to the SAT solver (default 200)")},
                    {"check", param("boolean", "run them on the netlist in Icarus (default true)")}, {"sample", param("integer", "faults to force in that check (default 24)")},
                    {"wait", param("boolean", "wait for the result (default true); false starts it in the background (jobs_list, dft_result, job_stop)")}}),
@@ -191,6 +203,8 @@ void addDftCommands(Registry& r) {
                if (!a.contains("scan_enable")) a["scan_enable"] = "scan_enable_0";
                for (const char* k : {"clock", "scan_enable"})
                    if (!std::regex_match(s(a, k), plain)) throw std::invalid_argument(std::string(k) + " is an input's plain name");
+               if (!a.contains("period_ns")) a["period_ns"] = rec["clock_period_ns"];
+               if (!(a["period_ns"].toDouble() > 0)) throw std::invalid_argument("period_ns is more than 0");
                QJsonArray liberty;
                for (const auto& f : pdk->liberty) liberty.append(q(flow::platformFile(*pdk, flowDir, f)));
                QJsonArray macros;
@@ -247,7 +261,7 @@ void addDftCommands(Registry& r) {
                for (const auto& [design, n] : runs) {
                    const QJsonObject rec = readJson(root / design / ("run." + std::to_string(n)) / "run.json");
                    QJsonObject o;
-                   for (const char* k : {"run", "flow_run", "design", "state", "error", "fault_coverage", "test_coverage", "patterns"})
+                   for (const char* k : {"run", "flow_run", "design", "state", "error", "kind", "fault_coverage", "test_coverage", "patterns"})
                        if (rec.contains(k)) o[k] = rec[k];
                    out.append(o);
                }
