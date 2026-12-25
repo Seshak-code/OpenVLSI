@@ -494,7 +494,7 @@ void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const Q
             where.push_back(at);
         }
     }
-    const auto choose = [&](int k) {  // the k-th run's point, put in the record
+    const auto choose = [&] {  // the next run's point, put in the record: its place there
         std::lock_guard<std::mutex> one(choosing);
         std::vector<flow::TriedPoint> tried;
         QJsonObject so_far;
@@ -515,7 +515,6 @@ void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const Q
         points.append(QJsonObject{{"values", space[int(chosen.back())]}, {"state", "pending"}});
         rec["points"] = points;
         writeRecord(dir, rec);
-        (void)k;
         return int(points.size()) - 1;
     };
     std::vector<std::thread> workers;
@@ -523,7 +522,7 @@ void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const Q
         workers.emplace_back([&] {
             for (int k; (k = next++) < budget;) {
                 if (cancel && *cancel) return where.empty() ? patch(k, {{"state", "stopped"}}) : void();
-                if (!where.empty()) k = choose(k);
+                if (!where.empty()) k = choose();
                 try {
                     const QJsonObject args = atPoint(a, where.empty() ? space[k].toObject() : [&] { std::lock_guard<std::mutex> one(choosing); return space[int(chosen[size_t(k)])].toObject(); }());
                     RtlFlowConfig cfg = configOf(root, args, tools);

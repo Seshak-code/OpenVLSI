@@ -60,7 +60,7 @@ std::vector<CoverPoint> readCoverage(const std::vector<std::string>& files) {
         const std::string machine = state.what.substr(0, at + 2), name = state.what.substr(at + 2);
         for (const auto& arc : out) {
             if (arc.kind != "fsm_arc" || arc.hits <= 0 || arc.file != state.file || arc.what.rfind(machine, 0) != 0) continue;
-            const std::string change = arc.what.substr(at + 2, arc.what.find('[') - at - 2);
+            const std::string change = arc.what.substr(at + 2, arc.what.find('[', at) - at - 2);  // to its [reset], if it says so
             const size_t to = change.find("->");
             if (to != std::string::npos && (change.substr(0, to) == name || change.substr(to + 2) == name)) state.hits += arc.hits;
         }

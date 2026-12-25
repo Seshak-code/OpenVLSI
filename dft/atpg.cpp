@@ -100,7 +100,9 @@ Circuit readCircuit(const QJsonObject& json, const std::string& top, const std::
     static std::map<std::string, std::unique_ptr<Function>> functions;
     const auto function = [&](const std::string& key, const std::vector<std::string>& names, const std::function<bool(const std::map<std::string, bool>&)>& value) {
         std::lock_guard<std::mutex> lock(compiled);
-        auto& slot = functions[key];
+        std::string whole = key;  // and the pins it is of: one left open is not among them
+        for (const auto& n : names) whole += " " + n;
+        auto& slot = functions[whole];
         if (!slot) {
             if (names.size() > 10) throw std::runtime_error(key + " has " + std::to_string(names.size()) + " inputs: at most 10");
             slot = std::make_unique<Function>(compile(int(names.size()), [&](unsigned bits) {
