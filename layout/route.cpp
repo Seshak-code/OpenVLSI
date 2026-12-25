@@ -319,14 +319,16 @@ struct Router {
             const bool alongX = run.r.x1 - run.r.x0 >= run.r.y1 - run.r.y0;
             const int64_t from = alongX ? run.r.x0 : run.r.y0, to = alongX ? run.r.x1 : run.r.y1, has = widthOn(run.index);
             constexpr int64_t kStretch = 1000;  // each piece of this length by itself
-            for (int64_t at = from; at < to; at += kStretch)
+            for (int64_t at = from, end = from; at < to; at = end) {
+                end = to - at < 2 * kStretch ? to : at + kStretch;  // what is left over goes with the last: a sliver of its own would be too narrow
                 for (int64_t w = width; w > has; w -= 100) {
-                    const int64_t more = (w - has) / 2 / tech.grid * tech.grid, end = std::min(to, at + kStretch);
+                    const int64_t more = (w - has) / 2 / tech.grid * tech.grid;
                     const Piece p{false, run.index, alongX ? Rect{at, run.r.y0 - more, end, run.r.y1 + more} : Rect{run.r.x0 - more, at, run.r.x1 + more, end}, net};
                     if (!fits(p)) continue;
                     made.push_back(p);
                     break;
                 }
+            }
         }
         for (const Spot& s : spots[size_t(net)]) {
             const TechVia& t = tech.vias[size_t(s.via)];
@@ -481,7 +483,7 @@ struct Router {
 RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view, const RouteOptions& options) {
     Router r(tech, options);
     r.step = options.step;
-    const std::vector<NetTerminal> terminals = terminalsOf(ws.library(library), tech, cell, view);
+    const std::vector<NetTerminal> terminals = terminalsOf(ws, library, tech, cell, view);
     if (terminals.empty()) throw std::invalid_argument(cell + "/" + view + " has no terminals to join");
     if (options.top < 0 || options.top >= int(tech.metals.size())) throw std::invalid_argument("no such metal to stay below");
     if (options.step < tech.grid || options.step % tech.grid) throw std::invalid_argument("the step is a multiple of the process's grid, " + std::to_string(tech.grid));

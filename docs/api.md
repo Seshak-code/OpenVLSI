@@ -1609,7 +1609,7 @@ Fills a chip's layout with IHP's metal, Activ and GatPoly fill inside its seal r
 
 ### `layout_generate`
 
-Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route; layout_connectivity tells what remains.
+Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, every other cell the schematic places by its own layout beside them, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route (layout_route); layout_connectivity tells what remains.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

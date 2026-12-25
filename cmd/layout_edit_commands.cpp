@@ -2,6 +2,7 @@
 // rules; a layout generated from its schematic, and how much of it is wired.
 #include "cmd/registry.h"
 #include "layout/connectivity.h"
+#include "layout/flatten.h"
 #include "layout/pcell.h"
 #include "layout/route.h"
 #include "oadb/oadb.h"
@@ -563,7 +564,7 @@ void addLayoutEditCommands(Registry& r) {
                const int64_t w = layout::kGuardRingWidth;
                return QJsonValue(QJsonObject{{"instance", double(id)}, {"box", QJsonArray{double(inner.x0 - w), double(inner.y0 - w), double(inner.x1 + w), double(inner.y1 + w)}}});
            }});
-    r.add({"layout_generate", "Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route; layout_connectivity tells what remains.",
+    r.add({"layout_generate", "Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, every other cell the schematic places by its own layout beside them, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route (layout_route); layout_connectivity tells what remains.",
            object({{"library", kLib}, {"cell", kCell}}, {{"view", kView}, {"schematic", param("string", "the schematic view (default \"schematic\")")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
@@ -578,11 +579,21 @@ void addLayoutEditCommands(Registry& r) {
                struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
                                std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; int rows = 1; };
                std::vector<Device> devices;
+               struct Block { std::string name, lib, cell; std::map<std::string, std::string> nets; layout::Box box; };
+               std::vector<Block> blocks;
                for (const auto& i : sch::instances(l, cell, schematic)) {
                    const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
                    if (!nmos && !pmos && !res && !cap) {
                        if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
-                       throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " (sg13_lv_nmos, sg13_lv_pmos, rsil, rppd, rhigh and cap_cmim, in a flat schematic)");
+                       // Another cell, by its own layout
+                       bool drawn = false;
+                       for (const auto& v : c.workspace.library(i.lib).views(i.cell)) drawn = drawn || (v.name == "layout" && v.type == "layout");
+                       if (!drawn) throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " (sg13_lv_nmos, sg13_lv_pmos, rsil, rppd, rhigh and cap_cmim), and " + i.lib + "/" + i.cell + " has no layout to place");
+                       const auto nets = con.instanceNets.find(i.name);
+                       if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
+                       blocks.push_back({i.name, i.lib, i.cell, nets->second, layout::Hierarchy(c.workspace, i.lib, i.cell, "layout").box()});
+                       if (blocks.back().box.empty()) throw std::invalid_argument("the layout of " + i.lib + "/" + i.cell + " is empty");
+                       continue;
                    }
                    oadb::Library& master = c.workspace.library(i.lib);
                    const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(master.cellProp(i.cell, "params").value_or("{}"))).object();
@@ -599,7 +610,7 @@ void addLayoutEditCommands(Registry& r) {
                    d.g = cap ? layout::capCell(t, d.w, d.len) : res ? layout::resCell(t, i.cell, d.w, d.len) : layout::mosCell(t, pmos, d.w, d.len, d.ng);
                    devices.push_back(std::move(d));
                }
-               if (devices.empty()) throw std::invalid_argument(cell + "/" + schematic + " has no transistors or resistors to draw");
+               if (devices.empty() && blocks.empty()) throw std::invalid_argument(cell + "/" + schematic + " has no transistors or resistors to draw");
                // A matched pair's transistors are one cell, and a mirror's, where the first of them was
                std::vector<std::pair<std::string, std::string>> symmetric;  // drawn as each other's mirror image about one axis
                for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, schematic, "constraints").value_or("[]"))).array()) {
@@ -766,6 +777,28 @@ void addLayoutEditCommands(Registry& r) {
                            if (!seats[upper].empty()) axis = 2 * left[upper] + twiceAxis[upper];
                        }
                    }
+                   // The cells it places, by their own layouts: on shelves to the right of the devices, as wide together as high
+                   if (!blocks.empty()) {
+                       constexpr int64_t kApart = 2000;  // two wells of different nets (NW.b1)
+                       int64_t left0 = devices.empty() ? 0 : axis ? *axis + kMargin + kApart : std::max(x[0], x[1]) + kApart, widest = 0, atX = left0, atY = 0, shelf = 0;
+                       if (axis) left0 = atX = left0 + 1200;  // past the pins there
+                       double area = 0;
+                       for (const Block& b : blocks) area += (b.box.x1 - b.box.x0 + kApart) * (b.box.y1 - b.box.y0 + kApart), widest = std::max(widest, int64_t(std::ceil(b.box.x1 - b.box.x0)));
+                       const int64_t wide = std::max(widest, int64_t(1.2 * std::sqrt(area)));
+                       for (const Block& b : blocks) {
+                           const int64_t w = int64_t(std::ceil((b.box.x1 - b.box.x0) / double(t.grid))) * t.grid, h = int64_t(std::ceil((b.box.y1 - b.box.y0) / double(t.grid))) * t.grid;
+                           if (atX > left0 && atX + w > left0 + wide) atX = left0, atY += shelf + kApart, shelf = 0;
+                           oadb::LayoutInstance i;
+                           if (b.lib != libName) i.lib = b.lib;
+                           i.cell = b.cell;
+                           i.at = {atX - int64_t(std::floor(b.box.x0 / double(t.grid))) * t.grid, atY - int64_t(std::floor(b.box.y0 / double(t.grid))) * t.grid};
+                           const int64_t id = l.addLayoutInstance(cell, view, i);
+                           QJsonObject nets;
+                           for (const auto& [pin, net] : b.nets) nets[q(pin)] = q(net);
+                           placedNets[QString::number(id)] = QJsonObject{{"instance", q(b.name)}, {"nets", nets}};
+                           atX += w + kApart, shelf = std::max(shelf, h);
+                       }
+                   }
                    // One well across the p row: the devices share their tie (LU.a)
                    if (nwellX0 < nwellX1) l.addLayoutShape(cell, view, layout::rectShape({31, 0}, {nwellX0, nwellY0, nwellX1, nwellY1}));
                    // A pin for each schematic pin, in a column to the left of the rows; in a symmetric layout, those of two nets that mirror each other across from one another, each on its device's side
@@ -810,7 +843,7 @@ void addLayoutEditCommands(Registry& r) {
                    if (axis) connected["twice_axis"] = double(*axis);
                    l.setProp(cell, view, "connectivity", QJsonDocument(connected).toJson(QJsonDocument::Compact).toStdString());
                });
-               return QJsonValue(QJsonObject{{"devices", (int)devices.size()}, {"pins", pinCount}, {"instances", placedNets.size()}});
+               return QJsonValue(QJsonObject{{"devices", (int)devices.size()}, {"cells", (int)blocks.size()}, {"pins", pinCount}, {"instances", placedNets.size()}});
            }});
     r.add({"layout_route", "Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in "
                            "another's way (one undo step). In a layout generated about an axis, two nets whose devices mirror each other's get wires that do too (mirrors names the other). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.",

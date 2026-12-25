@@ -15,7 +15,7 @@ std::vector<size_t> joinedMetal(const Tech& tech, const std::vector<Metal>& meta
 
 struct NetTerminal { std::string net; int metal; Rect r; bool pin = false; };  // what a net must reach; pin: the cell's own, by its label
 // The rectangles that the view's instances and pins declare, by the nets layout_generate recorded
-std::vector<NetTerminal> terminalsOf(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view);
+std::vector<NetTerminal> terminalsOf(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view);
 
 struct NetStatus {
     std::string name;

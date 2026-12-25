@@ -134,27 +134,9 @@ bool ConnectivityReport::clean() const {
     return std::all_of(nets.begin(), nets.end(), [](const NetStatus& n) { return n.groups <= 1; });
 }
 
-std::vector<NetTerminal> terminalsOf(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view) {
-    const auto prop = lib.prop(cell, view, "connectivity");
-    if (!prop) throw std::runtime_error(cell + "/" + view + " has no connectivity: it was not generated from a schematic (layout_generate)");
-    const QJsonObject con = QJsonDocument::fromJson(QByteArray::fromStdString(*prop)).object();
-    std::vector<NetTerminal> terminals;
-    const QJsonObject instanceNets = con["instances"].toObject();
-    for (const auto& i : lib.layoutInstances(cell, view)) {
-        const QJsonObject entry = instanceNets[QString::number(i.id)].toObject();
-        if (entry.isEmpty()) continue;  // placed by hand: nothing the schematic says about it
-        const auto declared = lib.prop(i.cell, i.view.empty() ? "layout" : i.view, "terminals");
-        if (!declared) throw std::runtime_error("master " + i.cell + " declares no terminals");
-        const QJsonObject masterTerminals = QJsonDocument::fromJson(QByteArray::fromStdString(*declared)).object();
-        const QJsonObject nets = entry["nets"].toObject();
-        for (auto it = nets.begin(); it != nets.end(); ++it)
-            for (const auto& v : masterTerminals[it.key()].toArray()) {
-                const QJsonArray a = v.toArray();
-                terminals.push_back({it.value().toString().toStdString(),
-                                     a[0].toInt(), placed(i, {(int64_t)a[1].toDouble(), (int64_t)a[2].toDouble(), (int64_t)a[3].toDouble(), (int64_t)a[4].toDouble()})});
-            }
-    }
-    // A pin is a label on a metal's pin rectangle, read here rather than recorded: pins move
+// A layout's pins: labels on a metal's pin rectangles, read rather than recorded, as pins move. All of a net's that has several
+static std::vector<NetTerminal> pinsOf(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view) {
+    std::vector<NetTerminal> out;
     std::map<int, int> metalOfLayer;
     for (size_t m = 0; m < tech.metals.size(); ++m) metalOfLayer[tech.metals[m].layer] = (int)m;
     const std::vector<oadb::LayoutShape> shapes = lib.layoutShapes(cell, view);
@@ -166,16 +148,48 @@ std::vector<NetTerminal> terminalsOf(oadb::Library& lib, const Tech& tech, const
             if (s.kind == "text" || s.layer != label.layer || s.datatype != tech.pinDatatype) continue;
             const Rect r = boundsOf(s.points);
             if (at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1) {
-                terminals.push_back({label.text, metal->second, r, true});
+                out.push_back({label.text, metal->second, r, true});
                 break;
             }
         }
     }
+    return out;
+}
+
+std::vector<NetTerminal> terminalsOf(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view) {
+    oadb::Library& lib = ws.library(library);
+    const auto prop = lib.prop(cell, view, "connectivity");
+    if (!prop) throw std::runtime_error(cell + "/" + view + " has no connectivity: it was not generated from a schematic (layout_generate)");
+    const QJsonObject con = QJsonDocument::fromJson(QByteArray::fromStdString(*prop)).object();
+    std::vector<NetTerminal> terminals;
+    const QJsonObject instanceNets = con["instances"].toObject();
+    for (const auto& i : lib.layoutInstances(cell, view)) {
+        const QJsonObject entry = instanceNets[QString::number(i.id)].toObject();
+        if (entry.isEmpty()) continue;  // placed by hand: nothing the schematic says about it
+        oadb::Library& of = i.lib.empty() ? lib : ws.library(i.lib);
+        const std::string master = i.view.empty() ? "layout" : i.view;
+        const auto declared = of.prop(i.cell, master, "terminals");  // a generated device's; a cell's own are its pins
+        const QJsonObject masterTerminals = QJsonDocument::fromJson(QByteArray::fromStdString(declared.value_or("{}"))).object();
+        const std::vector<NetTerminal> pins = declared ? std::vector<NetTerminal>{} : pinsOf(of, tech, i.cell, master);
+        const QJsonObject nets = entry["nets"].toObject();
+        for (auto it = nets.begin(); it != nets.end(); ++it) {
+            const std::string net = it.value().toString().toStdString();
+            for (const auto& v : masterTerminals[it.key()].toArray()) {
+                const QJsonArray a = v.toArray();
+                terminals.push_back({net, a[0].toInt(), placed(i, {(int64_t)a[1].toDouble(), (int64_t)a[2].toDouble(), (int64_t)a[3].toDouble(), (int64_t)a[4].toDouble()})});
+            }
+            bool found = declared.has_value();
+            for (const NetTerminal& p : pins)
+                if (p.net == it.key().toStdString()) terminals.push_back({net, p.metal, placed(i, p.r)}), found = true;
+            if (!found) throw std::runtime_error("the layout of " + i.cell + " has no pin " + it.key().toStdString() + " (a label on a metal's pin rectangle)");
+        }
+    }
+    for (const NetTerminal& p : pinsOf(lib, tech, cell, view)) terminals.push_back(p);
     return terminals;
 }
 
 ConnectivityReport checkConnectivity(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view) {
-    const std::vector<NetTerminal> terminals = terminalsOf(ws.library(library), tech, cell, view);
+    const std::vector<NetTerminal> terminals = terminalsOf(ws, library, tech, cell, view);
     // Joined through any metal: the view's own wiring, and what is inside the cells it places
     std::vector<Metal> metal = metalOf(ws, tech, library, cell, view);
     const size_t drawn = metal.size(), nt = terminals.size();

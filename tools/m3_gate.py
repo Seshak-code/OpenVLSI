@@ -924,6 +924,21 @@ def step_route(m, a, work):
     (g0, u0, p0), (g1, u1, p1) = seen["schematic"], seen["laidout"]
     check(g0 > 40 and abs(g1 - g0) < 3 and 0.85 < u1 / u0 < 1 and p0 - 10 < p1 < p0, f"as laid out it still amplifies: {g1:.1f} dB, {u1:.1f} MHz and {p1:.0f} degrees of margin, where the schematic has {g0:.1f}, {u0:.1f} and {p0:.0f}")
 
+    # A cell of cells: the op-amp twice, one after the other, and their bias resistors
+    top = dict(library="design", cell="cascade")
+    m("cell_create", **top)
+    m("view_create", **top, view="schematic", type="schematic")
+    for k, pin in enumerate(("vin", "vout", "vdd", "vss")):
+        m("pin_add", **top, view="schematic", name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    for k, (first, last) in enumerate((("vin", "mid"), ("mid", "vout"))):
+        place(m, "design", "cascade", f"I{k + 1}", "design", "miller", 2000 * k, 0, {"inp": first, "inn": last, "ibias": f"b{k + 1}", "out": last, "vdd": "vdd", "vss": "vss"})
+        place(m, "design", "cascade", f"R{k + 1}", "sg13g2", "rhigh", 1000 * k, -1500, {"PLUS": "vdd", "MINUS": f"b{k + 1}", "B": "vss"}, {"w": "0.5u", "l": "20u"})
+    made = m("layout_generate", **top)
+    r = m("layout_route", **top, widths_um={"vdd": 1, "vss": 1})
+    drc, lvs = m("verify_drc", **top), m("verify_lvs", **top)
+    check(made["cells"] == 2 and made["devices"] == 2 and r["clean"] and drc.get("clean") is True and lvs.get("matched") is True,
+          f"two of that op-amp and their bias, placed by their layouts and joined at their pins: DRC clean, LVS matched level by level {r['failed']} {drc.get('error', '')} {lvs.get('error', '')}")
+
     # A differential amplifier about one axis: its two inputs' wires mirror each other's, and its two outputs', pins and all
     two = dict(library="design", cell="diffamp")
     m("cell_create", **two)
