@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QTimer>
 #include <QTreeWidget>
@@ -29,13 +30,18 @@ VerifyPanel::VerifyPanel(Session& session, Actions actions, QWidget* parent) : Q
     drc->setProperty("api", "verify_drc");
     lvs->setProperty("api", "verify_lvs");
     auto* extract = new QPushButton("Extract", this);
-    extract->setToolTip("The selected LVS run's layout as an extracted view of its cell: its transistors as drawn, and its wiring's capacitance");
+    extract->setToolTip("The selected LVS run's layout as an extracted view of its cell: its transistors as drawn, and its wiring's capacitance, or its resistance too");
     extract->setProperty("api", "verify_extract");
-    connect(extract, &QPushButton::clicked, this, [this] {
-        const QString run = tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
-        if (run.isEmpty()) details_->setText("Select an LVS run that matched, then Extract.");
-        else this->extract(run);
-    });
+    auto* how = new QMenu(extract);
+    for (const bool resistance : {false, true}) {
+        QAction* act = how->addAction(resistance ? "Capacitance and Resistance" : "Capacitance", this, [this, resistance] {
+            const QString run = tree_->currentItem() ? tree_->currentItem()->data(0, Qt::UserRole).toString() : QString();
+            if (run.isEmpty()) details_->setText("Select an LVS run that matched, then Extract.");
+            else this->extract(run, resistance);
+        });
+        act->setProperty("api", "verify_extract");
+    }
+    extract->setMenu(how);
     row->addWidget(drc);
     row->addWidget(lvs);
     row->addWidget(extract);
@@ -133,8 +139,8 @@ void VerifyPanel::refresh() {
     }
 }
 
-bool VerifyPanel::extract(const QString& run) {
-    const cmd::Result r = session_.call("verify_extract", {{"run", run}});
+bool VerifyPanel::extract(const QString& run, bool resistance) {
+    const cmd::Result r = session_.call("verify_extract", {{"run", run}, {"resistance", resistance}});
     if (!r.ok) {
         details_->setText(r.error);
         return false;
@@ -142,10 +148,10 @@ bool VerifyPanel::extract(const QString& run) {
     const QJsonObject o = r.value.toObject();
     QStringList nets;
     for (const auto& n : o["nets"].toArray()) nets << QString("%1 %2 fF").arg(n.toObject()["name"].toString()).arg(n.toObject()["c_ff"].toDouble(), 0, 'f', 3);
-    details_->setText(QString("Extracted to %1/%2/%3: %4 transistors as drawn, %5 fF of wiring on %6 (to ground; no wire resistance or coupling yet).\n%7.\n"
+    details_->setText(QString("Extracted to %1/%2/%3: %4 transistors as drawn, %5 fF of wiring on %6, to ground, and %8.\n%7.\n"
                               "To simulate it, put %3 first in a config view's viewList.")
                           .arg(o["library"].toString(), o["cell"].toString(), o["view"].toString()).arg(o["devices"].toInt()).arg(o["total_ff"].toDouble(), 0, 'f', 3)
-                          .arg(QJsonDocument(o["metals"].toArray()).toVariant().toStringList().join(", "), nets.join(", ")));
+                          .arg(QJsonDocument(o["metals"].toArray()).toVariant().toStringList().join(", "), nets.join(", "), resistance ? QString("%1 resistors along the wires").arg(o["resistors"].toInt()) : QString("no wire resistance")));
     return true;
 }
 

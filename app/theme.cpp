@@ -111,6 +111,7 @@ QPushButton:hover { border-color: @muted; }
 QPushButton:pressed { background: @line; }
 QPushButton:default { background: @via; color: @viaInk; border-color: @via; }
 QPushButton:focus { border-color: @via; }
+QPushButton::menu-indicator { subcontrol-origin: padding; subcontrol-position: right center; right: 6px; }
 QTableWidget, QTableView, QListWidget, QTreeWidget, QTreeView {
     background: @field; alternate-background-color: @panel; color: @ink; border: none; gridline-color: @line;
     selection-background-color: @via; selection-color: @viaInk; outline: 0; }

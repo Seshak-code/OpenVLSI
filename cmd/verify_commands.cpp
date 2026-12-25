@@ -678,10 +678,14 @@ int ercViolations(const std::string& lvsdb) { return ercCheck(lvsdb, {})["total"
 // A layout's own netlist, read from a matched LVS: its devices as LVS measured them, on the schematic's net names, and each
 // net's wiring by metal: area and perimeter.
 // Hierarchy: each cell is extracted on its own; a parent's view holds its own wiring and a line per cell it places.
-// ponytail: metals only, each net's capacitance to ground from the tech LEF's area and edge values: no wire
-// resistance, no coupling, no shielding by the metal below. A field solver's rule deck per process is the upgrade.
+// With resistance, each net is also a network: a diffusion or a gate is a node, each contact its own resistor from there to the first metal (but a
+// poly resistor's and a plate's, which their models have), the metals
+// and vias what KLayout's extractor makes of them, and the net's capacitance lies along its wires. A cell placed below is a node a pin: its own
+// extraction holds what is inside.
+// ponytail: each net's capacitance to ground from the tech LEF's area and edge values: no coupling, no shielding by the metal below; diffusion, gate
+// and well have no resistance. A field solver's rule deck per process is the upgrade.
 const char* kExtractScript = R"PY(
-import json, pya
+import json, math, pya
 lvs = pya.LayoutVsSchematic()
 lvs.read(lvsdb)
 ly, top, x = lvs.internal_layout(), lvs.internal_top_cell(), lvs.xref()
@@ -690,7 +694,8 @@ src = pya.Layout()
 src.read(gds)
 # Which of LVS's layers holds each metal's wiring: those whose shapes are the drawn metal's (its deck does not name them)
 metals = []
-for m in json.load(open(layers)):
+process = json.load(open(layers))
+for m in process["metals"]:
     at = src.find_layer(m["layer"], m["datatype"])
     drawn = pya.Region(src.top_cell().begin_shapes_rec(at)).merged() if at is not None else pya.Region()
     if drawn.is_empty():
@@ -719,6 +724,216 @@ def own(net, layer, i):
             region -= lvs.shapes_of_net(inner, layer, True).transformed(sc.trans.to_itrans(dbu))
     return region
 names, nets = {}, []
+if process["resistance"]:
+    def layer(k):
+        at = src.find_layer(process[k]["layer"], 0) if k in process else None
+        return pya.Region(src.top_cell().begin_shapes_rec(at)).merged() if at is not None else pya.Region()
+    poly, plate = layer("poly"), layer("plate")
+    areas = {"poly": poly, "diffusion": layer("diffusion") - poly, "plate": plate}
+    of_name = {m["name"]: k for k, (m, found) in enumerate(metals)}
+    stack = pya.RExtractorTech()
+    for k, (m, found) in enumerate(metals):
+        c = pya.RExtractorTechConductor()
+        c.layer, c.resistance, c.algorithm = k, m["ohm_sq"], pya.RExtractorTechConductor.SquareCounting
+        stack.add_conductor(c)
+    cuts = {}
+    for j, v in enumerate(process["cuts"]):
+        shapes = src.find_layer(v["layer"], 0)
+        if v["lower"] in of_name and v["upper"] in of_name and shapes is not None:
+            t = pya.RExtractorTechVia()
+            t.bottom_conductor, t.cut_layer, t.top_conductor, t.resistance = of_name[v["lower"]], 100 + j, of_name[v["upper"]], v["ohm"] * v["area_um2"]
+            stack.add_via(t)
+            cuts[100 + j] = (of_name[v["lower"]], pya.Region(src.top_cell().begin_shapes_rec(shapes)).merged())
+    # Every finger of a device: LVS joins them into one, and names the shapes of the first only
+    ends = {}  # net's cluster -> [(device, terminal, shape, whether its model has its contacts: a poly resistor's and a plate's do)]
+    for d in lvs.netlist().circuit_by_name(top.name).each_device():
+        for t in d.device_class().terminal_definitions():
+            net = d.net_for_terminal(t.id())
+            if net is None:
+                continue
+            for i in lvs.shapes_of_terminal(d.terminal_ref(t.id())):
+                for a, at in [(d.device_abstract, pya.DCplxTrans())] + [(r.device_abstract, r.trans) for r in d.each_combined_abstract()]:
+                    part = pya.Region(ly.cell(a.cell_index()).begin_shapes_rec(i)).transformed((d.trans * at).to_itrans(dbu)).merged()
+                    for p in part.each():
+                        inside = p.decompose_convex()[0].bbox().center()
+                        on = lvs.probe_net(lvs.layer_by_index(i), inside)
+                        if on and on.cluster_id == net.cluster_id:
+                            ends.setdefault(net.cluster_id, []).append((d.expanded_name(), t.name, p, not d.device_class().has_parameter("W")))
+    device_nodes, cell_nodes = {}, {}
+
+    def network(f, g, wiring, per):
+        """Net f as resistors and capacitors between nodes: the net's name, and the name and a number"""
+        parent = {}
+        def root(a):
+            parent.setdefault(a, a)
+            while parent[a] != a:
+                a = parent[a]
+            return a
+        def join(a, b):
+            parent[root(a)] = root(b)
+        geometry, inner, plates = {}, {}, {}  # by metal; the shapes of placed cells and of plates, with their nodes
+        for k in wiring:
+            geometry[k] = pya.Region()
+            for i in metals[k][1]:
+                geometry[k] += lvs.shapes_of_net(f, lvs.layer_by_index(i), True)
+            geometry[k].merge()
+        cells = pya.Region()
+        for sp in f.each_subcircuit_pin():
+            sc = sp.subcircuit()
+            node = ("cell", sc.expanded_name(), sc.circuit_ref().pin_by_id(sp.pin_id()).name())
+            root(node)
+            below = sc.circuit_ref().net_for_pin(sp.pin_id())
+            for k in geometry:
+                r = pya.Region()
+                for i in metals[k][1]:
+                    r += lvs.shapes_of_net(below, lvs.layer_by_index(i), True).transformed(sc.trans.to_itrans(dbu)) if below else pya.Region()
+                inner.setdefault(k, []).extend((p, node) for p in r.merged().each())
+                if k == 0:
+                    cells += r
+        resistors, contacts = [], []
+        # where contacts land
+        def area_under(shape):
+            for kind, region in areas.items():
+                for p in region.interacting(pya.Region(shape)).each():
+                    if not (pya.Region(p) & pya.Region(shape)).is_empty():
+                        return (kind, p.bbox().left, p.bbox().bottom, p.bbox().right, p.bbox().top, p.area())
+            return None
+        landed = set()
+        within = {area_under(p) for device, terminal, p, own in ends.get(f.cluster_id, []) if own}
+        for what, metal in (("contact", 0), ("plate_cut", of_name.get("TopMetal1"))):
+            if what not in process or metal not in geometry:
+                continue
+            for p in layer(what).interacting(geometry[metal]).each():
+                if what == "contact" and not (pya.Region(p) & cells).is_empty():
+                    continue  # inside a placed cell
+                node, at = area_under(p), ("contact", what, len(contacts))
+                if node is None:
+                    continue
+                landed.add(node)
+                contacts.append((metal, p, at))
+                if node in within:
+                    join(at, node)
+                else:
+                    resistors.append((at, node, process[what]["ohm"] * process[what]["area_um2"] / (p.area() * dbu * dbu)))
+        # the devices' terminals; one on an area without a contact is a well's, or a diffusion between two transistors
+        well = ("well",)
+        used = set()
+        for device, terminal, p, own in ends.get(f.cluster_id, []):
+            node = ("terminal", device, terminal)
+            if terminal == "mim_btm":  # it is the metal under the plate
+                k = of_name["Metal5"]
+                r = pya.Region(p) & plate
+                contacts.extend((k, x, node) for x in r.each())
+                root(node)
+                continue
+            under = area_under(p)
+            if under in landed:
+                used.add(under)
+                join(node, under)
+            else:
+                join(node, well)
+        for a in landed - used:
+            join(a, well)
+        # the cell's own pin, where its label is
+        pin = ("pin",)
+        labels, is_pin = {}, any(True for _ in f.each_pin())
+        for k in geometry:
+            at = src.find_layer(metals[k][0]["layer"], process["label_datatype"])
+            if at is None:
+                continue
+            for s in src.top_cell().each_shape(at):
+                if s.is_text() and s.text.string.upper() == g.expanded_name().upper():
+                    p = pya.Point(s.text.x, s.text.y)
+                    if not (pya.Region(pya.Box(p.x - 1, p.y - 1, p.x + 1, p.y + 1)) & geometry[k]).is_empty():
+                        labels.setdefault(k, []).append(p)
+        # the wires
+        points = {k: v[:1] for k, v in list(labels.items())[:1]} if is_pin else {}
+        ports, owners = {}, {}
+        for k, p, node in contacts:
+            ports.setdefault(k, []).append(p)
+            owners.setdefault(k, []).append(node)
+        for k, shapes in inner.items():
+            for p, node in shapes:
+                ports.setdefault(k, []).append(p)
+                owners.setdefault(k, []).append(node)
+        weight, broken = {}, False
+        if geometry:
+            geo = dict(geometry)
+            for j, (lower, region) in cuts.items():
+                if lower in geometry:
+                    geo[j] = region.interacting(geometry[lower])
+            made = pya.RNetExtractor(dbu).extract(stack, geo, points, ports)
+            def named(n):
+                if n.type() == pya.RNode.PolygonPort:
+                    return owners[n.layer()][n.port_index()]
+                return pin if n.type() == pya.RNode.VertexPort else ("wire", n.object_id())
+            for e in made.each_element():
+                a, b = named(e.a()), named(e.b())
+                root(a), root(b)
+                if not math.isfinite(e.resistance()):
+                    broken = True  # shapes that meet at a point: nothing flows there
+                    continue
+                if e.resistance() < 1e-3:
+                    join(a, b)
+                    continue
+                resistors.append((a, b, e.resistance()))
+                if e.a().layer() == e.b().layer():  # what this piece of wire holds, by its length and width
+                    p, q = e.a().location().center(), e.b().location().center()
+                    m = metals[e.a().layer()][0]
+                    length = abs(p.x - q.x) + abs(p.y - q.y)
+                    held = length * (length * m["ohm_sq"] / e.resistance() * m["area_ff_um2"] + 2 * m["edge_ff_um"])
+                    for n in (a, b):
+                        weight[n] = weight.get(n, 0) + held / 2
+        for a, b, ohm in resistors:
+            root(a), root(b)
+        # one circuit? What only the well or the substrate joins is joined there
+        def pieces():
+            seen = {}
+            up = {}
+            def top_of(a):
+                up.setdefault(a, a)
+                while up[a] != a:
+                    a = up[a]
+                return a
+            for a in list(parent):
+                top_of(root(a))
+            for a, b, ohm in resistors:
+                up[top_of(root(a))] = top_of(root(b))
+            for a in list(parent):
+                seen.setdefault(top_of(root(a)), []).append(a)
+            return list(seen.values())
+        apart = pieces()
+        if len(apart) > 1:
+            if well not in parent or broken:
+                raise RuntimeError("the wires of net " + g.expanded_name() + " do not join all it connects: it cannot have a resistance")
+            for piece in apart:
+                join(piece[0], well)
+        # names: the pin, or else what a device is on, has the net's own
+        number, count = {}, 0
+        first = pin if pin in parent else next((a for a in parent if a[0] in ("terminal", "cell")), next(iter(parent), None))
+        base = g.expanded_name()
+        if first is not None:
+            number[root(first)] = base
+        def label(a):
+            nonlocal count
+            r = root(a)
+            if r not in number:
+                count += 1
+                number[r] = base + ":" + str(count)
+            return number[r]
+        for a in list(parent):
+            if a[0] == "terminal":
+                device_nodes[(a[1], a[2])] = label(a)
+            elif a[0] == "cell":
+                cell_nodes[(a[1], a[2])] = label(a)
+        kept = [(label(a), label(b), ohm) for a, b, ohm in resistors]
+        kept = [r for r in kept if r[0] != r[1]]
+        total, held = sum(x["c_ff"] for x in per.values()), {}
+        for a, w in weight.items():
+            held[label(a)] = held.get(label(a), 0) + w
+        whole = sum(held.values())
+        capacitors = [[n, total * w / whole] for n, w in held.items()] if whole > 0 else ([[base, total]] if total > 0 else [])
+        return {"resistors": kept, "capacitors": capacitors}
 for n in x.each_net_pair(pair):
     f, g = n.first(), n.second()
     if not f or not g:
@@ -737,6 +952,9 @@ for n in x.each_net_pair(pair):
         per[m["name"]] = {"area_um2": round(area, 6), "perimeter_um": round(edge, 6), "c_ff": c}
         total += c
     nets.append({"name": g.expanded_name(), "layout": f.expanded_name(), "c_ff": total, "layers": per})
+    if process["resistance"]:
+        with_metal = [k for k, (m, found) in enumerate(metals) if any(not lvs.shapes_of_net(f, lvs.layer_by_index(i), True).is_empty() for i in found)]
+        nets[-1].update(network(f, g, with_metal, per))
 devices = []
 for d in x.each_device_pair(pair):
     f, g = d.first(), d.second()
@@ -749,27 +967,39 @@ for d in x.each_device_pair(pair):
         if net is None or net.cluster_id not in names:
             raise RuntimeError("terminal " + t.name + " of " + f.expanded_name() + " is on no net of the schematic")
         terminals[t.name] = names[net.cluster_id]
+        if process["resistance"]:
+            terminals[t.name] = device_nodes[(f.expanded_name(), t.name)]
     devices.append({"layout": f.expanded_name(), "schematic": g.expanded_name(), "class": dc.name, "terminals": terminals,
                     "params": {p.name: f.parameter(p.name) for p in dc.parameter_definitions()}})
-json.dump({"top": top.name, "metals": [m["name"] for m, found in metals], "nets": nets, "devices": devices}, open(out, "w"))
+placed = {}
+if process["resistance"]:
+    for s in x.each_subcircuit_pair(pair):
+        if s.first() and s.second():
+            placed[s.second().expanded_name()] = {pin: node for (name, pin), node in cell_nodes.items() if name == s.first().expanded_name()}
+json.dump({"top": top.name, "placed": placed, "metals": [m["name"] for m, found in metals], "nets": nets, "devices": devices}, open(out, "w"))
 )PY";
 
-// The tech LEF's routing layers with a capacitance: fF per um2 of area and per um of edge (LEF's are pF)
-std::map<std::string, std::pair<double, double>> lefCapacitance(const fs::path& lef) {
+// The tech LEF's layers: a metal's capacitance, fF per um2 of area and per um of edge (LEF's are pF), and its ohms per square; a cut's ohms
+struct LefLayer { double area = 0, edge = 0, ohms = 0; };
+std::map<std::string, LefLayer> lefLayers(const fs::path& lef) {
     std::ifstream in(lef);
     if (!in) throw std::runtime_error("cannot read the process's tech LEF: " + lef.string());
-    std::map<std::string, std::pair<double, double>> out;
+    std::map<std::string, LefLayer> out;
     std::string word, layer;
     double perPf = 1;
     while (in >> word) {
         if (word == "LAYER") in >> layer;
         else if (word == "END") in >> word, layer.clear();
         else if (word == "PICOFARADS") in >> perPf;
-        else if (word == "CPERSQDIST" && !layer.empty()) in >> out[layer].first;
-        else if (word == "EDGECAPACITANCE" && !layer.empty()) in >> out[layer].second;
+        else if (word == "CPERSQDIST" && !layer.empty()) in >> out[layer].area;
+        else if (word == "EDGECAPACITANCE" && !layer.empty()) in >> out[layer].edge;
+        else if (word == "RESISTANCE" && !layer.empty() && in >> word) {
+            if (word == "RPERSQ") in >> word;
+            out[layer].ohms = std::atof(word.c_str());
+        }
     }
     if (!(perPf > 0)) throw std::runtime_error(lef.string() + ": its capacitance unit does not read");
-    for (auto& [name, c] : out) c = {c.first * 1e3 / perPf, c.second * 1e3 / perPf};
+    for (auto& [name, c] : out) c.area *= 1e3 / perPf, c.edge *= 1e3 / perPf;
     return out;
 }
 
@@ -1224,8 +1454,9 @@ void addVerifyCommands(Registry& r) {
     r.add({"verify_extract", "Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the "
                              "sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values "
                              "per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance "
-                             "by metal and the netlist. Capacitance only: no wire resistance or coupling yet.",
-           object({{"run", kRun}}, {{"to", param("string", "the view to write (default \"extracted\")")}}),
+                             "by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... "
+                             "along the wires. No coupling between nets yet.",
+           object({{"run", kRun}}, {{"to", param("string", "the view to write (default \"extracted\")")}, {"resistance", param("boolean", "the wires' resistance too (default false)")}}),
            [](Context& c, const QJsonObject& a) {
                if (!a["run"].toString().contains("/lvs.")) throw std::invalid_argument("not an LVS run: " + s(a, "run"));
                const fs::path dir = runPath(c, a);
@@ -1233,6 +1464,7 @@ void addVerifyCommands(Registry& r) {
                if (rec["state"] != "done" || !rec["matched"].toBool()) throw std::invalid_argument("that LVS did not match: an extraction of it would be another circuit than the schematic");
                const std::string lib = s(rec, "library"), cell = s(rec, "cell"), schematic = rec["schematic"].toString("schematic").toStdString();
                const std::string to = a.contains("to") ? s(a, "to") : "extracted";
+               const bool resistance = a["resistance"].toBool();
                static const QRegularExpression viewName("^[A-Za-z0-9_]+$");
                if (!viewName.match(q(to)).hasMatch()) throw std::invalid_argument("a view's name is letters, digits and _");
                oadb::Library& l = c.workspace.library(lib);
@@ -1243,15 +1475,40 @@ void addVerifyCommands(Registry& r) {
                if (pdk.techLef.empty() || tools.flowDir.empty()) throw std::runtime_error("the process's tech LEF gives the wiring's capacitance, and " + pdk.name + " has none here");
                const layout::Tech* tech = layout::findTech(pdk.tech);
                if (!tech) throw std::runtime_error("process " + pdk.tech + " has no layer table");
-               const auto caps = lefCapacitance(flow::platformFile(pdk, tools.flowDir, pdk.techLef));
+               const auto lef = lefLayers(flow::platformFile(pdk, tools.flowDir, pdk.techLef));
                QJsonArray layers;
                for (const auto& m : tech->metals) {
-                   const auto at = caps.find(m.name);
-                   if (at != caps.end() && (at->second.first > 0 || at->second.second > 0))
-                       layers.append(QJsonObject{{"name", q(m.name)}, {"layer", m.layer}, {"datatype", 0}, {"area_ff_um2", at->second.first}, {"edge_ff_um", at->second.second}});
+                   const auto at = lef.find(m.name);
+                   if (at == lef.end() || !(at->second.area > 0 || at->second.edge > 0)) continue;
+                   if (resistance && !(at->second.ohms > 0)) throw std::runtime_error("the tech LEF gives no resistance for " + m.name);
+                   layers.append(QJsonObject{{"name", q(m.name)}, {"layer", m.layer}, {"datatype", 0}, {"area_ff_um2", at->second.area}, {"edge_ff_um", at->second.edge}, {"ohm_sq", at->second.ohms}});
                }
                if (layers.isEmpty()) throw std::runtime_error("the tech LEF gives no capacitance for any of the process's metals");
-               std::ofstream(dir / "extract.layers.json") << QJsonDocument(layers).toJson().toStdString();
+               QJsonObject process{{"metals", layers}, {"resistance", resistance}, {"label_datatype", tech->textDatatype}};
+               if (resistance) {
+                   const auto drawn = [&](const char* name) {
+                       for (const auto& t : tech->layers)
+                           if (t.name == name) return t.layer;
+                       throw std::runtime_error(pdk.tech + "'s layer table has no " + std::string(name));
+                   };
+                   const auto cut = [&](const std::string& name, int layer, double um2) {
+                       const auto at = lef.find(name);
+                       if (at == lef.end() || !(at->second.ohms > 0)) throw std::runtime_error("the tech LEF gives no resistance for " + name);
+                       return QJsonObject{{"layer", layer}, {"ohm", at->second.ohms}, {"area_um2", um2}};
+                   };
+                   QJsonArray cuts;
+                   for (const auto& v : tech->vias) {
+                       const double side = double(v.cut) * tech->metersPerDbu * 1e6;
+                       QJsonObject o = cut(v.name, v.cutLayer, side * side);
+                       o["lower"] = q(tech->metals[size_t(v.lower)].name), o["upper"] = q(tech->metals[size_t(v.upper)].name);
+                       cuts.append(o);
+                   }
+                   process["cuts"] = cuts;
+                   for (const auto& [key, name] : {std::pair{"poly", "GatPoly"}, {"diffusion", "Activ"}, {"plate", "MIM"}}) process[key] = QJsonObject{{"layer", drawn(name)}};
+                   process["contact"] = cut("Cont", drawn("Cont"), 0.16 * 0.16);     // Cnt.a
+                   process["plate_cut"] = cut("TopVia1", drawn("Vmim"), 0.42 * 0.42);  // the MIM's cuts are TopVia1's in all but name
+               }
+               std::ofstream(dir / "extract.layers.json") << QJsonDocument(process).toJson().toStdString();
                const QJsonObject found = klayoutJson(kExtractScript, dir / "extract.py", dir / "extract.json",
                                                      {"lvsdb=" + (dir / "report.lvsdb").string(), "gds=" + (dir / "layout.gds").string(), "layers=" + (dir / "extract.layers.json").string()});
 
@@ -1268,10 +1525,11 @@ void addVerifyCommands(Registry& r) {
                    if (!n.name.empty() && n.name.back() == '!') throw std::invalid_argument("the schematic has the global net " + n.name + ": a cell with global nets is not extracted yet");
                    netNamed[upper(n.name)] = n.name;
                }
-               const auto net = [&](const QString& name) {
-                   const auto at = netNamed.find(upper(name.toStdString()));
-                   if (at == netNamed.end()) throw std::runtime_error("LVS names net " + name.toStdString() + ", which the schematic does not have");
-                   return at->second;
+               const auto net = [&](const QString& name) {  // or a node of its wiring: the net's name, a colon and a number
+                   const std::string text = name.toStdString(), base = text.substr(0, text.rfind(':'));
+                   const auto at = netNamed.find(upper(base));
+                   if (at == netNamed.end()) throw std::runtime_error("LVS names net " + base + ", which the schematic does not have");
+                   return at->second + text.substr(base.size());
                };
                std::map<std::string, oadb::Instance> instanceNamed;
                if (fromCdl) {
@@ -1366,10 +1624,15 @@ void addVerifyCommands(Registry& r) {
                    const auto own = con.instanceNets.find(i.name);
                    if (own == con.instanceNets.end()) throw std::runtime_error(i.name + " has no connections");
                    body << (i.name.rfind('X', 0) == 0 || i.name.rfind('x', 0) == 0 ? i.name : "X" + i.name);
+                   std::map<std::string, std::string> nodes;  // with resistance: where on its net each pin is
+                   for (const QJsonObject placed = found["placed"].toObject(); const auto& key : placed.keys())
+                       if (upper(key.toStdString()) == upper(i.name))
+                           for (const QJsonObject pins = placed[key].toObject(); const auto& pin : pins.keys()) nodes[upper(pin.toStdString())] = net(pins[pin].toString());
                    for (const auto& p : ports) {
                        const auto n = own->second.find(p);
                        if (n == own->second.end()) throw std::runtime_error(i.name + " has no net on " + p);
-                       body << " " << n->second;
+                       if (resistance && !nodes.count(upper(p))) throw std::runtime_error("the layout has no wiring at " + i.name + "'s " + p);
+                       body << " " << (resistance ? nodes.at(upper(p)) : n->second);
                    }
                    body << " " << i.cell << "\n";
                    const QJsonObject where{{"library", q(i.lib)}, {"cell", q(i.cell)}};
@@ -1377,19 +1640,29 @@ void addVerifyCommands(Registry& r) {
                }
                QJsonArray nets;
                double total = 0;
-               int index = 0;
+               int index = 0, resistors = 0;
                for (const auto& nv : found["nets"].toArray()) {
                    QJsonObject n = nv.toObject();
                    n["name"] = q(net(n["name"].toString()));
                    const double ff = n["c_ff"].toDouble();
-                   if (ff > 0) body << "Cpar" << ++index << " " << s(n, "name") << " 0 " << number(ff, "f") << "\n";
+                   if (resistance) {
+                       for (const auto& v : n["capacitors"].toArray())
+                           if (v.toArray()[1].toDouble() > 0) body << "Cpar" << ++index << " " << net(v.toArray()[0].toString()) << " 0 " << number(v.toArray()[1].toDouble(), "f") << "\n";
+                       for (const auto& v : n["resistors"].toArray())
+                           body << "Rpar" << ++resistors << " " << net(v.toArray()[0].toString()) << " " << net(v.toArray()[1].toString()) << " " << number(v.toArray()[2].toDouble(), "") << "\n";
+                       const qsizetype count = n["resistors"].toArray().size();
+                       n["resistors"] = count;
+                       n.remove("capacitors");
+                   } else if (ff > 0) {
+                       body << "Cpar" << ++index << " " << s(n, "name") << " 0 " << number(ff, "f") << "\n";
+                   }
                    total += ff;
                    nets.append(n);
                }
                QJsonArray ports;
                for (const auto& p : sch::pins(l, cell, fromCdl ? "symbol" : schematic)) ports.append(q(p.name));
-               const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"total_ff", total}, {"nets", nets},
-                                         {"method", "capacitance to ground per metal, area and edge, from the tech LEF"}};
+               const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"total_ff", total}, {"resistors", resistors}, {"nets", nets},
+                                         {"method", resistance ? "resistance of contacts, wires and vias, and capacitance to ground per metal along the wires, from the tech LEF" : "capacitance to ground per metal, area and edge, from the tech LEF"}};
                l.change("extract " + cell, [&] {
                    for (const auto& v : l.views(cell))
                        if (v.name == to) l.deleteView(cell, to);

@@ -43,8 +43,9 @@ lib_characterize -library sg13g2_stdcell -cell sg13g2_nand2_1 -view extracted -w
 
 Leakage per input state, each edge's energy (also of the edges that move no output) and the pins' capacitance come with it. A flip-flop, with scan or
 without, or a latch (as its reference Liberty's `ff` or `latch` group says) also gets its setup, hold, recovery and removal: the closest offset at
-which its output is at most 10 % slower; and the shortest pulse its clock, clear and preset work with. That takes from two minutes to ten. Clock gates and
-flip-flops with an enable are refused for now. Give `slews` and `loads` for other indices, `predriver ramp` for a linear input.
+which its output is at most 10 % slower; and the shortest pulse its clock, clear and preset work with. That takes from two minutes to ten.
+A clock gate that rests low is characterized too, with a scan enable or without. While it holds the clock off it must let no glitch through, and for its hold time
+the latch inside may move by 15 % of the supply at most: its output would say nothing until the latch had already flipped. Flip-flops with an enable are refused for now. Give `slews` and `loads` for other indices, `predriver ramp` for a linear input.
 
 From the menu, a characterization runs in the background: **Jobs** shows its stages, and stops it. From a script, `-wait false` does the same, and
 `lib_characterize_result` returns the result once it is done.
@@ -167,7 +168,7 @@ From a run's tab:
   - `ocv`: on-chip variation, as `{"slow": {"early": 0.95, "late": 1.05}}`: how much faster and slower than nominal the two paths of a check may be.
   - `variation`: the same from what the process says instead of a factor: 3 holds every path to its mean delay and three of its standard deviations. Each cell's spread comes from the mismatch of its own transistors, and the
     spreads along a path add as squares, so a long path is not charged for every cell being slow at once. First run **Tools > Characterize Variation…** (`lib_variation`) with the run: about half a minute a gate and four
-    a flip-flop, once per cell and corner. Clock gates, clear and preset, and setup and hold themselves have no spread in it. A path's spread is within about 15 % of random samples of its transistors, on the low side
+    a flip-flop, once per cell and corner. Clear and preset, and setup and hold themselves, have no spread in it. A path's spread is within about 15 % of random samples of its transistors, on the low side
     where edges are slow: OpenSTA takes a cell's delay and the edge it passes on for independent.
   - `crosstalk`: counts what neighbouring wires do. A wire is slower while its neighbours switch the other way, and quicker while they switch with it; only neighbours that can switch at the same time count. The summary says what they cost each corner. It also counts the quiet nets they may bump past `noise_limit` of the supply: a screen that reads high (by half, against the transistors), so a net it names is one to look at, not a failure, and it leaves the verdict alone.
   - **Analyze** runs the last setup again.
@@ -260,7 +261,11 @@ Every LVS also checks the electrical rules (ERC) on both netlists, because a mis
 
 A layout may place other cells, from any library; LVS then compares it with its schematic level by level (each schematic cell a subcircuit), and says which cell differs. A cell below the top takes its supplies through its pins, as its layout does: a global net (`vdd!`) is the top's alone.
 
-**Extract**, with an LVS run that matched selected, writes the layout's own netlist as an `extracted` view of the cell (`verify_extract`): its transistors at the sizes and diffusion areas LVS measured, on the schematic's net names, and a capacitor to ground on every net for its wiring, from the process's own area and edge values per metal. To simulate the layout in place of the schematic, give the test bench a config view (right-click the cell, **Create view…**, type `config`) and open it: the **hierarchy editor**. It offers the cell's schematic as the top; set the view list to `extracted schematic spice` and **Apply**. The table lists every cell the hierarchy places with the view it gets; **Bind to** puts one cell on a view of its own ahead of the list, and **Netlist** shows what the config simulates. Run that view (`simulate`, or as an ADE test's design). An extracted view opens too, read only: each net's capacitance by metal, and its netlist. It is capacitance only: no wire resistance or coupling yet. A hierarchy is extracted cell by cell: extract each cell from its own LVS run; a parent's view holds its own wiring and its subcells, each of which the config resolves to its own extraction if it has one.
+**Extract > Capacitance**, with an LVS run that matched selected, writes the layout's own netlist as an `extracted` view of the cell (`verify_extract`): its transistors at the sizes and diffusion areas LVS measured, on the schematic's net names, and a capacitor to ground on every net for its wiring, from the process's own area and edge values per metal. To simulate the layout in place of the schematic, give the test bench a config view (right-click the cell, **Create view…**, type `config`) and open it: the **hierarchy editor**. It offers the cell's schematic as the top; set the view list to `extracted schematic spice` and **Apply**. The table lists every cell the hierarchy places with the view it gets; **Bind to** puts one cell on a view of its own ahead of the list, and **Netlist** shows what the config simulates. Run that view (`simulate`, or as an ADE test's design). An extracted view opens too, read only: each net's capacitance by metal, and its netlist. A hierarchy is extracted cell by cell: extract each cell from its own LVS run; a parent's view holds its own wiring and its subcells, each of which the config resolves to its own extraction if it has one.
+
+**Extract > Capacitance and Resistance** (`-resistance true`) also gives the wires their resistance: 22 ohm for every contact of a transistor, the metals by their squares, and each via. A net then has several nodes: `out` at its pin, `out:1`, `out:2` along the wires,
+with the net's capacitance spread between them. The contacts of poly resistors and capacitors are not added, as their models have them. A cell placed below keeps its own: extract it too. A hand-drawn cell takes a second; a block the size of gcd, mostly its power grid, a minute and a half. Coupling
+between nets is not extracted yet: all capacitance is to ground.
 
 ## Driving it from outside
 

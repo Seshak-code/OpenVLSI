@@ -2305,11 +2305,11 @@ A formal run's record: its state and, once done, what formal_equivalence or form
 
 ### `lib_characterize`
 
-Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's, latch's or clock gate's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
+| `cell` | string | yes | a gate, flip-flop (scan too), latch or clock gate with a spice property |
 | `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
 | `library` | string | yes | the cell's library (pdk_install_cells) |
 | `loads` | array |  | output loads, pF, instead of the reference's |
@@ -2331,7 +2331,7 @@ A characterization run's result, as lib_characterize returned it when it finishe
 
 ### `lib_variation`
 
-On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as ocv_sigma tables. For the cells a run uses, or those named. Clock gates have none yet.
+On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as ocv_sigma tables. For the cells a run uses, or those named.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -2400,10 +2400,11 @@ The electrical rule check: gates that nothing drives, wells with no tap, bulks o
 
 ### `verify_extract`
 
-Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. Capacitance only: no wire resistance or coupling yet.
+Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. No coupling between nets yet.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `resistance` | boolean |  | the wires' resistance too (default false) |
 | `run` | string | yes | a verification run: <library>_<cell>/drc.N or lvs.N |
 | `to` | string |  | the view to write (default "extracted") |
 

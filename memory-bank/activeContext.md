@@ -16,6 +16,11 @@
   - `flow_floorplan`, `flow_run {die_um, macros}`, a run's Floorplan tab (`floorplan_view`, `floorplan_view_change`). `power_analyze {package}`: the bond wires' R and L.
   - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
     characterization step (its scan-enable check restated).
+  - Clock gates in `lib_characterize` and `lib_variation` (timed as a flip-flop of their enables whose output follows the clock); m7_gate's characterization step. Hold is judged at the latch's own node (15 % of the
+    supply), as IHP's is: by the output alone it sat a picosecond from failing. Not explained: IHP's energy of an enable's edge is twice ours; its leakage is 11 % higher.
+  - `verify_extract {resistance}` (the Verify panel's Extract menu): each net as a network by KLayout's `RNetExtractor`, contacts per transistor finger, a placed cell's pin one node. LVS names the shapes of a joined
+    device's first finger only: the others come from its `each_combined_abstract`. Poly resistors' and MIMs' models have their contacts (IHP's `postsim` takes them out for an extraction that has them). m3_gate.
+  - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.
   - `netlist_import` (CDL, SPICE); m7_gate step_import.
