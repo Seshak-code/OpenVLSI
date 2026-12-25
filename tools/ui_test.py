@@ -404,6 +404,71 @@ def run(ov, hands, gpu, work):
     for title in ("Python", "Tcl"):
         hands.press("tab_close", text=title)
 
+    print("A guard ring, a chop, and a proof, by hand", flush=True)
+    ov.cell_create(library="d", cell="ringed")
+    r = dict(library="d", cell="ringed", view="layout")
+    ov.view_create(**r, type="layout")
+    ov.layout_shape_add(**r, layer="Metal2", kind="rect", points=[[2000, 4000], [8000, 5000]])
+    ov.editor_open(**r)
+    ov.layout_view_window(**r, x0=0, y0=0, x1=10, y1=10)
+    objects = lambda: ov.layout_objects_get(**r)  # noqa: E731
+    hands.key("Shift+G")
+    check(ov.ui_state()["modal"] == "" and "select" in ov.layout_view_state(**r)["status"], f"Shift+G with nothing chosen says what to do: {ov.layout_view_state(**r)['status']!r}")
+    hands.click(*hands.at("layout_point", x=5000, y=4500))
+    hands.key("Shift+S")
+    check(ov.ui_state()["modal"] == "layout_chop", f"Shift+S with a rectangle chosen opens Chop's form: {ov.ui_state()['modal']!r}")
+    hands.press("field", text="window")
+    hands.type("[4000, 3000, 5000, 6000]")
+    hands.press("button", text="Run")
+    left = sorted(box(s) for s in objects()["shapes"])
+    check(left == [(2000, 4000, 4000, 5000), (5000, 4000, 8000, 5000)], f"its window typed and Run pressed, the rectangle is in two: {left}")
+    hands.click(*hands.at("layout_point", x=3000, y=4500))
+    hands.menu("Create", "Guard Ring…")
+    check(ov.ui_state()["modal"] == "layout_guard_ring", f"Create > Guard Ring… opens its form: {ov.ui_state()['modal']!r}")
+    hands.press("button", text="Run")
+    rings = [i["cell"] for i in objects()["instances"]]
+    check(ov.ui_state()["modal"] == "" and len(rings) == 1 and rings[0].startswith("guard_ptap_"), f"Run draws the ring around it: {rings}")
+    hands.key("u")
+    check(objects()["instances"] == [], "U takes it away")
+
+    if any(x["name"] == "yosys" and x["found"] for x in ov.flow_tools()):
+        proof = os.path.join(work, "proof.v")
+        with open(proof, "w") as f:
+            f.write("module proof(input clk, input rst, output reg [3:0] n);\n  always @(posedge clk) if (rst) n <= 0; else if (n < 9) n <= n + 1;\n`ifdef FORMAL\n  always @(posedge clk) begin\n"
+                    "    holds: assert (n < 10);\n    breaks: assert (n < 7);\n  end\n`endif\nendmodule\n")
+        ov.rtl_design_set(design="proof", verilog=[proof], top="proof")
+        hands.press("rail", text="rtl")
+        hands.double(*hands.at("tree_item", text="proof.v"))
+        hands.press("button", text="Prove")
+        for _ in range(200):
+            done = [x for x in ov.formal_list() if x["design"] == "proof" and x["state"] != "running"]
+            if done:
+                break
+            time.sleep(0.1)
+        time.sleep(1.5)  # the tab looks once a second
+        verdict = ov.formal_view(run="proof/properties.1")
+        check(ov.ui_state()["active_title"] == "proof properties.1" and verdict == "1 of 2 hold", f"Prove, pressed in the source's tab, opens the proof: {ov.ui_state()['active_title']!r}, {verdict!r}")
+        hands.press("button", text="Show Source")
+        check(ov.ui_state()["active_title"] == "proof.v" and ov.rtl_view_state(file=proof)["line"] == 6, f"and Show Source goes to the assertion that breaks: line {ov.rtl_view_state(file=proof)['line']}")
+        hands.press("rail", text="verify")
+        hands.press("button", text="Prove Properties…")
+        check(ov.ui_state()["modal"] == "formal_prove", f"the Verify stage has a form for it too: {ov.ui_state()['modal']!r}")
+        hands.press("button", text="Cancel")
+        hands.press("rail", text="implement")
+        hands.press("button", text="New run…")
+        for name, text in (("Design", "x1"), ("Top module", "proof"), ("Source path", proof)):
+            hands.press("field", text=name)
+            hands.key("Ctrl+A")
+            hands.type(text)
+        hands.key("Return")
+        hands.press("field", text="Explore")
+        hands.type("PLACE_DENSITY")
+        hands.press("button", text="Run")
+        check("Explore is NAME=value" in ov.ui_locate(kind="field", text="Error").get("text", "") and ov.flow_explore_list() == [], "New run's Explore field says how to write a sweep, and starts nothing it cannot read")
+        hands.press("button", text="Cancel")
+        for title in ("proof properties.1", "proof.v"):
+            hands.press("tab_close", text=title)
+
     print("Jobs", flush=True)
     # a job of another process (this one), as a script's or an agent's is: its directory, its record, its growing log
     job = os.path.join(work, "testing", "watched", "run.1")

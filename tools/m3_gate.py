@@ -124,10 +124,14 @@ def step_sweep(m, a, work):
         m("layout_instance_add", library="sweep", cell="top", master=name, at=[k * 5000, 45000])
     for k, (w, l) in enumerate(((1640, 1640), (2105, 1645), (7000, 7000), (10000, 3000))):
         m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_cap", library="sweep", w=w, l=l), at=[k * 15000, 60000])
+    # A guard ring around each kind of transistor, at its default distance
+    for k, (tie, kind, size) in enumerate((("ptap", "nmos", dict(w=1000, l=130, ng=1)), ("ntap", "pmos", dict(w=2000, l=130, ng=2)), ("ptap", "nmos", dict(w=5000, l=1000, ng=1)))):
+        i = m("layout_instance_add", library="sweep", cell="top", master=m("layout_pcell_mos", library="sweep", type=kind, **size), at=[k * 20000, 90000])
+        m("layout_guard_ring", library="sweep", cell="top", type=tie, instances=[i])
     gds = os.path.join(work, "sweep.gds")
     m("layout_export_gds", library="sweep", cell="top", file=gds)
     total, rules, report = run_drc(a.klayout, a.platform, gds, work, latch_up=False)  # ties are placement's, in the inverter below
-    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors and both ties: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
+    check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties and 3 guarded transistors: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
     check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd or rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
           "a resistor narrower than 500 nm, or of no such kind, is refused")
     check("below the process" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1000, l=100), "a gate below 130 nm is refused")
@@ -286,6 +290,29 @@ def step_inverter(m, a, work):
     check(worse.get("erc_violations") == 0 and m("verify_erc", run=worse["run"])["clean"], f"and neither netlist breaks an electrical rule: {worse.get('erc_violations', worse.get('erc_error'))}")
     m("edit_undo", library="design")
     check(m("verify_drc", library="design", cell="inv")["clean"], "undo makes it clean again")
+
+    print("A guard ring around it, and a chop", flush=True)
+    lib = dict(library="design", cell="inv")
+    objects = m("layout_objects_get", **lib)
+    text = next(s for s in objects["shapes"] if s["kind"] == "text" and s["text"] == "vss")
+    tx, ty = text["points"][0]
+    guard = m("layout_guard_ring", **lib, type="ptap", net="vss", shapes=[s["id"] for s in objects["shapes"] if s["kind"] != "text"], instances=[i["id"] for i in objects["instances"]])
+    open_ = [n["net"] for n in connectivity(m)["nets"] if n["groups"] > 1]
+    check(open_ == ["vss"], f"a guard ring around the inverter is one more terminal of vss still to wire: {open_}")
+    m("layout_shape_add", **lib, layer="Metal1", kind="rect", points=[[guard["box"][0] + 20, ty - 130], [tx, ty + 130]])
+    ringed, lvs = m("verify_drc", **lib), m("verify_lvs", **lib)
+    check(connectivity(m)["clean"] and ringed["clean"] and lvs["matched"] and lvs["erc_violations"] == 0,
+          f"wired to vss on Metal1: connected, DRC clean ({ringed.get('violations')}), LVS matched ({lvs.get('error', '')}), no ERC finding")
+    wire = m("layout_shape_add", **lib, layer="Metal3", kind="rect", points=[[0, 0], [10000, 400]])
+    pieces = m("layout_chop", **lib, shapes=[wire], window=[4000, -100, 5000, 500])
+    left = {s["id"]: bounds(s["points"]) for s in m("layout_objects_get", **lib)["shapes"]}
+    check(sorted(left[p] for p in pieces) == [(0, 0, 4000, 400), (5000, 0, 10000, 400)] and wire not in left, "layout_chop cuts a wire in two")
+    hole = m("layout_shape_add", **lib, layer="Metal3", kind="rect", points=[[0, 1000], [3000, 4000]])
+    check(len(m("layout_chop", **lib, shapes=[hole], window=[1000, 2000, 2000, 3000])) == 4 and "does not touch" in m.refused("layout_chop", **lib, shapes=[pieces[0]], window=[90000, 0, 91000, 100]),
+          "a window inside a rectangle leaves the four around it; one beside it is refused")
+    for _ in range(6):
+        m("edit_undo", library="design")
+    check(m("layout_objects_get", **lib) == objects, "undone, the inverter is as it was")
 
     print("A short and an open are seen", flush=True)
     objects = m("layout_objects_get", library="design", cell="inv")

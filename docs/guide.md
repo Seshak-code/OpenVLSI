@@ -188,6 +188,9 @@ A memory hides what is around it, as the scan neither sets nor reads its content
 | Ctrl+P | Pin | K, Shift+K | Ruler, clear |
 | I, Shift+I | Instance, transistor | F | Fit |
 | Esc | End the tool | Shift+F, Ctrl+F | All levels, top only |
+| Shift+G | Guard ring around the selection | Shift+S | Chop: cut a window out of it |
+
+**Create > Guard Ring…** (`layout_guard_ring`) draws a closed ring of ties around what is selected: `ptap` for n-devices, `ntap` (with its well) for p-devices, at the distance the implants need. Wire its Metal1 to the supply; other wires leave over Metal2.
 
 Choose the layer to draw on in the panel. **Verify > Run DRC** and **Run LVS** check a view with the process's own decks; a DRC opens on its layout with its markers. An LVS that differs opens on its layout too: the Markers panel lists each net, device and pin that differs, named layout / schematic, and the Verify panel says what each joins on both sides. Right-click a net or a device there and choose **Show in Schematic** to select it in the schematic.
 

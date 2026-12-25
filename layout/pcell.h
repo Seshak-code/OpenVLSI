@@ -37,6 +37,12 @@ Generated capCell(const Tech& t, int64_t w, int64_t l);
 // The tie of a body: a contact in Activ, in pSD for the substrate (ntap false), or in NWell (ntap true)
 Generated tapCell(const Tech& t, bool ntap);
 
+// A guard ring: that tie as a closed ring around a box (its inner Activ edge), contacts all the way round, Metal1 over them. Around a well
+// (ntap) the NWell fills the ring. Its terminal B is the whole ring.
+Generated guardRing(const Tech& t, bool ntap, const Rect& inner);
+constexpr int64_t kGuardRingWidth = 300;  // of its Activ
+constexpr int64_t kGuardRingFromPsd = 490;  // a ptap ring's Activ from a pSD inside it: pSD.b between the two, and pSD.c of the ring's own
+
 // What the two rows of layout_generate must keep clear of, as the cell's own extents (all layers)
 struct CellExtent { int64_t x0, y0, x1, y1; };
 CellExtent extentOf(const Generated& g);

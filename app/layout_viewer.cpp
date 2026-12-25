@@ -612,6 +612,32 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     act(edit, "Copy", QKeySequence("C"), [this] { startTool(Tool::Copy); });
     act(edit, "Stretch", QKeySequence("S"), [this] { startTool(Tool::Stretch); });
     // Both keys on one action: a hidden action's shortcut does not fire
+    const auto chosen = [this](bool instances) {
+        QJsonArray out;
+        for (const int64_t id : selection_)
+            if ((id < 0) == instances) out.append(double(id < 0 ? -id : id));
+        return out;
+    };
+    // A form on a command that changes this layout, then the layout again
+    const auto changeForm = [this](const char* command, QJsonObject prefill) {
+        prefill["library"] = lib_;
+        prefill["cell"] = cell_;
+        prefill["view"] = view_;
+        CommandForm form(*session_.registry().find(command), prefill, this);
+        if (form.exec() != QDialog::Accepted) return;
+        QJsonObject args;
+        QString error;
+        if (!form.arguments(&args, &error)) return hint(error);
+        const cmd::Result r = session_.call(command, args);
+        if (!r.ok) return hint(r.error);
+        selection_.clear();
+        reload();
+    };
+    act(edit, "Chop…", QKeySequence("Shift+S"), [this, chosen, changeForm] {
+        const QJsonArray shapes = chosen(false);
+        if (shapes.isEmpty()) return hint("Chop: select the rectangles to cut first.");
+        changeForm("layout_chop", {{"shapes", shapes}});
+    });
     act(edit, "Delete", QKeySequence::Delete, [this] { deleteSelection(); })->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
     act(edit, "Finish", QKeySequence(Qt::Key_Return), [this] { finishTool(); })->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)});
     act(edit, "Cancel", QKeySequence(Qt::Key_Escape), [this] { cancelTool(); });
@@ -627,6 +653,13 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     act(create, "Transistor…", QKeySequence("Shift+I"), [this] { askDevice("layout_pcell_mos", {{"library", lib_}, {"type", "nmos"}, {"w", 1000}, {"l", 130}, {"ng", 1}}); });
     act(create, "Resistor…", QKeySequence("Shift+R"), [this] { askDevice("layout_pcell_res", {{"library", lib_}, {"type", "rsil"}, {"w", 500}, {"l", 2000}}); });
     act(create, "Capacitor…", QKeySequence("Shift+C"), [this] { askDevice("layout_pcell_cap", {{"library", lib_}, {"w", 7000}, {"l", 7000}}); });
+    act(create, "Guard Ring…", QKeySequence("Shift+G"), [this, chosen, changeForm] {
+        if (selection_.empty()) return hint("Guard ring: select what it goes around first.");
+        QJsonObject prefill{{"type", "ptap"}, {"net", "vss"}};
+        if (const QJsonArray s = chosen(false); !s.isEmpty()) prefill["shapes"] = s;
+        if (const QJsonArray i = chosen(true); !i.isEmpty()) prefill["instances"] = i;
+        changeForm("layout_guard_ring", prefill);
+    });
     create->addSeparator();
     // A form on a command that changes this layout, then the layout again
     const auto chipForm = [this](const char* command, QJsonObject prefill) {
@@ -686,7 +719,7 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "layout_view_tool"}, {"Copy", "layout_view_tool"}, {"Stretch", "layout_view_tool"},
                        {"Delete", "layout_view_delete"}, {"Finish", "layout_view_finish"}, {"Cancel", "layout_view_cancel"}, {"Rectangle", "layout_view_tool"}, {"Path", "layout_view_tool"},
                        {"Polygon", "layout_view_tool"}, {"Via", "layout_view_tool"}, {"Label…", "layout_view_tool"}, {"Pin…", "layout_view_tool"}, {"Instance…", "layout_view_tool"},
-                       {"Transistor…", "layout_pcell_mos"}, {"Resistor…", "layout_pcell_res"}, {"Capacitor…", "layout_pcell_cap"}, {"Pad Ring…", "layout_pad_ring"}, {"Seal Ring…", "layout_seal_ring"}, {"Fill…", "layout_fill"}, {"Pads and Supplies", "layout_route_chip"}, {"Flight Lines", "layout_view_flight_lines"}, {"Fit", "layout_view_fit"}, {"Show All Levels", "layout_view_levels"},
+                       {"Transistor…", "layout_pcell_mos"}, {"Resistor…", "layout_pcell_res"}, {"Capacitor…", "layout_pcell_cap"}, {"Guard Ring…", "layout_guard_ring"}, {"Chop…", "layout_chop"}, {"Pad Ring…", "layout_pad_ring"}, {"Seal Ring…", "layout_seal_ring"}, {"Fill…", "layout_fill"}, {"Pads and Supplies", "layout_route_chip"}, {"Flight Lines", "layout_view_flight_lines"}, {"Fit", "layout_view_fit"}, {"Show All Levels", "layout_view_levels"},
                        {"Show Top Level Only", "layout_view_levels"}, {"Zoom In", "layout_view_zoom"}, {"Zoom Out", "layout_view_zoom"}, {"Ruler", "layout_view_ruler"},
                        {"Clear Rulers", "layout_view_rulers_clear"}, {"Show All", "layout_view_layers_all"}, {"Hide All", "layout_view_layers_all"},
                        {"Show in Schematic", "editor_select_net"}});

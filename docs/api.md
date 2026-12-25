@@ -1397,6 +1397,18 @@ Zooms a layout's viewer about its centre: 2 is twice as close.
 
 ## Layout
 
+### `layout_chop`
+
+Cuts a window out of rectangles and straight paths, as Chop does: what is left of each becomes new rectangles. Returns the new shapes' ids (one undo step).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `shapes` | array | yes | object ids (layout_objects_get) |
+| `view` | string |  | the layout view (default "layout") |
+| `window` | array | yes | x0, y0, x1, y1, database units |
+
 ### `layout_connectivity`
 
 How much of a generated layout is wired: per net its terminals, separately wired groups and the flight lines still to route; and any nets the wiring shorts. Bounding boxes only: sign-off is LVS.
@@ -1438,6 +1450,22 @@ Generates a layout view from a schematic: a master per transistor, poly resistor
 | `library` | string | yes | library name |
 | `schematic` | string |  | the schematic view (default "schematic") |
 | `view` | string |  | the layout view (default "layout") |
+
+### `layout_guard_ring`
+
+Draws a guard ring around shapes and instances of a layout view: a closed ring of substrate ties (ptap), or of well ties in an NWell that fills it (ntap), with contacts and Metal1 all round; other wires leave over Metal2. net records what it is tied to, for layout_connectivity; wire it to that supply. Returns the ring's instance and its box.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `gap` | number |  | from what it encloses to the ring's Activ, database units (default 360: the implants' spacing) |
+| `instances` | array |  | object ids (layout_objects_get) |
+| `library` | string | yes | library name |
+| `net` | string |  | the net it is tied to, as vss |
+| `shapes` | array |  | object ids (layout_objects_get) |
+| `type` | string | yes | ptap around n-devices, ntap around p-devices |
+| `view` | string |  | the layout view (default "layout") |
+| `window` | array |  | or around this box: x0, y0, x1, y1, database units |
 
 ### `layout_import_gds`
 

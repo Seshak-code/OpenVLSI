@@ -327,6 +327,47 @@ void addLayoutEditCommands(Registry& r) {
                return QJsonValue((int)done);
            }});
 
+    r.add({"layout_chop", "Cuts a window out of rectangles and straight paths, as Chop does: what is left of each becomes new rectangles. Returns the new shapes' ids (one undo step).",
+           object({{"library", kLib}, {"cell", kCell}, {"shapes", kIdList}, {"window", param("array", "x0, y0, x1, y1, database units")}}, {{"view", kView}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library& l = libOf(c, a);
+               const std::string cell = str(a, "cell"), view = viewOf(a);
+               needLayoutView(l, cell, view);
+               const QJsonArray w = a["window"].toArray();
+               if (w.size() != 4) throw std::invalid_argument("the window is x0, y0, x1, y1");
+               const layout::Rect cut{std::min(whole(w[0], "x0"), whole(w[2], "x1")), std::min(whole(w[1], "y0"), whole(w[3], "y1")), std::max(whole(w[0], "x0"), whole(w[2], "x1")), std::max(whole(w[1], "y0"), whole(w[3], "y1"))};
+               if (cut.x0 == cut.x1 || cut.y0 == cut.y1) throw std::invalid_argument("the window has no area");
+               const auto ids = idsOf(a, "shapes");
+               const std::set<int64_t> wanted(ids.begin(), ids.end());
+               if (wanted.empty()) throw std::invalid_argument("no shapes given");
+               QJsonArray made;
+               size_t done = 0;
+               l.change("chop in " + cell, [&] {
+                   for (const auto& s : l.layoutShapes(cell, view)) {
+                       if (!wanted.count(s.id)) continue;
+                       ++done;
+                       // ponytail: rectangles only; a polygon needs a boolean engine
+                       layout::Rect r{INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN};
+                       std::set<std::pair<int64_t, int64_t>> corners;
+                       for (const auto& p : s.points) r = {std::min(r.x0, p.x), std::min(r.y0, p.y), std::max(r.x1, p.x), std::max(r.y1, p.y)}, corners.insert({p.x, p.y});
+                       if (s.kind == "path" && s.points.size() == 2 && (r.x0 == r.x1 || r.y0 == r.y1) && s.pathType != 1) {
+                           const int64_t h = s.width / 2, end = s.pathType == 2 ? h : 0;
+                           r = r.y0 == r.y1 ? layout::Rect{r.x0 - end, r.y0 - h, r.x1 + end, r.y1 + h} : layout::Rect{r.x0 - h, r.y0 - end, r.x1 + h, r.y1 + end};
+                       } else if (s.kind != "polygon" || corners.size() != 4 || !std::all_of(corners.begin(), corners.end(), [&](const auto& p) { return (p.first == r.x0 || p.first == r.x1) && (p.second == r.y0 || p.second == r.y1); })) {
+                           throw std::invalid_argument("shape " + std::to_string(s.id) + " is no rectangle or straight path: only those are chopped");
+                       }
+                       const layout::Rect in{std::max(r.x0, cut.x0), std::max(r.y0, cut.y0), std::min(r.x1, cut.x1), std::min(r.y1, cut.y1)};
+                       if (in.x0 >= in.x1 || in.y0 >= in.y1) throw std::invalid_argument("the window does not touch shape " + std::to_string(s.id));
+                       // left and right of the cut the full height, between them what is under and over it
+                       for (const layout::Rect& piece : {layout::Rect{r.x0, r.y0, in.x0, r.y1}, {in.x1, r.y0, r.x1, r.y1}, {in.x0, r.y0, in.x1, in.y0}, {in.x0, in.y1, in.x1, r.y1}})
+                           if (piece.x0 < piece.x1 && piece.y0 < piece.y1) made.append(double(l.addLayoutShape(cell, view, layout::rectShape({s.layer, s.datatype}, piece))));
+                       l.deleteLayoutObjects(cell, view, {s.id}, {});
+                   }
+                   if (done != wanted.size()) throw std::invalid_argument("an id is not a shape of this view");
+               });
+               return QJsonValue(made);
+           }});
+
     r.add({"layout_via_add", "Adds a via between a metal and the next one up at a point: its cuts and both metals' enclosures from the process's rules, as plain shapes. Returns their ids.",
            object({{"library", kLib}, {"cell", kCell}, {"from", param("string", "the lower metal, as Metal1")}, {"at", param("array", "the centre, [x, y]")}},
                   {{"view", kView}, {"cols", param("integer", "cut columns")}, {"rows", param("integer", "cut rows")}}),
@@ -427,6 +468,63 @@ void addLayoutEditCommands(Registry& r) {
                return QJsonValue(q(name));
            }});
 
+    r.add({"layout_guard_ring", "Draws a guard ring around shapes and instances of a layout view: a closed ring of substrate ties (ptap), or of well ties in an NWell that fills it (ntap), with contacts and "
+                                "Metal1 all round; other wires leave over Metal2. net records what it is tied to, for layout_connectivity; wire it to that supply. Returns the ring's instance and its box.",
+           object({{"library", kLib}, {"cell", kCell}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"ptap", "ntap"}}, {"description", "ptap around n-devices, ntap around p-devices"}}}},
+                  {{"view", kView}, {"shapes", kIdList}, {"instances", kIdList}, {"window", param("array", "or around this box: x0, y0, x1, y1, database units")},
+                   {"gap", param("number", "from what it encloses to the ring's Activ, database units (default 360: the implants' spacing)")}, {"net", param("string", "the net it is tied to, as vss")}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library& l = libOf(c, a);
+               const layout::Tech& t = needTech(l);
+               const std::string cell = str(a, "cell"), view = viewOf(a);
+               needLayoutView(l, cell, view);
+               const bool ntap = a["type"] == "ntap";
+               const int64_t gap = a.contains("gap") ? whole(a["gap"], "gap") : 360;
+               layout::Box around;
+               if (a.contains("window")) {
+                   const QJsonArray w = a["window"].toArray();
+                   if (w.size() != 4) throw std::invalid_argument("the window is x0, y0, x1, y1");
+                   around.add(double(whole(w[0], "x0")), double(whole(w[1], "y0")));
+                   around.add(double(whole(w[2], "x1")), double(whole(w[3], "y1")));
+               }
+               std::set<int64_t> wanted;
+               for (const int64_t id : idsOf(a, "shapes")) wanted.insert(id);
+               for (const int64_t id : idsOf(a, "instances")) wanted.insert(-id);
+               if (!wanted.empty()) {
+                   const layout::Flat flat = layout::Hierarchy(c.workspace, str(a, "library"), cell, view).flatten();
+                   std::set<int64_t> found;
+                   const auto well = layout::layerNamed(&t, "NWell"), implant = layout::layerNamed(&t, "pSD");
+                   for (const auto& s : flat.shapes) {
+                       if (!wanted.count(s.object)) continue;
+                       found.insert(s.object);
+                       if (ntap && well && flat.layers[s.layer].key == *well) continue;  // the ring's own well takes theirs in
+                       const double more = !ntap && implant && flat.layers[s.layer].key == *implant ? double(std::max<int64_t>(0, layout::kGuardRingFromPsd - gap)) : 0;
+                       around.add(s.x0 + flat.originX - more, s.y0 + flat.originY - more);
+                       around.add(s.x1 + flat.originX + more, s.y1 + flat.originY + more);
+                   }
+                   if (found.size() != wanted.size()) throw std::invalid_argument("an id is not a drawn shape or instance of this view");
+               }
+               if (around.empty()) throw std::invalid_argument("give shapes, instances or a window to go around");
+               if (gap < 0) throw std::invalid_argument("the gap is 0 or more");
+               const auto snap = [&](double v, bool up) { return int64_t(up ? std::ceil(v / double(t.grid)) : std::floor(v / double(t.grid))) * t.grid; };
+               const layout::Rect inner{snap(around.x0, false) - gap, snap(around.y0, false) - gap, snap(around.x1, true) + gap, snap(around.y1, true) + gap};
+               // the master's own origin is the ring's inner corner, so rings of one size share it
+               const layout::Generated g = layout::guardRing(t, ntap, {0, 0, inner.x1 - inner.x0, inner.y1 - inner.y0});
+               int64_t id = 0;
+               l.change("guard ring in " + cell, [&] {
+                   oadb::LayoutInstance i;
+                   i.cell = ensureMaster(l, g, "guard_" + str(a, "type") + "_" + std::to_string(inner.x1 - inner.x0) + "x" + std::to_string(inner.y1 - inner.y0), t);
+                   i.at = {inner.x0, inner.y0};
+                   id = l.addLayoutInstance(cell, view, i);
+                   if (!a.contains("net")) return;
+                   QJsonObject known = QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, view, "connectivity").value_or("{}"))).object(), placed = known["instances"].toObject();
+                   placed[QString::number(id)] = QJsonObject{{"instance", "guard ring " + a["net"].toString()}, {"nets", QJsonObject{{"B", a["net"]}}}};
+                   known["instances"] = placed;
+                   l.setProp(cell, view, "connectivity", QJsonDocument(known).toJson(QJsonDocument::Compact).toStdString());
+               });
+               const int64_t w = layout::kGuardRingWidth;
+               return QJsonValue(QJsonObject{{"instance", double(id)}, {"box", QJsonArray{double(inner.x0 - w), double(inner.y0 - w), double(inner.x1 + w), double(inner.y1 + w)}}});
+           }});
     r.add({"layout_generate", "Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route; layout_connectivity tells what remains.",
            object({{"library", kLib}, {"cell", kCell}}, {{"view", kView}, {"schematic", param("string", "the schematic view (default \"schematic\")")}}),
            [](Context& c, const QJsonObject& a) {

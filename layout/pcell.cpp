@@ -19,6 +19,7 @@ namespace {
 // SG13G2 front end, from sg13g2_maximal.lydrc
 const LayerKey kActiv{1, 0}, kGatPoly{5, 0}, kCont{6, 0}, kMetal1{8, 0}, kPsd{14, 0}, kNwell{31, 0};
 constexpr int64_t kContSize = 160;      // Cnt.a
+constexpr int64_t kActivSpace = 210;    // Act.b
 constexpr int64_t kContSpace = 180;     // Cnt.b
 constexpr int64_t kActivOverCont = 70;  // Cnt.c
 constexpr int64_t kContToGate = 110;    // Cnt.f
@@ -258,6 +259,37 @@ Generated tapCell(const Tech& t, bool ntap) {
     if (ntap) add(kNwell, {-kNwellOverActiv, -kNwellOverActiv, activW + kNwellOverActiv, activH + kNwellOverActiv});
     else add(kPsd, {-kPsdOverActiv, -kPsdOverActiv, activW + kPsdOverActiv, activH + kPsdOverActiv});
     g.terminals["B"].push_back({0, metal});
+    return g;
+}
+
+Generated guardRing(const Tech& t, bool ntap, const Rect& inner) {
+    if (t.name != "sg13g2") throw std::invalid_argument("no guard ring generator for process " + t.name);
+    if (inner.x1 - inner.x0 < kActivSpace || inner.y1 - inner.y0 < kActivSpace) throw std::invalid_argument("a guard ring needs something to go around");
+    if (inner.x0 % t.grid || inner.y0 % t.grid || inner.x1 % t.grid || inner.y1 % t.grid) throw std::invalid_argument("a guard ring's edges are on the " + std::to_string(t.grid) + " nm grid");
+    Generated g;
+    // a ring of width w whose inner edge is `out` outside the box, as four strips, the horizontal ones through the corners
+    const auto ring = [&](const LayerKey& k, int64_t out, int64_t w) {
+        const Rect i{inner.x0 - out, inner.y0 - out, inner.x1 + out, inner.y1 + out};
+        std::vector<Rect> four = {{i.x0 - w, i.y0 - w, i.x1 + w, i.y0}, {i.x0 - w, i.y1, i.x1 + w, i.y1 + w}, {i.x0 - w, i.y0, i.x0, i.y1}, {i.x1, i.y0, i.x1 + w, i.y1}};
+        for (const Rect& r : four) g.shapes.push_back(rectShape(k, r));
+        return four;
+    };
+    ring(kActiv, 0, kGuardRingWidth);
+    for (const Rect& r : ring(kMetal1, kActivOverCont - kMetalOverCont, kContSize + 2 * kMetalOverCont)) g.terminals["B"].push_back({0, r});
+    // contacts at the corners, and between them as many as fit, evenly on the grid
+    const int64_t c = kActivOverCont, x0 = inner.x0 - kGuardRingWidth + c, y0 = inner.y0 - kGuardRingWidth + c, x1 = inner.x1 + c, y1 = inner.y1 + c;
+    const auto along = [&](int64_t from, int64_t to) {
+        std::vector<int64_t> at;
+        const int64_t n = (to - from) / (kContSize + kContSpace);
+        for (int64_t k = 0; k <= n; ++k) at.push_back(from + floorToGrid((to - from) * k / n, t.grid));
+        return at;
+    };
+    const auto cont = [&](int64_t x, int64_t y) { g.shapes.push_back(rectShape(kCont, {x, y, x + kContSize, y + kContSize})); };
+    for (const int64_t x : along(x0, x1)) cont(x, y0), cont(x, y1);
+    const std::vector<int64_t> up = along(y0, y1);
+    for (size_t k = 1; k + 1 < up.size(); ++k) cont(x0, up[k]), cont(x1, up[k]);
+    if (ntap) g.shapes.push_back(rectShape(kNwell, {inner.x0 - kGuardRingWidth - kNwellOverActiv, inner.y0 - kGuardRingWidth - kNwellOverActiv, inner.x1 + kGuardRingWidth + kNwellOverActiv, inner.y1 + kGuardRingWidth + kNwellOverActiv}));
+    else ring(kPsd, -kPsdOverActiv, kGuardRingWidth + 2 * kPsdOverActiv);
     return g;
 }
 
