@@ -114,7 +114,7 @@ AdeExplorer::AdeExplorer(Session& session, const QString& lib, const QString& ce
     vars_ = table({"Name", "Value (a list sweeps)"}, this);
     corners_ = table({"On", "Name", "Temperature", "Variables", "Models (file:section)"}, this);
     outputs_ = table({"Test", "Name", "Expression", "Min", "Max"}, this);
-    mc_ = table({"Samples", "Seed", "Temperature", "Variables", "Models (file:section)"}, this);
+    mc_ = table({"Samples", "Seed", "Temperature", "Variables", "Models (file:section)", "Sampling (random or lhs)"}, this);
     mc_->setRowCount(1);
     temperature_ = new QLineEdit(this);
     accuracy_ = new QComboBox(this);
@@ -260,6 +260,7 @@ void AdeExplorer::load() {
     put(mc_, 0, 2, mcs["temperature"].toString());
     put(mc_, 0, 3, pairs(mcs["variables"].toObject()));
     put(mc_, 0, 4, modelsText(mcs["models"].toArray()));
+    put(mc_, 0, 5, mcs["sampling"].toString());
     temperature_->setText(s["temperature"].toString());
     accuracy_->setCurrentText(s["accuracy"].toString("moderate"));
     nominal_->setChecked(s["nominal"].toBool(true));
@@ -314,6 +315,7 @@ QJsonObject AdeExplorer::collect(QString& error) const {
         if (!text(mc_, 0, 2).isEmpty()) mc["temperature"] = text(mc_, 0, 2);
         if (const QJsonObject v = parsePairs(text(mc_, 0, 3), error); !v.isEmpty()) mc["variables"] = v;
         if (const QJsonArray m = parseModels(text(mc_, 0, 4)); !m.isEmpty()) mc["models"] = m;
+        if (!text(mc_, 0, 5).isEmpty()) mc["sampling"] = text(mc_, 0, 5);
         s["montecarlo"] = mc;
     }
     if (!temperature_->text().trimmed().isEmpty()) s["temperature"] = temperature_->text().trimmed();

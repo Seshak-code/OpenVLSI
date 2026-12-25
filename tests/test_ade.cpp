@@ -276,6 +276,15 @@ int main() {
               "the rise time's yield against its spec (" + std::to_string(tr["pass"].toInt()) + " of 60 pass)");
         const QJsonObject again = must("ade_run", with(view, {{"mode", "montecarlo"}})).toObject();
         check(again["statistics"].toObject()["bw"].toObject()["mean"] == bw["mean"], "the same seed repeats the run exactly");
+        QJsonObject strata = mcSetup;
+        strata["montecarlo"] = QJsonObject{{"samples", 60}, {"seed", 5}, {"sampling", "lhs"}, {"variables", QJsonObject{{"rval", "agauss(1k,100,1)"}}}};
+        must("ade_setup_set", with(view, {{"setup", strata}}));
+        const QJsonObject evenly = must("ade_run", with(view, {{"mode", "montecarlo"}})).toObject(), trs2 = evenly["statistics"].toObject()["tr"].toObject();
+        // the rise time is ln 9 R C, so its mean is R's: random samples miss it by 10 % / sqrt(60), 1.3 %; one in each sixtieth of the distribution, by next to nothing
+        const double tr0 = std::log(9.0) * 1e-6, off = std::abs(trs2["mean"].toDouble() / tr0 - 1), chance = std::abs(tr["mean"].toDouble() / tr0 - 1);
+        check(trs2["n"].toInt() == 60 && off < 0.002 && std::abs(trs2["sd"].toDouble() / tr0 / 0.1 - 1) < 0.05,
+              "Latin hypercube sampling: 60 samples give the mean within " + std::to_string(off * 100) + " % (at random " + std::to_string(chance * 100) + ") and the spread, 10 %, as " + std::to_string(trs2["sd"].toDouble() / tr0 * 100));
+        check(has(error("ade_setup_set", with(view, {{"setup", QJsonObject{{"montecarlo", QJsonObject{{"samples", 9}, {"sampling", "best"}}}}}})), "random or lhs"), "a way of sampling there is none of is refused");
         mcSetup["montecarlo"] = QJsonObject{{"samples", 0}};
         check(has(error("ade_setup_set", with(view, {{"setup", mcSetup}})), "montecarlo.samples"), "zero samples are refused");
         mcSetup["montecarlo"] = QJsonObject{{"samples", 3}};
@@ -285,6 +294,7 @@ int main() {
     }
     must("ade_setup_set", with(view, {{"setup", setup}}));
     must("edit_undo", {{"library", "sims"}});  // the Monte Carlo setups, undone again
+    must("edit_undo", {{"library", "sims"}});
     must("edit_undo", {{"library", "sims"}});
     must("edit_undo", {{"library", "sims"}});
     check(call("edit_undo", {{"library", "sims"}}).ok && must("ade_setup_get", view).toObject() == setup, "undo restores the previous setup");

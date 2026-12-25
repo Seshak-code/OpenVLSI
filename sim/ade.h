@@ -32,7 +32,8 @@
 //   corners      [{name, enabled (true), temperature, variables: {name: "value"}, models: [{file, section}]}]: a
 //                corner's model file replaces the test's of the same file
 //   outputs      [{name, test, expression (sim/calc.h), min, max}]: a spec passes when min <= value <= max
-//   montecarlo   {samples, seed (1), temperature, variables, models}: a Monte Carlo run's corner, run once per sample
+//   montecarlo   {samples, seed (1), sampling, temperature, variables, models}: sampling "random" (default), or "lhs": each statistical draw's
+//                distribution in as many equal parts as samples, a sample in each, so means and spreads settle with fewer. A Monte Carlo run's corner, run once per sample
 //                with .options seed = seed + sample - 1 (the PDK's statistical sections in models; its mismatch switch in
 //                variables, as mc_mismatch = 1). A run is in corners mode (the corners and sweeps) or montecarlo.
 //

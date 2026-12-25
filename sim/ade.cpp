@@ -237,7 +237,8 @@ void validateSetup(const QJsonObject& setup) {
     temperatures(setup["temperature"], "temperature");
     if (setup.contains("montecarlo")) {
         const QJsonObject mc = setup["montecarlo"].toObject();
-        keys(mc, {"samples", "seed", "temperature", "variables", "models"}, "montecarlo");
+        keys(mc, {"samples", "seed", "temperature", "variables", "models", "sampling"}, "montecarlo");
+        if (mc.contains("sampling") && mc["sampling"] != "random" && mc["sampling"] != "lhs") bad("montecarlo.sampling", "random or lhs");
         if (!mc["samples"].isDouble() || mc["samples"].toDouble() != std::floor(mc["samples"].toDouble()) || mc["samples"].toInt() < 1 ||
             mc["samples"].toInt() > 100000)
             bad("montecarlo.samples", "a whole number of samples, 1 .. 100000");
@@ -324,6 +325,7 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
     if (!monteCarlo)
         for (const auto& c : setup["corners"].toArray())
             if (flag(c.toObject(), "enabled", "corner")) corners.push_back(c.toObject());
+    const bool strata = monteCarlo && mc["sampling"] == "lhs";  // Latin hypercube: every sample of one seed, each in a stratum of its own
     const int samples = monteCarlo ? mc["samples"].toInt() : 1, seed = monteCarlo ? mc["seed"].toInt(1) : 0;
 
     for (const auto& tv : setup["tests"].toArray()) {
@@ -368,7 +370,7 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
                         text += ".temp " + temperature.toStdString() + "\n";
                         std::string options;
                         for (auto it = opts.begin(); it != opts.end(); ++it) options += " " + it.key().toStdString() + "=" + s(it.value());
-                        if (monteCarlo) options += " seed=" + std::to_string(seed + k - 1);
+                        if (monteCarlo) options += strata ? " seed=" + std::to_string(seed) + " lhs=" + std::to_string(samples) + " sample=" + std::to_string(k) : " seed=" + std::to_string(seed + k - 1);
                         if (!options.empty()) text += ".options" + options + "\n";
                         const QJsonObject accel = t["acceleration"].toObject();
                         if (accel["array"] == "1") text += ".options hier\n";  // the quotient circuit of identical instances
@@ -378,7 +380,7 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
                                          {"variables", shown}, {"defaults", defaults}, {"temperature", temperature}, {"models", modelsShown},
                                          {"options", opts}, {"analyses", QString::fromStdString(cards).trimmed()}, {"status", "pending"}};
                         if (!accel.isEmpty()) info["acceleration"] = accel;
-                        if (monteCarlo) info["sample"] = k, info["seed"] = seed + k - 1;
+                        if (monteCarlo) info["sample"] = k, info["seed"] = strata ? seed : seed + k - 1;
                         job.points.push_back({info, text});
                     }
         }
