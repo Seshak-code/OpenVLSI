@@ -178,16 +178,21 @@ void addUiCommands(Session& session, Shell& shell) {
              sh->tabs()->setCurrentIndex(at);
              return QJsonValue(at);
          }});
-    add({"ui_tab_close", "Closes a tab, by its title, or the active one.", cmd::object({}, {{"title", cmd::param("string", "its title")}}),
+    const QJsonObject kDiscard = cmd::param("boolean", "let text go that was typed and not saved (default false: it is refused)");
+    add({"ui_tab_close", "Closes a tab, by its title, or the active one.", cmd::object({}, {{"title", cmd::param("string", "its title")}, {"discard", kDiscard}}),
          [sh](cmd::Context&, const QJsonObject& a) {
              int at = sh->tabs()->currentIndex();
              if (a.contains("title")) at = (int)sh->tabTitles().indexOf(a["title"].toString());
              if (at <= 0 || at >= sh->tabs()->count()) refuse("no such tab, or it is the start page");
-             sh->closeTabAt(at);
+             if (Shell::unsaved(sh->tabs()->widget(at)) && !a["discard"].toBool()) refuse("it holds text that is not saved: save it, or give discard");
+             sh->closeTabAt(at, a["discard"].toBool());
              return QJsonValue(true);
          }});
-    add({"ui_quit", "Quits the app, closing its windows as the menu does.", cmd::object({}),
-         [](cmd::Context&, const QJsonObject&) {
+    add({"ui_quit", "Quits the app, closing its windows as the menu does.", cmd::object({}, {{"discard", kDiscard}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             for (int k = 0; k < sh->tabs()->count(); ++k)
+                 if (Shell::unsaved(sh->tabs()->widget(k)) && !a["discard"].toBool()) refuse(sh->tabTitles()[k] + " holds text that is not saved: save it, or give discard");
+             sh->letGo(a["discard"].toBool());
              QMetaObject::invokeMethod(qApp, &QApplication::quit, Qt::QueuedConnection);
              return QJsonValue(true);
          }});

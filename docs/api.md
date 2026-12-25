@@ -149,6 +149,10 @@ The colour on screen at a global point of the window, as #rrggbb: what was reall
 
 Quits the app, closing its windows as the menu does.
 
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `discard` | boolean |  | let text go that was typed and not saved (default false: it is refused) |
+
 ### `ui_raise`
 
 Brings the window to the front, for input from outside the app.
@@ -197,6 +201,7 @@ Closes a tab, by its title, or the active one.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `discard` | boolean |  | let text go that was typed and not saved (default false: it is refused) |
 | `title` | string |  | its title |
 
 ### `ui_tab_select`
@@ -357,7 +362,7 @@ Creates an empty view of a cell.
 |---|---|---|---|
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
-| `type` | string | yes | view type: schematic, symbol, layout, ... |
+| `type` | string | yes | view type: schematic, symbol, layout, config, maestro, verifier or veriloga |
 | `view` | string | yes | view name |
 
 ### `view_delete`
@@ -690,7 +695,7 @@ Fits a view in its editor.
 
 ### `editor_open`
 
-Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, the Verifier, the hierarchy editor on a config view, or an extracted view's netlist; returns the view's type.
+Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, the Verifier, the hierarchy editor on a config view, an extracted view's netlist, or a veriloga view's text; returns the view's type.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -2813,6 +2818,27 @@ Opens an implementation run's timing as a tab (the GUI's command): its worst pat
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
+
+### `veriloga_get`
+
+A veriloga view's text.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `view` | string |  | the veriloga view (default veriloga) |
+
+### `veriloga_set`
+
+Writes a cell's behaviour in Verilog-A: the text of a veriloga view, made if need be, with its module's ports as the view's pins (symbol_generate makes a symbol from them). It is compiled (OpenVAF) and saved either way: errors holds what the compiler said, empty when it is good. A netlist takes the cell by it where a config's view list or binding says so, or when it has nothing else; an instance's parameters are the module's.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `source` | string | yes | the text: `include "disciplines.vams", then one module |
+| `view` | string |  | the veriloga view (default veriloga) |
 
 ### `workspace_libraries`
 

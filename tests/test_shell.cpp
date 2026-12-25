@@ -7,6 +7,9 @@
 #include "app/view_editor.h"
 
 #include <QApplication>
+#include <QAbstractButton>
+#include <QMessageBox>
+#include <QTimer>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QLineEdit>
@@ -108,6 +111,25 @@ int main(int argc, char** argv) {
         // What a typed command reads for itself stays out of the log
         const qsizetype logged = shell.ciw()->logText().size();
         check(shell.ciw()->runLine("ui_theme {\"mode\":\"dark\"}") && !shell.ciw()->logText().mid(logged).contains("cell_list"), "a command's own reads are not echoed");
+
+        // A Verilog-A view: text to edit, saved whether it compiles or not, and never lost with its tab
+        {
+            check(call("view_create", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}, {"type", "veriloga"}}).ok && call("editor_open", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}}).value == "veriloga", "a veriloga view opens");
+            auto* va = shell.ciw()->netlistView("analog", "amp", "veriloga");
+            check(va && va->text().contains("module amp(in, out)") && !va->modified(), "a new one holds an example");
+            va->setText("module amp(a, b); input a; output b; oops");
+            const int open = shell.tabs()->count(), at = shell.tabs()->indexOf(va);
+            check(!call("ui_tab_close").ok && shell.tabs()->count() == open, "a script cannot close it unsaved");
+            const auto answer = [&](QMessageBox::StandardButton with) {
+                QTimer::singleShot(0, [with] { if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->button(with)->click(); });
+                emit shell.tabs()->tabCloseRequested(at);
+            };
+            answer(QMessageBox::Cancel);
+            check(shell.tabs()->count() == open && va->modified(), "closing it asks, and Cancel stays");
+            answer(QMessageBox::Save);
+            check(shell.tabs()->count() == open - 1 && call("veriloga_get", {{"library", "analog"}, {"cell", "amp"}}).value.toString().endsWith("oops"), "Save keeps what was typed, though it does not compile");
+            check(call("view_delete", {{"library", "analog"}, {"cell", "amp"}, {"view", "veriloga"}}).ok, "and it can be deleted");
+        }
 
         // Closing a tab frees the tool; opening it again makes a new one
         const int n = shell.tabs()->count();

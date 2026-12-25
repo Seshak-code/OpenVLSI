@@ -1,11 +1,14 @@
 #include "app/netlist_view.h"
 
+#include "app/rtl_stage.h"
 #include "app/theme.h"
 
 #include <QComboBox>
 #include <QFontDatabase>
+#include <QFontMetricsF>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
@@ -30,6 +33,7 @@ QTableWidgetItem* item(const QString& text, bool right = false) {
 NetlistView::NetlistView(Session& session, const QString& lib, const QString& cellName, const QString& view, QWidget* parent)
     : QMainWindow(parent, Qt::Window), session_(session), lib_(lib), cell_(cellName), view_(view) {
     config_ = session_.call("view_list", {{"library", lib_}, {"cell", cell_}}).value.toArray().contains(QJsonObject{{"type", "config"}, {"view", view_}});
+    behaviour_ = session_.call("view_list", {{"library", lib_}, {"cell", cell_}}).value.toArray().contains(QJsonObject{{"type", "veriloga"}, {"view", view_}});
     setWindowTitle(cell_ + " " + view_);
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
@@ -59,6 +63,21 @@ NetlistView::NetlistView(Session& session, const QString& lib, const QString& ce
         connect(list_, &QLineEdit::returnPressed, this, [this] { this->apply(); });
         connect(netlist, &QPushButton::clicked, this, [this] { showNetlist(); });
     }
+    if (behaviour_) {
+        auto* row = new QHBoxLayout();
+        auto* save = new QPushButton("Save and Check", central);
+        auto* symbol = new QPushButton("Make Symbol", central);
+        save->setProperty("api", "veriloga_set");
+        save->setShortcut(QKeySequence::Save);
+        symbol->setProperty("api", "symbol_generate");
+        symbol->setToolTip("A symbol with the module's ports: inputs left, outputs right");
+        row->addStretch(1);
+        row->addWidget(save);
+        row->addWidget(symbol);
+        layout->addLayout(row);
+        connect(save, &QPushButton::clicked, this, [this] { this->save(); });
+        connect(symbol, &QPushButton::clicked, this, [this] { makeSymbol(); });
+    }
     status_ = new QLabel(central);
     status_->setWordWrap(true);
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -66,7 +85,7 @@ NetlistView::NetlistView(Session& session, const QString& lib, const QString& ce
     layout->addWidget(status_);
     auto* split = new QSplitter(Qt::Vertical, central);
     table_ = new QTableWidget(split);
-    table_->setAccessibleName(config_ ? "Cells" : "Nets");
+    table_->setAccessibleName(config_ ? "Cells" : behaviour_ ? "Ports" : "Nets");
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -74,12 +93,17 @@ NetlistView::NetlistView(Session& session, const QString& lib, const QString& ce
     table_->verticalHeader()->setDefaultSectionSize(26);
     table_->horizontalHeader()->setStretchLastSection(true);
     text_ = new QPlainTextEdit(split);
-    text_->setReadOnly(true);
+    text_->setReadOnly(!behaviour_);
     text_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    text_->setAccessibleName("Netlist");
+    text_->setAccessibleName(behaviour_ ? "Verilog-A source" : "Netlist");
+    if (behaviour_) {
+        text_->setLineWrapMode(QPlainTextEdit::NoWrap);
+        text_->setTabStopDistance(QFontMetricsF(text_->font()).horizontalAdvance(' ') * 4);
+        highlightVerilog(text_->document());
+    }
     text_->setPlaceholderText(config_ ? "Netlist shows what this config simulates" : QString());
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 2);
+    split->setStretchFactor(0, behaviour_ ? 1 : 3);
+    split->setStretchFactor(1, behaviour_ ? 5 : 2);
     layout->addWidget(split, 1);
     setCentralWidget(central);
     connect(&session_, &Session::changed, this, [this] { refresh(); });
@@ -93,6 +117,18 @@ QString NetlistView::text() const { return text_->toPlainText(); }
 void NetlistView::refresh() {
     const Theme& t = Theme::current();
     const QJsonObject which{{"library", lib_}, {"cell", cell_}, {"view", view_}};
+    if (behaviour_) {
+        if (modified()) return;  // what is being typed stays
+        const QString source = session_.call("veriloga_get", which).value.toString();
+        if (source.isEmpty()) {
+            text_->setPlainText("`include \"disciplines.vams\"\n\n// " + cell_ + "'s behaviour\nmodule " + cell_ + "(in, out);\n  input in; output out;\n  electrical in, out;\n  parameter real gain = 1;\n  analog V(out) <+ gain * V(in);\nendmodule\n");
+            status_->setText("New: an example to change. Save and Check compiles it.");
+        } else if (source != text_->toPlainText()) {
+            text_->setPlainText(source);
+            save();
+        }
+        return;
+    }
     table_->clearContents();
     if (!config_) {
         // An extraction: what it measured, and what it wrote
@@ -177,6 +213,49 @@ void NetlistView::refresh() {
                                     : QString("%1 cells, each with a view. Bind to puts one cell's view ahead of the list.").arg(cells.size()));
         status_->setStyleSheet(QString("color: %1;").arg((unresolved ? t.fail : t.pass).name()));
     }
+}
+
+bool NetlistView::modified() const { return behaviour_ && text_->document()->isModified(); }
+
+void NetlistView::setText(const QString& text) {
+    text_->setPlainText(text);
+    text_->document()->setModified(true);
+}
+
+bool NetlistView::save() {
+    if (!behaviour_) return false;
+    text_->document()->setModified(false);  // the change this makes comes back as a refresh
+    const cmd::Result r = session_.call("veriloga_set", {{"library", lib_}, {"cell", cell_}, {"view", view_}, {"source", text_->toPlainText()}});
+    const Theme& t = Theme::current();
+    const QJsonObject o = r.value.toObject();
+    const QString errors = r.ok ? o["errors"].toString().trimmed() : r.error;
+    if (!r.ok) text_->document()->setModified(true);
+    status_->setFont(errors.isEmpty() ? font() : QFontDatabase::systemFont(QFontDatabase::FixedFont));  // the compiler points at columns
+    status_->setText(errors.isEmpty() ? QString("Module %1 compiles: %2 ports, %3 parameters.").arg(o["module"].toString()).arg(o["ports"].toArray().size()).arg(o["parameters"].toArray().size()) : errors);
+    status_->setStyleSheet(QString("color: %1;").arg((errors.isEmpty() ? t.pass : t.fail).name()));
+    if (const QJsonArray ports = o["ports"].toArray(); !ports.isEmpty()) {
+        table_->setColumnCount(2);
+        table_->setHorizontalHeaderLabels({"Port", "Direction"});
+        table_->setRowCount((int)ports.size());
+        for (int k = 0; k < (int)ports.size(); ++k) {
+            table_->setItem(k, 0, item(ports[k].toObject()["name"].toString()));
+            table_->setItem(k, 1, item(ports[k].toObject()["direction"].toString()));
+        }
+    }
+    return errors.isEmpty();
+}
+
+bool NetlistView::makeSymbol() {
+    if (!save()) return false;
+    const QJsonObject symbol{{"library", lib_}, {"cell", cell_}, {"view", "symbol"}};
+    if (!session_.call("view_list", {{"library", lib_}, {"cell", cell_}}).value.toArray().contains(QJsonObject{{"type", "symbol"}, {"view", "symbol"}})) {
+        const cmd::Result r = session_.call("symbol_generate", {{"library", lib_}, {"cell", cell_}, {"from", view_}});
+        if (!r.ok) {
+            status_->setText(r.error);
+            return false;
+        }
+    }
+    return session_.call("editor_open", symbol).ok;
 }
 
 bool NetlistView::apply() {

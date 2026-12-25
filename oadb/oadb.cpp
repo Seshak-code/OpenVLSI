@@ -486,7 +486,7 @@ int64_t Library::addPin(const std::string& cell, const std::string& view, Pin p)
     need(validDirection(p.direction), "oadb: pin direction '" + p.direction + "' is not input, output or inputOutput");
     int64_t id = 0;
     change("add pin " + p.name + " to " + cell + "/" + view, [&] {
-        needIn(viewType(cell, view), {"symbol", "schematic"}, "pins");
+        needIn(viewType(cell, view), {"symbol", "schematic", "veriloga"}, "pins");
         const int64_t v = viewId(cell, view);
         Stmt q(db_, "SELECT 1 FROM pins WHERE view_id = ?1 AND name = ?2");
         need(!q.bind(1, v).bind(2, p.name).step(), "oadb: " + cell + "/" + view + " already has a pin " + p.name);

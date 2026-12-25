@@ -55,7 +55,13 @@ public:
     QString stageName() const;
     bool sidePanelVisible() const;
     void setSidePanelVisible(bool on);
-    void closeTabAt(int index) { closeTab(index); }
+    void closeTabAt(int index, bool discard = false) {
+        letGo(discard);
+        closeTab(index);
+        letGo(false);
+    }
+    void letGo(bool discard) { discard_ = discard; }  // unsaved text goes without asking
+    static bool unsaved(QWidget* tool);  // it holds text typed and not saved
     void showLibraryManager();
     QJsonObject currentContext() const { return context(); }
     QString apiEndpoint() const;
@@ -79,6 +85,8 @@ private:
     void host(QWidget* tool);
     void adopt(QWidget* tool);
     void closeTab(int index);
+    bool discard_ = false;
+    bool mayClose(QWidget* tool);
     void rebuildMenus();
     void refreshIcons();
     void refreshStart();

@@ -207,7 +207,7 @@ void addCoreCommands(Registry& r) {
                return QJsonValue(out);
            }, true});
     r.add({"view_create", "Creates an empty view of a cell.",
-           params({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", str("view type: schematic, symbol, layout, ...")}}),
+           params({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", str("view type: schematic, symbol, layout, config, maestro, verifier or veriloga")}}),
            [](Context& c, const QJsonObject& a) {
                lib(c, a).createView(s(a, "cell"), s(a, "view"), s(a, "type"));
                return QJsonValue(a["view"]);

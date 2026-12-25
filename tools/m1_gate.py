@@ -181,6 +181,46 @@ def line_sampling(treespice, run, limit, work, lines=200):
     return mean, 1.96 * math.sqrt(sum((x - mean) ** 2 for x in p) / (lines - 1) / lines)
 
 
+BEHAVIOUR = """`include "disciplines.vams"
+`include "constants.vams"
+// the op-amp by its gain and its unity-gain frequency
+module opamp(inp, inn, ibias, out, vdd, vss);
+  input inp, inn, ibias; output out; inout vdd, vss;
+  electrical inp, inn, ibias, out, vdd, vss, x;
+  parameter real gain = 1000 from (0:inf);
+  parameter real ugf = 10M from (0:inf);
+  parameter real offset = 0;                // of the output, at balance
+  analog begin
+    I(ibias, vss) <+ 1u * V(ibias, vss);
+    // an integrator, whose loss sets the gain at DC
+    I(x) <+ 1n * (ddt(V(x)) - `M_TWO_PI * ugf * (V(inp, inn) - (V(x) - offset) / gain));
+    V(out, vss) <+ V(x);
+  end
+endmodule
+"""
+
+
+def step_behaviour(m, measured):
+    """The op-amp's schematic changed for its behaviour in Verilog-A by a config, on the benches as they are"""
+    if not (os.environ.get("OPENVAF") or shutil.which("openvaf-r") or os.path.exists(os.path.expanduser("~/eda/bin/openvaf-r"))):
+        print("  SKIP: no OpenVAF (OPENVAF, the PATH or ~/eda/bin): the op-amp's Verilog-A is not compiled")
+        return
+    text = BEHAVIOUR.replace("gain = 1000", f"gain = {10 ** (measured['gain'] / 20)!r}").replace("ugf = 10M", f"ugf = {measured['ugf']!r}").replace("offset = 0;", f"offset = {measured['vout']!r};")
+    made = m("veriloga_set", library="design", cell="opamp", source=text)
+    check(made["errors"] == "" and [p["name"] for p in made["ports"]] == ["inp", "inn", "ibias", "out", "vdd", "vss"], f"the op-amp's behaviour compiles: {made['errors']}")
+    got = {}
+    for bench, cards in (("tb_ol", [".ac dec 20 1 10G"]), ("tb_cl", [".tran 1n 1.5u 0 1n"])):
+        cfg = dict(library="design", cell=bench, view="behaviour")
+        used = m("config_set", **cfg, top=f"design/{bench}/schematic", viewList=["spice", "schematic"], bindings={"design/opamp": "veriloga"})
+        check({c["cell"]: c["uses"] for c in used["cells"]}["opamp"] == "veriloga", f"a config binds the op-amp in {bench} to it")
+        got[bench] = m("simulate", **cfg, cards=cards)["run"]
+    e = lambda run, x: m("wave_eval", run=got[run], expression=x)  # noqa: E731
+    gain, ugf, step = e("tb_ol", "dB20(value(VF(out), 10))"), e("tb_ol", "ugf(VF(out))"), e("tb_cl", "value(VT(out), 1.4u) - value(VT(out), 40n)")
+    loop = 10 ** (measured["gain"] / 20)
+    check(abs(gain - measured["gain"]) < 0.3 and abs(ugf / measured["ugf"] - 1) < 0.02 and abs(step / (0.2 * loop / (1 + loop)) - 1) < 1e-3,
+          f"on the same benches it has the transistors' gain ({gain:.1f} dB, theirs {measured['gain']:.1f}) and unity-gain frequency ({ugf / 1e6:.1f} MHz, {measured['ugf'] / 1e6:.1f}), and as a follower steps by {step:.4f} V, a gain of {loop:.0f} in its loop")
+
+
 def bundle(app, ws):
     """Every Mach-O file in the bundle links only the system's libraries and the bundle's own; the app starts in an
     empty environment (no Homebrew on PATH, no Qt variables) and stays up. ponytail: a stand-in for a clean macOS
@@ -304,6 +344,9 @@ def main():
     for n, (ratio, t, ref, corner, temp) in worst.items():
         check(ratio <= 1, f"{n}: TreeSPICE matches ngspice at every point (worst {t:.6g} vs {ref:.6g}, {corner} {temp} C, "
                           f"{ratio:.2f} of the tolerance)")
+
+    nominal = {n: o["value"] for p in points if p["corner"] == "Nominal" and p["temperature"] == "27" for n, o in p["outputs"].items()}
+    step_behaviour(m, nominal)
 
     print(f"4. Monte Carlo: {a.samples} samples, process and mismatch")
     mc = m("ade_run", mode="montecarlo", **view)

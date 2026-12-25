@@ -61,19 +61,19 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
     });
 
     session_.addCommand({"editor_open", "Opens a view's tool (the GUI's command): the schematic or symbol editor, the layout editor, ADE Explorer on a maestro view, "
-                                        "the Verifier, the hierarchy editor on a config view, or an extracted view's netlist; returns the view's type.",
+                                        "the Verifier, the hierarchy editor on a config view, an extracted view's netlist, or a veriloga view's text; returns the view's type.",
                          cmd::object({{"library", cmd::param("string", "library name")}, {"cell", cmd::param("string", "cell name")},
                                       {"view", cmd::param("string", "view name")}}),
                          [this](cmd::Context& c, const QJsonObject& a) {
                              const QString lib = a["library"].toString(), cell = a["cell"].toString(), view = a["view"].toString();
                              const std::string type = c.workspace.library(lib.toStdString()).viewType(cell.toStdString(), view.toStdString());
-                             if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted")
-                                 throw std::runtime_error("no tool for a " + type + " view yet (schematic, symbol, maestro, layout, verifier, config and extracted)");
+                             if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted" && type != "veriloga")
+                                 throw std::runtime_error("no tool for a " + type + " view yet (schematic, symbol, maestro, layout, verifier, config, extracted and veriloga)");
                              QPointer<QWidget>& e = editors_[lib + "/" + cell + "/" + view];
                              if (!e && type == "maestro") e = new AdeExplorer(session_, lib, cell, view, this);
                              else if (!e && type == "layout") e = new LayoutViewer(session_, lib, cell, view, this);
                              else if (!e && type == "verifier") e = new Verifier(session_, lib, cell, view, this);
-                             else if (!e && (type == "config" || type == "extracted")) e = new NetlistView(session_, lib, cell, view, this);
+                             else if (!e && (type == "config" || type == "extracted" || type == "veriloga")) e = new NetlistView(session_, lib, cell, view, this);
                              else if (!e) e = new ViewEditor(session_, lib, cell, view, this);
                              present(e);
                              return QJsonValue(QString::fromStdString(type));

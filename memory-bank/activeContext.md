@@ -17,6 +17,8 @@
   - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
     characterization step (its scan-enable check restated).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
+  - `veriloga` views (`sim/veriloga`, `veriloga_set`, `veriloga_get`; the netlist view edits them). Needs OpenVAF: on this Mac it is `Coding Projects/tools/OpenVAF/target/release/openvaf-r`, not on the PATH: set
+    `OPENVAF`, or link it into `~/eda/bin` (the owner's to do). A tab with unsaved text asks before it closes, and so does quitting.
   - Matched pairs in two rows (`constraint_add {rows: 2}`, `layout_pcell_pair {rows}`); m3_gate step_quad.
   - `cell_copy`, `view_copy`; `cell_rename` carries the instances, configs and ADE setups that name the cell, in every library.
   - `lib_variation` and `timing_analyze {variation: 3}`: POCV from the PDK's mismatch, by one-sigma moves of each named draw (no random samples). m7_gate step_variation. `pdk_install` writes the slow and fast

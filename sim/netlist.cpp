@@ -3,12 +3,14 @@
 #include <functional>
 
 #include "sch/schematic.h"
+#include "sim/veriloga.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <sstream>
@@ -42,6 +44,7 @@ bool startsWith(const std::string& s, const std::string& p) { return upper(s).rf
 struct Netlister {
     oadb::Workspace& ws;
     std::vector<std::string> viewList{"spice", "schematic"};
+    bool own = false;                          // a config's list; without one a cell with neither may be Verilog-A alone
     std::map<std::string, std::string> bindings;
     std::set<std::string> globals;
     std::string subckts;                       // definitions, each after the ones it uses
@@ -61,12 +64,14 @@ struct Netlister {
                 continue;
             }
             for (const auto& info : l.views(cell))
-                if (info.name == v && (info.type == "schematic" || info.type == "extracted")) return v;
+                if (info.name == v && (info.type == "schematic" || info.type == "extracted" || info.type == "veriloga")) return v;
         }
+        if (!own && b == bindings.end())
+            for (const auto& info : l.views(cell)) if (info.type == "veriloga") return info.name;
         std::string list;
         for (const auto& v : tries) list += (list.empty() ? "" : " ") + v;
         throw Error("netlist: " + lib + "/" + cell + (b != bindings.end() ? " is bound to '" + list + "', which is not" : " has none of the views")
-                    + " (" + list + ") a netlist can use: a schematic or extracted view, or spice with a spice cell property");
+                    + " (" + list + ") a netlist can use: a schematic, extracted or veriloga view, or spice with a spice cell property");
     }
 
     // a net's SPICE node
@@ -182,6 +187,34 @@ struct Netlister {
                 for (auto it = g.begin(); it != g.end(); ++it) params[it.key().toStdString()] = str(it.value());
                 element = startsWith(i.name, prefix) ? i.name : prefix + i.name;
                 o << element << " " << expand(tmpl, i, nets, d ? parsed(*d).toObject() : QJsonObject(), where) << "\n";
+            } else if (ws.library(i.lib).viewType(i.cell, sw) == "veriloga") {
+                // A module of its own: OSDI's N element on its ports in their order, its parameters on a model card
+                oadb::Library& l = ws.library(i.lib);
+                const auto source = l.prop(i.cell, sw, "source");
+                if (!source) throw Error("netlist: " + i.lib + "/" + i.cell + "/" + sw + " has no text yet (veriloga_set)");
+                const std::string text = parsed(*source).toString().toStdString();
+                VerilogA module;
+                try {
+                    module = readVerilogA(text);
+                    const Model md{compileVerilogA(text, (std::filesystem::absolute(std::filesystem::path(ws.file()).parent_path()) / "veriloga" / (i.lib + "_" + i.cell)).string()), ""};
+                    if (std::none_of(models.begin(), models.end(), [&](const Model& x) { return x.file == md.file; })) models.push_back(md);
+                } catch (const std::exception& e) {
+                    throw Error("netlist: " + i.lib + "/" + i.cell + "/" + sw + " does not compile: " + e.what());
+                }
+                element = startsWith(i.name, "N") ? i.name : "N" + i.name;
+                o << element;
+                for (const auto& p : module.ports) {
+                    if (!nets.count(p.name)) throw Error("netlist: " + where + ": the symbol has no pin " + p.name + ", which module " + module.module + " has");
+                    o << " " << nets.at(p.name);
+                }
+                if (nets.size() != module.ports.size()) throw Error("netlist: " + where + ": the symbol has pins that module " + module.module + " has not");
+                o << " " << module.module << "_" << i.name << "\n.model " << module.module << "_" << i.name << " " << module.module;
+                for (const auto& [k, v] : i.params) {
+                    if (std::find(module.parameters.begin(), module.parameters.end(), k) == module.parameters.end()) throw Error("netlist: " + where + ": module " + module.module + " has no parameter " + k);
+                    if (v.empty() || std::any_of(v.begin(), v.end(), [](unsigned char c) { return std::isspace(c) || c < 0x20; })) throw Error("netlist: " + where + ": parameter " + k + " = '" + v + "' is empty or holds spaces");
+                    o << " " << k << "=" << v;
+                }
+                o << "\n";
             } else {
                 if (!i.params.empty())
                     throw Error("netlist: " + where + ": parameters on a subcircuit instance are not supported yet");
@@ -296,7 +329,7 @@ Netlister configured(oadb::Workspace& ws, const std::string& lib, const std::str
         if (parts.size() == 3) tl = parts[0].toStdString(), tc = parts[1].toStdString(), tv = parts[2].toStdString();
         else tl.clear();
         if (const auto vl = l.prop(cell, view, "viewList")) {
-            n.viewList.clear();
+            n.viewList.clear(), n.own = true;
             for (const auto& v : parsed(*vl).toArray()) n.viewList.push_back(v.toString().toStdString());
             if (n.viewList.empty()) throw Error("netlist: config " + cell + "/" + view + ": an empty viewList");
         }
@@ -329,7 +362,7 @@ ConfigInfo configInfo(oadb::Workspace& ws, const std::string& lib, const std::st
             oadb::Library& master = ws.library(l);
             if (master.cellProp(c, "spice")) cellInfo.views.push_back("spice");
             for (const auto& known : master.views(c))
-                if (known.type == "schematic" || known.type == "extracted") cellInfo.views.push_back(known.name);
+                if (known.type == "schematic" || known.type == "extracted" || known.type == "veriloga") cellInfo.views.push_back(known.name);
             try {
                 cellInfo.uses = n.switchView(l, c);
             } catch (const std::exception& e) {

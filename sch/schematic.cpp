@@ -347,7 +347,7 @@ Connectivity extract(oadb::Workspace& ws, const std::string& libName, const std:
 }
 
 void generateSymbol(oadb::Library& lib, const std::string& cell, const std::string& from, const std::string& to) {
-    if (lib.viewType(cell, from) != "schematic") throw oadb::Error("sch: " + cell + "/" + from + " is not a schematic");
+    if (const std::string t = lib.viewType(cell, from); t != "schematic" && t != "veriloga") throw oadb::Error("sch: " + cell + "/" + from + " is not a schematic or a veriloga view");
     const auto ports = lib.pins(cell, from);
     if (ports.empty()) throw oadb::Error("sch: " + cell + "/" + from + " has no pins to make a symbol from");
     std::vector<oadb::Pin> left, right, top;

@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSaveFile>
@@ -611,9 +612,28 @@ void Shell::host(QWidget* tool) {
     if (auto* n = qobject_cast<NetlistView*>(tool)) noteRecent(n->library() + "/" + n->cell() + "/" + n->view());
 }
 
+// Text typed and not saved: saved or let go, as the person says; false to stay
+bool Shell::unsaved(QWidget* tool) {
+    auto* rtl = qobject_cast<RtlEditor*>(tool);
+    auto* text = qobject_cast<NetlistView*>(tool);
+    return (rtl && rtl->modified()) || (text && text->modified());
+}
+
+bool Shell::mayClose(QWidget* tool) {
+    if (discard_ || !unsaved(tool)) return true;
+    auto* rtl = qobject_cast<RtlEditor*>(tool);
+    auto* text = qobject_cast<NetlistView*>(tool);
+    const auto answer = QMessageBox::question(this, "Unsaved text", tabTitle(tool) + " has changes that are not saved.", QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    if (answer == QMessageBox::Save) {
+        if (rtl) return rtl->save();
+        text->save();  // saved, whether it compiles or not
+    }
+    return answer != QMessageBox::Cancel;
+}
+
 void Shell::closeTab(int index) {
     QWidget* w = tabs_->widget(index);
-    if (!w || w == start_) return;
+    if (!w || w == start_ || !mayClose(w)) return;
     tabs_->removeTab(index);
     w->deleteLater();
 }
@@ -880,7 +900,7 @@ CommandPalette* Shell::newPalette() {
             const QString cell = c.key();
             for (const auto& v : c.value().toArray()) {
                 const QString view = v.toObject()["view"].toString(), type = v.toObject()["type"].toString();
-                if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted") continue;
+                if (type != "schematic" && type != "symbol" && type != "maestro" && type != "layout" && type != "verifier" && type != "config" && type != "extracted" && type != "veriloga") continue;
                 entries.push_back({cell + " " + view, lib + "/" + cell + "/" + view + " (" + type + ")", type, [this, lib, cell, view] {
                                        session_.call("editor_open", {{"library", lib}, {"cell", cell}, {"view", view}});
                                    }});
@@ -903,6 +923,8 @@ void Shell::openPalette() {
 }
 
 void Shell::closeEvent(QCloseEvent* e) {
+    for (int k = 0; k < tabs_->count(); ++k)
+        if (!mayClose(tabs_->widget(k))) return e->ignore();
     QMainWindow::closeEvent(e);
     qApp->quit();
 }
