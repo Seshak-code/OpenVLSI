@@ -1,5 +1,26 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-24 — the suite, continued, on `rebuild/suite` (after #68, #69, merged): one PR, #70, kept growing**
+
+- **Owner (2026-12-24):** away; loop until the credits run out, everything in one PR for them to merge.
+- **Done, each with its check:**
+  - Characterization runs are jobs (`wait: false`, `lib_characterize_result`, `job_stop`, Stop Job); scan flip-flops, latches, minimum pulse widths, sequential leakage,
+    energy of edges that move no output (IHP's agree within 1-2 % per state).
+  - `flow_explore` / `_report` / `_list` (Cerebrus): a grid of settings, several runs at once, the best and the front of the trades; New run's Explore field; a tab with a chart.
+  - Formal, on the Yosys and ABC already here: `formal_equivalence` (RV32I in 2 s), `formal_prove`; `tests/test_formal`. Source editor's Prove, a run's Check Equivalence.
+  - `power_analyze`: a gate-level test's activity at its own clock, power by kind and cell, electromigration against the tech LEF's limits; `timing_analyze`'s `ocv`.
+  - DFT: `flow_run`'s `scan_chains`, `dft_patterns` (dft/atpg), `tests/test_dft` (exhaustive truth on 90 circuits); a run's Test Patterns.
+- **Learned:**
+  - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
+  - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.
+    An uninitialized register is not a don't-care: `formalff -ff2anyinit` before `xprop`.
+  - OpenROAD bfac054 crashes in timing-driven placement on a netlist with scan chains (`GPL_TIMING_DRIVEN=0`).
+  - A flip-flop's leakage falls like 1/t: 100 ns reads double; it settles by 10 us.
+- **Not run with real mouse events yet:** the new tabs and buttons (offscreen tests only).
+- **Next:** docs/rebuild.md, "Order".
+
+---
+
 **Last session: Claude Code (dev), 2026-12-24 — power, layout and flip-flops in characterization, on `rebuild/liberate-seq` (after #67, merged)**
 
 - **Owed checks, all passed:** ctest 25/25 (`ctest -j4`: 79 s against 13 minutes), m7_gate `liberate` (November's five had really failed its path
