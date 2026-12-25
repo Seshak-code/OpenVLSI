@@ -648,8 +648,10 @@ void addLayoutEditCommands(Registry& r) {
                    // Both rows share their columns: every origin is past the widest left extent, so a p and an n device line up
                    constexpr int64_t kMargin = 310;  // NWell's enclosure, the largest reach left of a cell's origin
                    int64_t rowTop = 0, x[2] = {0, 0}, nwellX0 = INT64_MAX, nwellX1 = INT64_MIN, nwellY0 = INT64_MAX, nwellY1 = INT64_MIN;
+                   // (a capacitor, far taller than a transistor, stands beside both rows; in a symmetric layout it is on the axis, in the lower one)
+                   const bool aside = symmetric.empty() && std::any_of(devices.begin(), devices.end(), [](const Device& d) { return d.resistor != "cap_cmim"; });
                    for (const auto& d : devices)
-                       if (!d.pmos) rowTop = std::max(rowTop, layout::extentOf(d.g).y1);
+                       if (!d.pmos && !(aside && d.resistor == "cap_cmim")) rowTop = std::max(rowTop, layout::extentOf(d.g).y1);
                    const int64_t pY = rowTop + 1500;
                    std::map<std::pair<bool, std::string>, bool> tied;
                    struct Cell { std::string master; layout::Generated g; bool upper; QJsonObject nets; };
@@ -712,7 +714,9 @@ void addLayoutEditCommands(Registry& r) {
                        int64_t since[2] = {0, 0};
                        const auto next = [&](const Cell& c) { put(c, x[c.upper] + kMargin, false), x[c.upper] += kMargin + layout::extentOf(c.g).x1 + kGap; };
                        const auto isTie = [](const Cell& c) { return c.nets["instance"].toString().startsWith("tie "); };
+                       const auto isAside = [&](const Cell& c) { return aside && c.master.rfind("cmim_", 0) == 0; };
                        for (const Cell& c : cells) {
+                           if (isAside(c)) continue;
                            if (!isTie(c) && x[c.upper] > since[c.upper] && x[c.upper] + kMargin + layout::extentOf(c.g).x1 - since[c.upper] > kTieEvery) {
                                for (const Cell& tie : cells)
                                    if (isTie(tie) && tie.upper == c.upper) next(tie);
@@ -720,6 +724,9 @@ void addLayoutEditCommands(Registry& r) {
                            }
                            next(c);
                        }
+                       x[0] = std::max(x[0], x[1]);
+                       for (const Cell& c : cells)
+                           if (isAside(c)) next(c);
                    } else {
                        // Each row about one axis: those with no partner in the middle, the pairs outside them, first to last, each one's second mirrored; then the ties.
                        // ponytail: several alone in the middle are centred together, not each: give them one device, a matched pair or a mirror, to have them on the axis
