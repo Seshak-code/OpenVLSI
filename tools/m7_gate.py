@@ -22,8 +22,10 @@ It grows with the milestone's slices. Now:
 Needs OpenROAD-flow-scripts' ihp-sg13g2 platform (scripts/setup_eda_tools.sh) for the cells' files and KLayout for the decks.
 """
 import argparse
+import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -198,6 +200,38 @@ def step_and2(m, work):
         edge = m("wave_eval", run=run, expression='cross(VT(y), 0.6, 1, "rising")') - m("wave_eval", run=run, expression='cross(VT(b), 0.6, 2, "rising")')
         print(f"    {view}: y at ab = 00, 01, 10, 11: {[round(v, 2) for v in ys]}; b to y {edge * 1e12:.1f} ps", flush=True)
         check([v > 1.0 for v in ys] == [False, False, False, True] and 10e-12 < edge < 500e-12, f"simulated from its {view}, the AND2's truth table, at transistor level")
+
+
+def step_import(m, work, flowdir):
+    """IHP's cells from their CDL as schematics, held to IHP's own layouts of them by its LVS deck"""
+    print("Schematics from a CDL file", flush=True)
+    cdl = glob.glob(os.path.join(flowdir, "platforms/ihp-sg13g2/cdl/sg13g2_stdcell.cdl"))[0]
+    cells = ["sg13g2_nand2_1", "sg13g2_xor2_1", "sg13g2_a21oi_1", "sg13g2_mux2_1", "sg13g2_dfrbpq_1"]
+    m("library_create", library="mine", path=os.path.join(work, "mine.oalib"))
+    m("layout_tech_set", library="mine", tech="sg13g2")
+    r = m("netlist_import", library="mine", file=cdl, cells=cells)
+    check(sorted(r["cells"]) == sorted(cells) and not r["open_pins"], f"netlist_import: {len(r['cells'])} cells, {r['instances']} transistors, left out {r['parameters_left_out']}")
+    bad = {c: k for c in cells for k in [m("schematic_check", library="mine", cell=c, view="schematic")] if not k["ok"] or k["warnings"]}
+    check(not bad, f"every schematic checks, nothing loose: {str(bad)[:300]}")
+    matched = {}
+    for c in cells:
+        m("view_copy", library="sg13g2_stdcell", cell=c, view="layout", to_library="mine")
+        lvs = m("verify_lvs", library="mine", cell=c)
+        matched[c] = lvs.get("matched")
+    check(all(matched.values()), f"IHP's LVS deck: IHP's layouts match the schematics made of its netlist: {matched}")
+    # a hierarchy in SPICE's own words: a cell of the PDK's, ideal devices, a global, ground as 0
+    file = os.path.join(work, "bench.sp")
+    with open(file, "w") as f:
+        f.write("* a buffer and its load\n.global vpos\n.subckt mybuf a y vpos vss\nXI1 a n\n+ vpos vss sg13g2_none\n.ends\n")
+    check("sg13g2_none" in m.refused("netlist_import", library="mine", file=file) and "mybuf" not in m("cell_list", library="mine"), "a cell there is none of is named, and nothing is made")
+    with open(file, "w") as f:
+        f.write("* a buffer and its load\n.global vpos\n.subckt mybuf a y vss\nXI1 n a\n+ vpos vss sg13g2_inv_1\nXI2 y n vpos vss sg13g2_inv_1\nCL y vss 5f $ a load\nR1 y vss r = 1meg\n.ends\n.subckt top out\nXB in out 0 mybuf\nV1 vpos 0 dc 1.2\nV2 in 0 1.2\n.ends\n")
+    r = m("netlist_import", library="mine", file=file)
+    deck = m("netlist", library="mine", cell="top", view="schematic")
+    check(r["instances"] == 7 and ".global vpos!" in deck and "V1 vpos! 0 dc 1.2" in deck and re.search(r"CL y vss 5f", deck) and re.search(r"R1 y vss 1meg", deck), f"SPICE with a hierarchy, ideal devices and a global net comes back as the same netlist")
+    run = m("simulate", library="mine", cell="top", view="schematic", cards=[".op"])["run"]
+    out = m("wave_eval", run=run, expression="VOP(out)")
+    check(abs(out - 1.2) < 0.01, f"and simulates: the buffer's output is at {out:.3f} V")
 
 
 def step_bus(m, work):
@@ -847,6 +881,7 @@ def main():
     m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
     step_cells(m)
     step_and2(m, work)
+    step_import(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_bus(m, work)
     step_chip(m, work)
     step_chip_test(m, work)

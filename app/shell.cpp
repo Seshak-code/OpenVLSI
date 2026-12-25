@@ -299,6 +299,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     fileMenu_->addAction("New View…", this, [this] { runForm("view_create", context()); });
     fileMenu_->addAction("Open Cellview…", QKeySequence::Open, this, [this] { runForm("editor_open", context()); });
     fileMenu_->addSeparator();
+    fileMenu_->addAction("Import Netlist…", this, [this] { runForm("netlist_import", context()); });
     fileMenu_->addAction("Import GDS…", this, [this] { runForm("layout_import_gds", context()); });
     fileMenu_->addAction("Export GDS…", this, [this] { runForm("layout_export_gds", context()); });
     fileMenu_->addSeparator();
@@ -352,7 +353,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     api_ = new ApiServer(session_, this);
     if (!api_->listening()) qWarning("OpenVLSI API: %s", qPrintable(api_->error()));
     bindActions(this, {{"New Library…", "library_create"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Open Cellview…", "editor_open"},
-                       {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
+                       {"Import Netlist…", "netlist_import"}, {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
                        {"Close Tab", "ui_tab_close"}, {"Quit", "ui_quit"}, {"Command Palette", "api_list"}, {"Command Window", "ui_console"}, {"Jobs", "ui_jobs"}, {"Tcl Console", "console_open"}, {"Python Console", "console_open"}, {"Run DRC…", "verify_drc"},
                        {"Run LVS…", "verify_lvs"}, {"Netlist as Verilog…", "netlist_verilog"}, {"Characterize Cell…", "lib_characterize"}, {"Characterize Variation…", "lib_variation"}, {"EDA Tools…", "ui_help"}, {"Keyboard Shortcuts…", "ui_shortcuts"},
                        {"User Guide", "ui_help"}, {"Command Reference", "ui_help"}, {"About OpenVLSI", "ui_help"}, {"Side Panel", "ui_panel"}, {"Design", "ui_stage"},

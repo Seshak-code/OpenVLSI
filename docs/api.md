@@ -795,6 +795,16 @@ Returns a schematic's (or a config view's) hierarchy as SPICE for TreeSPICE.
 | `library` | string | yes | library name |
 | `view` | string | yes | view name: a schematic, or a config naming one |
 
+### `netlist_import`
+
+Makes schematics of a CDL or SPICE file: a cell in the library for each .SUBCKT, with a symbol of its ports (its *.PININFO their directions) and a schematic of its devices, each net by name on its pins. A device is the workspace's cell of its model's name (sg13_lv_nmos), or analogLib's res, cap, ind, vdc or idc where it has a value; a subcircuit is the file's own, or a cell of any library. Nothing is made when one is not to be found. Returns the cells, how many instances, the parameters that were left out as the cells have none of that name (areas and perimeters), and pins the file leaves open. One undo step.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cells` | array |  | these subcircuits alone (default all) |
+| `file` | string | yes | the netlist: an absolute path |
+| `library` | string | yes | the library to make them in |
+
 ### `netlist_verilog`
 
 A schematic's hierarchy as structural Verilog, for a test of a chip built by hand (test_run, level rtl): a module per schematic, the PDK's cells and flow-built blocks by their Verilog models (their ports only: a standard cell's model has no supply pins), bus pins as vectors. Writes verilog/<library>_<cell>.v; returns it and the model files a simulation of it needs.
