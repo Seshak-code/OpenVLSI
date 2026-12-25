@@ -71,7 +71,7 @@ QString apiReference(Session& session) {
     std::map<QString, const cmd::Command*> byName;
     for (const auto* c : session.registry().commands()) byName[c->name] = c;
     static const std::vector<std::pair<QString, QString>> groups = {
-        {"api_", "The API itself"}, {"ui_", "The window (*app*)"}, {"library_", "Libraries"}, {"cell_", "Cells"}, {"view_", "Views"}, {"prop_", "Properties"}, {"edit_", "Undo and redo"},
+        {"api_", "The API itself"}, {"ui_", "The window (*app*)"}, {"menu_", "The window (*app*)"}, {"library_", "Libraries"}, {"cell_", "Cells"}, {"view_", "Views"}, {"prop_", "Properties"}, {"edit_", "Undo and redo"},
         {"instance_", "Schematics"}, {"wire_", "Schematics"}, {"pin_", "Schematics"}, {"label_", "Schematics"}, {"schematic_", "Schematics"}, {"constraint_", "Schematics"}, {"symbol_", "Schematics"}, {"object", "Schematics"},
         {"editor_", "Editors (*app*)"}, {"netlist", "Simulation"}, {"simulate", "Simulation"}, {"results_", "Simulation"}, {"wave_", "Simulation"}, {"waveform_", "Waveform viewer (*app*)"},
         {"ade_view_", "ADE Explorer (*app*)"}, {"ade_", "ADE"}, {"verifier_view_", "ADE Verifier's window (*app*)"}, {"verifier_", "ADE Verifier"}, {"pdk_", "PDKs"},
@@ -143,7 +143,7 @@ void addUiCommands(Session& session, Shell& shell) {
          [sh](cmd::Context&, const QJsonObject&) {
              const QJsonObject context = sh->currentContext();
              return QJsonValue(QJsonObject{{"tabs", strings(sh->tabTitles())}, {"active", sh->tabs()->currentIndex()}, {"active_title", sh->tabs()->tabText(sh->tabs()->currentIndex())},
-                                           {"stage", sh->stageName()}, {"side_panel", sh->sidePanelVisible()}, {"console", sh->consoleVisible()},
+                                           {"stage", sh->stageName()}, {"menus", strings(sh->menuTitles())}, {"side_panel", sh->sidePanelVisible()}, {"console", sh->consoleVisible()},
                                            {"appearance", Theme::modeName(Theme::mode())}, {"context", context}, {"recent", strings(sh->recentViews())},
                                            {"focus", QApplication::focusWidget() ? QString(QApplication::focusWidget()->metaObject()->className()) : QString()}, {"window_active", sh->isActiveWindow()}, {"focus_window", QGuiApplication::focusWindow() ? QString(QGuiApplication::focusWindow()->metaObject()->className()) + " " + QGuiApplication::focusWindow()->title() : QString()},
                                            {"modal", QApplication::activeModalWidget() ? QApplication::activeModalWidget()->windowTitle() : QString()},
@@ -214,6 +214,22 @@ void addUiCommands(Session& session, Shell& shell) {
              for (QPushButton* b : tool->findChildren<QPushButton*>()) out.append(QJsonObject{{"text", b->text()}, {"command", b->property("api").toString()}});
              return QJsonValue(out);
          }});
+
+    const QJsonObject kMenu = cmd::param("string", "the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools)"), kText = cmd::param("string", "what the item says");
+    add({"menu_item_set", "Adds an item of yours to the window's menus, or replaces the one of that menu and text: it runs a command, or a script (console_eval with your code). Kept beside the workspace.",
+         cmd::object({{"menu", kMenu}, {"text", kText}, {"command", cmd::param("string", "the command it runs")}},
+                     {{"arguments", cmd::param("object", "its arguments; {library}, {cell} and {view} in a string are the open cellview's. With a required one missing, the item opens the command's form")},
+                      {"key", cmd::param("string", "a keyboard shortcut, as Ctrl+Shift+1")}, {"form", cmd::param("boolean", "true: always open the command's form, filled with the arguments")}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             sh->setMenuItem(a);
+             return QJsonValue(sh->menuItems());
+         }});
+    add({"menu_item_remove", "Takes an item of yours out of the menus; returns those left.", cmd::object({{"menu", kMenu}, {"text", kText}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             sh->removeMenuItem(a["menu"].toString(), a["text"].toString());
+             return QJsonValue(sh->menuItems());
+         }});
+    add({"menu_items", "Your own menu items.", cmd::object({}), [sh](cmd::Context&, const QJsonObject&) { return QJsonValue(sh->menuItems()); }});
 
     addInputCommands(session, shell);
 
@@ -348,15 +364,15 @@ void addUiCommands(Session& session, Shell& shell) {
              layout(a)->setPathOverlay(points, QString("%1 to %2, slack %3 ns at %4").arg(path["startpoint"].toString(), path["endpoint"].toString()).arg(path["slack_ns"].toDouble(), 0, 'f', 3).arg((path["mode"].toString("func") == "func" ? QString() : path["mode"].toString() + " ") + path["corner"].toString()));
              return path["slack_ns"].toVariant().toJsonValue();
          }});
-    add({"layout_view_power", "Draws a power net's IR map from an implementation run's analysis over its layout. Returns the worst drop in mV.",
-         viewParams({{"run", cmd::param("string", "an implementation run")}, {"net", cmd::param("string", "VDD or VSS")}}),
+    add({"layout_view_power", "Draws a power net's IR map from an implementation run's analysis over its layout, or (dynamic) each cell's worst moment. Returns the worst drop in mV.",
+         viewParams({{"run", cmd::param("string", "an implementation run")}, {"net", cmd::param("string", "VDD, VSS or dynamic")}}),
          [s, layout](cmd::Context&, const QJsonObject& a) {
              const cmd::Result r = s->call("power_map", {{"run", a["run"]}, {"net", a["net"]}});
              if (!r.ok) refuse(r.error);
              const QJsonObject map = r.value.toObject();
              std::vector<std::array<double, 3>> nodes;
              for (const auto& n : map["nodes"].toArray()) nodes.push_back({n.toArray()[0].toDouble(), n.toArray()[1].toDouble(), n.toArray()[2].toDouble()});
-             layout(a)->setHeatOverlay(nodes, map["worst_mv"].toDouble(), QString("%1 IR drop: red %2 mV").arg(a["net"].toString()).arg(map["worst_mv"].toDouble(), 0, 'f', 2));
+             layout(a)->setHeatOverlay(nodes, map["worst_mv"].toDouble(), QString("%1: red %2 mV").arg(a["net"] == "dynamic" ? QString("Worst drop over time") : a["net"].toString() + " IR drop").arg(map["worst_mv"].toDouble(), 0, 'f', 2));
              return map["worst_mv"].toVariant().toJsonValue();
          }});
     add({"layout_view_overlay_clear", "Clears a timing path or IR map from a layout's viewer.", viewParams(),

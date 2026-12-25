@@ -26,6 +26,32 @@ Every command: its name, description, parameters as a JSON schema, whether it on
 
 ## The window (*app*)
 
+### `menu_item_remove`
+
+Takes an item of yours out of the menus; returns those left.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `menu` | string | yes | the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools) |
+| `text` | string | yes | what the item says |
+
+### `menu_item_set`
+
+Adds an item of yours to the window's menus, or replaces the one of that menu and text: it runs a command, or a script (console_eval with your code). Kept beside the workspace.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `arguments` | object |  | its arguments; {library}, {cell} and {view} in a string are the open cellview's. With a required one missing, the item opens the command's form |
+| `command` | string | yes | the command it runs |
+| `form` | boolean |  | true: always open the command's form, filled with the arguments |
+| `key` | string |  | a keyboard shortcut, as Ctrl+Shift+1 |
+| `menu` | string | yes | the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools) |
+| `text` | string | yes | what the item says |
+
+### `menu_items`
+
+Your own menu items.
+
 ### `ui_actions`
 
 Every menu item and button of the active tab, with the command that does the same.
@@ -1353,13 +1379,13 @@ Draws a timing path of an implementation run over its layout: run and index into
 
 ### `layout_view_power`
 
-Draws a power net's IR map from an implementation run's analysis over its layout. Returns the worst drop in mV.
+Draws a power net's IR map from an implementation run's analysis over its layout, or (dynamic) each cell's worst moment. Returns the worst drop in mV.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
-| `net` | string | yes | VDD or VSS |
+| `net` | string | yes | VDD, VSS or dynamic |
 | `run` | string | yes | an implementation run |
 | `view` | string | yes | the view |
 
@@ -2393,8 +2419,11 @@ A run's power, and what its power grid makes of it. The power by kind of cell an
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `corner` | string |  | a corner's Liberty (default the platform's nominal) |
+| `cycle` | integer |  | with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest |
 | `dut` | string |  | the design's instance in that test, as tb.dut (default: as the test was run) |
+| `dynamic` | boolean |  | with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle |
 | `run` | string | yes | an implementation run: <design>/run.N |
+| `step_ps` | number |  | with dynamic: the time step (default 10) |
 | `supply_v` | number |  | the supply, in volts |
 | `test` | string |  | a gate-level test of this run, <name>/run.N: its activity |
 | `wait` | boolean |  | wait for it (default true) |
@@ -2405,7 +2434,7 @@ The voltage drop at every node of a power net, for a map: [x, y, drop] in micron
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `net` | string | yes | VDD or VSS |
+| `net` | string | yes | VDD or VSS; or dynamic, each cell's worst moment between the two |
 | `run` | string | yes | an implementation run: <design>/run.N |
 
 ### `power_report`

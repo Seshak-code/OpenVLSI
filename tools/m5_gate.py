@@ -432,6 +432,25 @@ def main():
     except RuntimeError as e:
         why = str(e)
     check("not a gate-level test" in why, "an RTL test's activity is refused: its names are not the netlist's")
+    try:
+        m("power_analyze", run=run, dynamic=True)
+        why = ""
+    except RuntimeError as e:
+        why = str(e)
+    check("needs a gate-level test" in why, "a drop over time without a test is refused")
+    coarse = m("power_analyze", run=run, test=gate["run"], dynamic=True)
+    fine = m("power_analyze", run=run, test=gate["run"], dynamic=True, step_ps=4)
+    d, f_ = coarse.get("dynamic", {}), fine.get("dynamic", {})
+    check(d and f_, f"power_analyze over time: {coarse.get('error', '')} {fine.get('error', '')}")
+    # the charge its cycles draw is the power OpenSTA reports, less the leakage, at the test's clock
+    watts = sum(g["internal_mw"] + g["switching_mw"] for k, g in coarse["power"].items() if k == "total")
+    drawn = d["average_cycle_pc"] * coarse["supply_v"] / coarse["clock_period_ns"]
+    check(abs(drawn / watts - 1) < 0.05, f"its cells draw {d['average_cycle_pc']:.2f} pC a cycle, {drawn:.3f} mW: the {watts:.3f} mW of the power report")
+    still = max(n["worst_drop_mv"] for n in coarse["nets"])
+    check(d["cycle_pc"] > d["average_cycle_pc"] and d["worst_drop_mv"] > 5 * still and abs(d["worst_drop_mv"] / f_["worst_drop_mv"] - 1) < 0.08,
+          f"in cycle {d['cycle']:.0f} of {d['cycles']:.0f}, the busiest, {d['worst_instance']} loses {d['worst_drop_mv']:.1f} mV for a moment ({f_['worst_drop_mv']:.1f} at a 4 ps step), where the average current costs {still:.2f}")
+    around = m("power_map", run=run, net="dynamic")
+    check(len(around["nodes"]) > 500 and abs(around["worst_mv"] - f_["worst_drop_mv"]) < 0.1, f"and each of {len(around['nodes'])} cells' worst moment is on the map")
     files = m("flow_artifacts", run=run)
     check(any(f.endswith("6_final.gds") for f in files["results"]) and any(f.endswith("6_final.spef") for f in files["results"]), "flow_artifacts lists the GDS and the SPEF")
 

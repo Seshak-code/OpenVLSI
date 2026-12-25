@@ -55,6 +55,8 @@ struct Platform {
     std::string blockTop, blockGrid;          // ORFS's MAX_ROUTING_LAYER, and the block's power grid (Tcl)
     std::string gridOverBlocks, seatBlocks;   // the parent's: what connects its grid to BLOCKS' (their cells), and what cuts its rows around them (Tcl)
     std::vector<std::string> chipMetals;
+    // What a cell puts between its supplies, fF a um2 of its transistors' gates: an ordinary cell, and one made for it (decap). 0: not known
+    double cellCapacitance = 0, decapCapacitance = 0;
     double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
 };
 

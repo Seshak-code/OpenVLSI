@@ -108,7 +108,9 @@ const std::vector<Platform>& platforms() {
          "lef/sg13g2_tech.lef",
          // its Liberty corners' conditions (sg13g2_stdcell_slow_1p08V_125C and so on) on the matching MOS sections
          {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
-         "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"}, 80},
+         "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"},
+         // its 84 standard cells' transistors in an AC run at 1.2 V, inputs at random: 3.6 to 10.9, the median 7.1; the two decap cells 12.5 and 12.6
+         7.1, 12.5, 80},
         // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
         {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
          "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",

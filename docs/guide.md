@@ -70,6 +70,19 @@ for c in ov.cell_list(library="analog"):
 Either way the windows follow each call, and Up recalls the last lines. `console_eval {language, code}` runs code in either from a script
 or an agent. Set `OPENVLSI_PYTHON` for another interpreter.
 
+A script can put its own items in the menus, as SKILL does in Virtuoso. In a menu that is there already, or a new one:
+
+```tcl
+menu_item_set -menu "My Tools" -text "Check and extract" -key Ctrl+Alt+1 -command console_eval \
+  -arguments {language tcl code "verify_extract -run \[dict get \[verify_lvs -library {library} -cell {cell}\] run\]"}
+menu_item_set -menu Tools -text "Characterize this cell…" -command lib_characterize -arguments {library {{library}} cell {{cell}}} -form true
+```
+
+(Tcl takes one pair of braces off a list's words: `{{cell}}` there arrives as `{cell}`.)
+
+An item runs a command, or code in either console. `{library}`, `{cell}` and `{view}` are the open cellview's; when an argument the command needs is missing, or `form` is true, it opens the
+command's form. The items are kept beside the workspace (`<workspace>.menus.json`), so a team's setup travels with it. `menu_items` lists them, and `menu_item_remove` takes one out.
+
 ## Before you start
 
 ```bash
@@ -152,6 +165,9 @@ From a run's tab:
 - **IR drop** (`power_analyze`): the power, by kind of cell and the cells that take most; each rail's worst and average drop; and electromigration: every wire and via of the grid
   against the current the process allows its width or cuts. **Show on layout** draws the drop, red at the worst. The power is an estimate until **Setup…** names a gate-level test (`test`): then it is
   that test's activity, at the clock it ran.
+  With `dynamic` too, it is also the drop from moment to moment: average current hides what thousands of cells switching together just after a clock edge do. Each cell draws its current when
+  the test says it switched, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
+  enters the grid: a package's resistance and inductance would add to this.
 - **Show DRC markers** walks the violations, zooming to each.
 
 ### 6. Test the chip

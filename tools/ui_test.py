@@ -430,6 +430,34 @@ def run(ov, hands, gpu, work):
     check(not now["smith"] and now["readout"][0][2] == "100M", f"pressed again, back to its frequency; waveform_cursor places B: {now['readout'][0]}")
     hands.press("tab_close", text=ov.ui_state()["active_title"])
 
+    print("Menu items of one's own", flush=True)
+    ov.menu_item_set(menu="My Tools", text="Describe this cell", command="console_eval", arguments={"language": "tcl", "code": "puts {cell {cell} of {library}}"})
+    ov.menu_item_set(menu="My Tools", text="New cell here", command="cell_create", arguments={"library": "{library}"}, key="Ctrl+Alt+9")
+    check("My Tools" in ov.ui_state()["menus"] and os.path.isfile(os.path.join(work, "openvlsi.menus.json")), f"a script adds a menu, kept beside the workspace: {ov.ui_state()['menus']}")
+    ov.editor_open(**part("div"))
+    hands.menu("My Tools", "Describe this cell")
+    hands.settle()
+    check("cell div of d" in ov.ui_locate(kind="field", text="Tcl output").get("text", ""), f"its item, clicked, runs its script on the open cellview: {ov.ui_locate(kind='field', text='Tcl output').get('text', '')[-60:]!r}")
+    hands.press("tab", text="div schematic")
+    hands.menu("My Tools", "New cell here")
+    check(ov.ui_state()["modal"] == "cell_create", f"one whose command needs more opens its form: {ov.ui_state()['modal']!r}")
+    hands.press("field", text="cell")
+    hands.type("fromMenu")
+    hands.press("button", text="Run")
+    check("fromMenu" in ov.cell_list(library="d"), "filled and run, it does it")
+    for item, why in (({"command": "no_such"}, "no command"), ({"command": "cell_create", "arguments": {"colour": 1}}, "takes no 'colour'"), ({"command": "cell_create", "key": "Ctrl+Alt+9"}, "New cell here's")):
+        try:
+            ov.menu_item_set(menu="My Tools", text="Bad", **item)
+            said = ""
+        except Exception as e:  # noqa: BLE001
+            said = str(e)
+        check(why in said, f"an item that could not work is refused: {said!r}")
+    ov.menu_item_remove(menu="My Tools", text="New cell here")
+    ov.menu_item_remove(menu="My Tools", text="Describe this cell")
+    check("My Tools" not in ov.ui_state()["menus"] and ov.menu_items() == [], "taken out, the menu goes with the last of them")
+    for title in [t for t in ov.ui_state()["tabs"] if t in ("Tcl", "div schematic")]:
+        hands.press("tab_close", text=title)
+
     print("A matched pair, by hand", flush=True)
     ov.library_create(library="sg13g2", path="fakepdk.oalib")  # the PDK's transistor by name: enough to say two are matched
     ov.cell_create(library="sg13g2", cell="sg13_lv_nmos")

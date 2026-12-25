@@ -222,7 +222,22 @@ void SignoffView::refresh() {
         summary_->setStyleSheet(QString("color: %1;").arg((over ? t.fail : percent < 5 ? t.pass : t.warn).name()));
         list_->setColumnCount(8);
         list_->setHorizontalHeaderLabels({"Net", "Worst drop (mV)", "Average (mV)", "Worst (%)", "Largest current (mA)", "Of the current limit", "Nodes", "Worst at"});
-        list_->setRowCount((int)nets.size());
+        const QJsonObject over_time = report_["dynamic"].toObject();
+        if (!over_time.isEmpty())
+            summary_->setText(summary_->text() + QString(" Over time, in clock cycle %1 of the test: %2 mV, %3 % of the supply, at %4 (%5 mA at the peak).")
+                                                     .arg(over_time["cycle"].toInt()).arg(number(over_time["worst_drop_mv"].toDouble(), 1), number(over_time["worst_percent"].toDouble(), 1), over_time["worst_instance"].toString(), number(over_time["peak_current_ma"].toDouble(), 1)));
+        list_->setRowCount((int)nets.size() + !over_time.isEmpty());
+        if (!over_time.isEmpty()) {  // Show on layout reads the first column: each cell's worst moment
+            const int k = (int)nets.size();
+            list_->setItem(k, 0, cell("dynamic"));
+            list_->setItem(k, 1, cell(number(over_time["worst_drop_mv"].toDouble(), 3), true));
+            list_->setItem(k, 2, cell(number(over_time["average_worst_mv"].toDouble(), 3), true));
+            list_->setItem(k, 3, cell(number(over_time["worst_percent"].toDouble(), 3), true));
+            list_->setItem(k, 4, cell(number(over_time["peak_current_ma"].toDouble(), 4), true));
+            list_->setItem(k, 5, cell("not judged"));
+            list_->setItem(k, 6, cell(QLocale().toString((qlonglong)over_time["nodes"].toDouble()), true));
+            list_->setItem(k, 7, cell(over_time["worst_instance"].toString()));
+        }
         for (int k = 0; k < (int)nets.size(); ++k) {
             const QJsonObject n = nets[k].toObject();
             list_->setItem(k, 0, cell(n["net"].toString()));

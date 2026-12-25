@@ -65,6 +65,11 @@ public:
     void showStage(int stage);             // 0 design, 1 rtl, 2 simulate, 3 implement, 4 verify, 5 test (kStages)
     QStringList recentViews() const;
     QStringList menuTitles() const;
+    // Menu items of the user's own, kept beside the workspace (<workspace>.menus.json): {menu, text, command, arguments, key, form}. In a menu that is there
+    // always (File, Tools, Options, Window, Help), or in one of their own before Tools
+    QJsonArray menuItems() const { return menuItems_; }
+    void setMenuItem(const QJsonObject& item);  // in place of one of the same menu and text; throws what is wrong with it
+    void removeMenuItem(const QString& menu, const QString& text);
 
 protected:
     void closeEvent(QCloseEvent* e) override;
@@ -80,6 +85,10 @@ private:
     void updateCrumb();
     void openPalette();
     void noteRecent(const QString& path);
+    void loadMenuItems();
+    void saveMenuItems();
+    void addMenuItems();
+    void runMenuItem(const QJsonObject& item);
     QJsonObject context() const;  // the selection, for prefilling a form
 
     Session& session_;
@@ -100,6 +109,9 @@ private:
     QLabel *crumb_, *startWorkspace_;
     std::vector<QToolButton*> stages_;
     QToolButton *consoleButton_, *search_;
+    QJsonArray menuItems_;
+    std::vector<QPointer<QAction>> menuActions_;  // theirs, and
+    std::vector<QPointer<QMenu>> ownMenus_;       // the menus made for them
     QMenu *fileMenu_, *viewMenu_, *goMenu_, *themeMenu_, *toolsMenu_, *optionsMenu_, *helpMenu_;
 };
 

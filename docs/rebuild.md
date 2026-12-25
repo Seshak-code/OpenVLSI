@@ -380,24 +380,24 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring; hierarchy (a run built as a block, placed whole by others, through timing, LVS, proof and simulation) | Interactive floorplan and power planning, ECO |
 | Modus | Scan chains (`flow_run`'s `scan_chains`, OpenROAD's); stuck-at patterns (`dft_patterns`): random, PODEM, then SAT, every fault shown or proven untestable; chain and reset tests; checked on the routed netlist in Icarus, faults forced (gcd 98.7 %, 81 patterns; RV32I 20,534 faults in 5 s) | Transition and bridging faults, compression, memory BIST, STIL, chains ordered by place |
 | Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once); crosstalk (`crosstalk`: delays with the neighbours that can switch together, within 4 % of the transistors' on extracted wires; bumps on quiet nets, a screen on the high side); paths through macros and of half a cycle | AOCV/POCV, path-based analysis, timing ECO |
-| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |
+| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts; the drop over time (`power_analyze` with `dynamic`): each cell drawing its current as a gate-level test says it switched, over the busiest cycle, both rails and the cells' own capacitance in TreeSPICE | Signal nets' electromigration, package models, on-chip inductance |
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
 | Integrity 3D-IC, Clarity, Celsius, Sigrity | — | Out of scope for now: multi-die, field solvers, thermal |
 | Cerebrus | `flow_explore`: a run at every combination of settings, several at once; frequency, die area, energy, DRC and LVS side by side, the front of the best trades | A search that chooses its next points from the last ones (this is a grid) |
-| Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each); every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | Menus added by scripts, OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
+| Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each), menu items of one's own from a script; every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
 | PDKs | IHP SG13G2 (cells, IO, SRAM), ASAP7, ASAP5, SkyWater 130 (sky130hd) | Foundry PDKs (licensed; encrypted models cannot be read) |
 
 **Order** (what a designer meets first, and what TreeSPICE makes ours):
 1. SkyWater 130 through testing (its SPICE models need the owner's download).
-2. Tcl and Python consoles (done 2026-11-21); menus and forms added by a script.
+2. Tcl and Python consoles (done 2026-11-21); menu items added by a script (`menu_item_set`, done 2026-12-24).
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
 4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
 5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
 6. `sp` in TreeSPICE (done 2026-12-24); accuracy presets.
 7. Layout: guard rings, chop and matched pairs (done 2026-12-24); symmetry, mirrors.
 8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
-9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk (done 2026-12-24); dynamic IR.
+9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk, dynamic IR (done 2026-12-24).
 
 ## What runs today, tool by tool (2026-11-05)
 

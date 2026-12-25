@@ -2,11 +2,13 @@
 // with the routed design's own parasitics. Results land in the run's directory (signoff/), so they survive the app.
 #include "cmd/registry.h"
 #include "flow/crosstalk.h"
+#include "flow/dynamic.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "flow/vcd.h"
 #include "oadb/oadb.h"
 #include "sim/ade.h"
+#include "sim/run.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -413,6 +415,10 @@ void analyzeTiming(const Run& r, const std::vector<View>& views, int paths, cons
 struct Activity {
     fs::path recording;
     std::string scope, test;  // the design's instance in it, as tb/dut
+    bool dynamic = false;     // also over time: flow/dynamic
+    std::string simulator;    // TreeSPICE, for that
+    double stepSeconds = 10e-12;
+    long cycle = -1;          // the clock cycle to look at; -1 the busiest
 };
 
 // The recording with the netlist's own names: the simulator was given plain ones (\a.b[0] as a_b_0_), as Icarus splits names at dots
@@ -542,6 +548,156 @@ QJsonObject electromigration(const fs::path& currents, const fs::path& shapes, c
     return {{"worst_of_limit", worst}, {"worst", at}, {"over_limit", double(over)}, {"judged", double(judged)}, {"inside_cells", double(inside)}};
 }
 
+// Each cell of the design, for flow/dynamic: its kind, how fast its output goes, the net on its clock pin, the nets it drives
+const char* kCells = R"TCL(report_worst_slack -max
+set out [open cells_nets.txt w]
+foreach inst [get_cells *] {
+  set clock ""
+  set slew 0
+  set nets {}
+  foreach pin [get_pins -of_objects $inst] {
+    set net [lindex [get_nets -quiet -of_objects $pin] 0]
+    if { $net eq "" || $net eq "NULL" } { continue }
+    if { [get_property $pin direction] eq "output" } {
+      lappend nets [get_full_name $net]
+      foreach s [list [get_property $pin slew_max_rise] [get_property $pin slew_max_fall]] { if { [string is double -strict $s] && $s < 1e9 } { set slew [expr {max($slew, $s)}] } }
+    } elseif { [get_property $pin is_register_clock] } {
+      set clock [get_full_name $net]
+    }
+  }
+  puts $out "[get_full_name $inst]\t[get_property $inst ref_name]\t$slew\t$clock\t[join $nets { }]"
+}
+close $out
+)TCL";
+
+// The gates' area of each cell in a CDL, um2
+std::map<std::string, double> gateAreas(const fs::path& cdl) {
+    std::ifstream in(cdl);
+    std::map<std::string, double> out;
+    std::string cell;
+    const auto size = [](const std::string& line, const char* key) {
+        static const std::map<char, double> scale = {{'u', 1}, {'n', 1e-3}, {'m', 1e3}};
+        const size_t at = line.find(key);
+        if (at == std::string::npos) return 0.0;
+        char* end = nullptr;
+        const double v = std::strtod(line.c_str() + at + 3, &end);
+        const auto s = scale.find(*end);
+        return s != scale.end() ? v * s->second : v * 1e6;  // um; a bare number is metres
+    };
+    for (std::string line; std::getline(in, line);) {
+        for (auto& ch : line) ch = (char)std::tolower((unsigned char)ch);
+        std::istringstream words(line);
+        std::string word;
+        words >> word;
+        if (word == ".subckt" && words >> cell) out[cell] = 0;  // a filler has no transistors
+        else if (word == ".ends") cell.clear();
+        else if (!cell.empty() && !word.empty() && word[0] == 'm') {
+            const size_t m = line.find(" m=");  // how many side by side
+            out[cell] += size(line, " w=") * size(line, " l=") * (m == std::string::npos ? 1 : std::max(1.0, std::atof(line.c_str() + m + 3)));
+        }
+    }
+    return out;
+}
+
+QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, const std::vector<QJsonObject>& power, const fs::path& dir, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
+    std::map<std::string, QJsonObject> watts;
+    const auto plain = [](std::string name) { name.erase(std::remove(name.begin(), name.end(), '\\'), name.end()); return name; };
+    for (const auto& p : power) watts[plain(p["name"].toString().toStdString())] = p;
+    const std::map<std::string, double> gates = gateAreas(flow::platformFile(*r.pdk, tools.flowDir, r.pdk->cdl));
+    flow::DynamicConfig cfg;
+    std::ifstream in(dir / "cells_nets.txt");
+    long unmeasured = 0;
+    for (std::string line; std::getline(in, line);) {
+        std::vector<std::string> v;
+        std::istringstream fields(line);
+        for (std::string f; std::getline(fields, f, '\t');) v.push_back(plain(f));
+        if (v.size() < 3) throw std::runtime_error("OpenSTA's list of cells does not read: " + line);
+        v.resize(5);
+        flow::DynamicCell cell;
+        cell.name = v[0];
+        cell.ramp = std::atof(v[2].c_str()) * r.pdk->nsPerTimeUnit / 0.6;  // its library's slew is from 20 to 80 %
+        cell.clock = v[3];
+        std::istringstream nets(v[4]);
+        for (std::string n; nets >> n;) cell.outputs.push_back(n);
+        if (const auto p = watts.find(cell.name); p != watts.end())
+            cell.internal = p->second["internal"].toDouble(), cell.switching = p->second["switching"].toDouble(), cell.leakage = p->second["leakage"].toDouble();
+        std::string kind = v[1];
+        for (auto& ch : kind) ch = (char)std::tolower((unsigned char)ch);
+        const auto area = gates.find(kind);
+        if (area == gates.end()) ++unmeasured;  // a macro: its own capacitance is left out, which makes the drop larger
+        else cell.capacitance = area->second * (kind.find("decap") != std::string::npos ? r.pdk->decapCapacitance : r.pdk->cellCapacitance) * 1e-15;
+        cfg.cells.push_back(std::move(cell));
+    }
+    if (cfg.cells.empty()) throw std::runtime_error("OpenSTA listed no cells");
+    cfg.vddGrid = (dir / "grid_VDD.sp").string(), cfg.vssGrid = (dir / "grid_VSS.sp").string();
+    cfg.scope = activity.scope;
+    std::replace(cfg.scope.begin(), cfg.scope.end(), '/', '.');
+    cfg.clock = r.record["clock_port"].toString("clk").toStdString();
+    cfg.supply = supply;
+    cfg.stepSeconds = activity.stepSeconds;
+    cfg.cycle = activity.cycle;
+    const flow::DynamicDeck deck = flow::dynamicDeck(cfg, flow::readVcd((dir / "activity.vcd").string()));
+    const fs::path runDir = dir / "dynamic";
+    fs::remove_all(runDir);
+    fs::create_directories(runDir);
+    const sim::Run done = sim::simulate(activity.simulator, runDir.string(), deck.text, std::chrono::hours(1), cancel);
+    const sim::Plot* plot = nullptr;
+    for (const auto& p : done.plots) if (p.name == "Transient Analysis") plot = &p;
+    if (!plot || plot->data.empty() || plot->data[0].size() < 2) throw std::runtime_error("TreeSPICE wrote no transient of the grid");
+    std::map<std::string, size_t> at;
+    for (size_t k = 0; k < plot->vectors.size(); ++k) {
+        std::string n = plot->vectors[k];
+        for (auto& ch : n) ch = (char)std::tolower((unsigned char)ch);
+        at[n] = k;
+    }
+    const auto vector = [&](std::string node) -> const std::vector<std::complex<double>>& {
+        for (auto& ch : node) ch = (char)std::tolower((unsigned char)ch);
+        const auto it = at.find("v(" + node + ")");
+        if (it == at.end()) throw std::runtime_error("the grid's results have no node " + node);
+        return plot->data[it->second];
+    };
+    // What each cell has between its supplies, against the full supply: its worst moment
+    struct Worst { std::string cell; double drop, time, x, y; };
+    std::vector<Worst> worst;
+    const auto& time = plot->data[0];
+    double sum = 0;
+    for (const auto& p : deck.places) {
+        const auto &up = vector(p.vdd), &down = vector(p.vss);
+        Worst w{p.cell, 0, 0, p.x, p.y};
+        for (size_t k = 0; k < time.size(); ++k)
+            if (const double drop = supply - (up[k].real() - down[k].real()); drop > w.drop) w.drop = drop, w.time = time[k].real();
+        sum += w.drop;
+        worst.push_back(std::move(w));
+    }
+    std::sort(worst.begin(), worst.end(), [](const Worst& a, const Worst& b) { return a.drop > b.drop; });
+    std::ofstream map(dir / "dynamic.csv");  // in microns, as PSM's
+    map << "Instance,Terminal,Layer,X location,Y location,Voltage\n";
+    QJsonArray list;
+    // PSM's own file has microns beside the same nodes: the grid file's are the database's
+    const double um = [&] {
+        std::ifstream f(dir / "ir_VDD.csv");
+        std::string line;
+        std::getline(f, line);
+        std::map<std::string, double> xOf;
+        for (const auto& w : worst) xOf[w.cell] = w.x;
+        while (std::getline(f, line)) {
+            std::vector<std::string> v;
+            std::istringstream cells(line);
+            for (std::string c; std::getline(cells, c, ',');) v.push_back(c);
+            if (v.size() == 6)
+                if (const auto it = xOf.find(plain(v[0])); it != xOf.end() && std::atof(v[3].c_str()) > 0 && it->second > 0) return std::round(it->second / std::atof(v[3].c_str()));
+        }
+        return 1000.0;
+    }();
+    for (const auto& w : worst) {
+        map << w.cell << ",VDD,-," << w.x / um << "," << w.y / um << "," << supply - w.drop << "\n";
+        if (list.size() < 20) list.append(QJsonObject{{"instance", q(w.cell)}, {"drop_mv", w.drop * 1e3}, {"at_ns", (deck.start + w.time) * 1e9}, {"x_um", w.x / um}, {"y_um", w.y / um}});
+    }
+    return {{"worst_drop_mv", worst[0].drop * 1e3}, {"worst_percent", worst[0].drop / supply * 100}, {"average_worst_mv", sum / (double)worst.size() * 1e3}, {"worst_instance", q(worst[0].cell)},
+            {"at_ns", (deck.start + worst[0].time) * 1e9}, {"cycle", (double)deck.cycle}, {"cycles", (double)deck.cycles}, {"cycle_pc", deck.cycleCharge * 1e12}, {"average_cycle_pc", deck.averageCharge * 1e12},
+            {"peak_current_ma", deck.peakCurrent * 1e3}, {"capacitance_pf", deck.capacitance * 1e12}, {"events", (double)deck.events}, {"nodes", (double)deck.places.size() * 2}, {"unmeasured_cells", (double)unmeasured}, {"highest", list}};
+}
+
 void analyzePower(const Run& r, double supply, const Activity& activity, const std::string& corner, const QJsonObject& analysis, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
     bool spef = false;
     std::string log, why;
@@ -569,6 +725,7 @@ void analyzePower(const Run& r, double supply, const Activity& activity, const s
             t << "create_clock -name [get_name [lindex [all_clocks] 0]] -period " << period / r.pdk->nsPerTimeUnit << " [get_ports " << port << "]\nset_propagated_clock [all_clocks]\n";
             t << "read_vcd -scope " << activity.scope << " activity.vcd\nreport_activity_annotation > annotated.txt\n";
         }
+        if (activity.dynamic) t << kCells;
         t << "report_power -format json > power.txt\nreport_power -instances [get_cells *] -format json > cells.txt\n"
              "proc openvlsi_shapes {name file} {\n  set u [[ord::get_db_tech] getDbUnitsPerMicron]\n  set f [open $file w]\n  foreach w [[[ord::get_db_block] findNet $name] getSWires] {\n    foreach b [$w getWires] {\n"
              "      if {[$b isVia]} {\n        set v [$b getTechVia]\n        if {$v == \"NULL\"} {set v [$b getBlockVia]}\n        array unset n\n        array unset s\n"
@@ -580,6 +737,7 @@ void analyzePower(const Run& r, double supply, const Activity& activity, const s
         for (const auto& [net, volts] : {std::pair{"VDD", supply}, {"VSS", 0.0}}) {
             t << "set_pdnsim_net_voltage -net " << net << " -voltage " << volts << "\n";
             t << "analyze_power_grid -net " << net << " -voltage_file ir_" << net << ".csv -enable_em -em_outfile em_" << net << ".csv\nopenvlsi_shapes " << net << " shapes_" << net << ".txt\n";
+            if (activity.dynamic) t << "write_pg_spice -net " << net << " grid_" << net << ".sp\n";
         }
         if (!openroad(tools, dir, t.str(), cancel, &log, &why)) return failed(why);
 
@@ -660,6 +818,7 @@ void analyzePower(const Run& r, double supply, const Activity& activity, const s
             out["blocks_note"] = "what the blocks burn inside is not in these figures (" + names.join(", ") + "): analyze each block's own run";
         }
         out["nets"] = nets;
+        if (activity.dynamic) out["dynamic"] = dynamicDrop(r, supply, activity, cells, dir, tools, cancel);
     } catch (const std::exception& e) {
         return failed(e.what());
     }
@@ -774,7 +933,9 @@ void addSignoffCommands(Registry& r) {
                             "recording, its clock as the test ran it), else OpenSTA's estimate. Through OpenROAD's PSM, net by net: worst and average IR drop and where; the largest current, and electromigration: each wire's and via's "
                             "current against the process's limit for its width or cuts. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).",
            object({{"run", kRun}}, {{"supply_v", param("number", "the supply, in volts")}, {"test", param("string", "a gate-level test of this run, <name>/run.N: its activity")},
-                                    {"dut", param("string", "the design's instance in that test, as tb.dut (default: as the test was run)")}, {"corner", param("string", "a corner's Liberty (default the platform's nominal)")}, {"wait", param("boolean", "wait for it (default true)")}}),
+                                    {"dut", param("string", "the design's instance in that test, as tb.dut (default: as the test was run)")}, {"corner", param("string", "a corner's Liberty (default the platform's nominal)")},
+                                    {"dynamic", param("boolean", "with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle")},
+                                    {"step_ps", param("number", "with dynamic: the time step (default 10)")}, {"cycle", param("integer", "with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest")}, {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
                const Run run = runOf(c, a);
                const RtlFlowTools tools = RtlFlowTools::detect();
@@ -795,10 +956,21 @@ void addSignoffCommands(Registry& r) {
                    if (!path.match(dut).hasMatch()) throw std::invalid_argument("give dut: the design's instance in the test, as tb.dut");
                    activity.scope = dut.split('.').join('/').toStdString();
                }
+               if (a["dynamic"].toBool()) {
+                   if (activity.recording.empty()) throw std::invalid_argument("dynamic needs a gate-level test of this run: when each cell switches is what it is made of");
+                   if (!(run.pdk->cellCapacitance > 0)) throw std::invalid_argument("what " + run.pdk->name + "'s cells put between the supplies is not known: no dynamic drop on it yet");
+                   const double step = a["step_ps"].toDouble(10);
+                   if (!(step >= 0.1 && step <= 1000)) throw std::invalid_argument("step_ps is 0.1 to 1000");
+                   activity.dynamic = true;
+                   activity.simulator = c.simulator;
+                   activity.stepSeconds = step * 1e-12;
+                   if (a.contains("cycle") && a["cycle"].toInt(-1) < 0) throw std::invalid_argument("cycle is counted from 0");
+                   activity.cycle = a["cycle"].toInt(-1);
+               } else if (a.contains("step_ps") || a.contains("cycle")) throw std::invalid_argument("step_ps and cycle go with dynamic");
                const std::string corner = s(a, "corner");
                flow::libertyFor(*run.pdk, corner);
                QJsonObject analysis;
-               for (const char* k : {"supply_v", "test", "dut", "corner"})
+               for (const char* k : {"supply_v", "test", "dut", "corner", "dynamic", "step_ps", "cycle"})
                    if (a.contains(k)) analysis[k] = a[k];
                fs::create_directories(run.signoff);
                writeJson(run.signoff / "power.json", {{"state", "running"}, {"analysis", analysis}});
@@ -817,15 +989,16 @@ void addSignoffCommands(Registry& r) {
                return QJsonValue(readJson(run.signoff / "power.json"));
            },
            true});
-    r.add({"power_map", "The voltage drop at every node of a power net, for a map: [x, y, drop] in microns and millivolts, with the worst.", object({{"run", kRun}, {"net", param("string", "VDD or VSS")}}),
+    r.add({"power_map", "The voltage drop at every node of a power net, for a map: [x, y, drop] in microns and millivolts, with the worst.", object({{"run", kRun}, {"net", param("string", "VDD or VSS; or dynamic, each cell's worst moment between the two")}}),
            [](Context& c, const QJsonObject& a) {
                const Run run = runOf(c, a);
                const QString net = a["net"].toString();
-               if (net != "VDD" && net != "VSS") throw std::invalid_argument("net is VDD or VSS");
+               if (net != "VDD" && net != "VSS" && net != "dynamic") throw std::invalid_argument("net is VDD, VSS or dynamic");
                const QJsonObject report = fs::exists(run.signoff / "power.json") ? readJson(run.signoff / "power.json") : QJsonObject{};
                if (!report.contains("supply_v")) throw std::runtime_error("this run has no finished power-grid analysis (power_analyze)");
-               const double rail = net == "VDD" ? report["supply_v"].toDouble() : 0.0;
-               std::ifstream f(run.signoff / "power" / ("ir_" + net.toStdString() + ".csv"));
+               if (net == "dynamic" && !report.contains("dynamic")) throw std::runtime_error("this run's power was not analyzed over time (power_analyze with dynamic)");
+               const double rail = net != "VSS" ? report["supply_v"].toDouble() : 0.0;
+               std::ifstream f(run.signoff / "power" / (net == "dynamic" ? "dynamic.csv" : "ir_" + net.toStdString() + ".csv"));
                if (!f) throw std::runtime_error("no voltages for " + net.toStdString());
                std::string line;
                std::getline(f, line);
