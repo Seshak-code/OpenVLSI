@@ -487,7 +487,7 @@ void addTestCommands(Registry& r) {
                   {{"stop_ns", param("number", "how much of the recording to replay (default all of it)")}, {"clock_port", param("string", "the clock's port (default the run's)")},
                    {"parasitics", param("boolean", "add the SPEF's parasitics (default true)")},
                    {"corner", param("string", "slow, typ or fast: the MOS models, supply and temperature of that timing corner (default the device library's typical models at the platform's supply, 27 C)")},
-                   {"wire_resistance", param("boolean", "each net's RC network (default true); false puts its capacitance alone at one node")}, {"threads", param("integer", "TreeSPICE's threads (default all)")},
+                   {"wire_resistance", param("boolean", "each net's RC network (default true); false puts its capacitance alone at one node")}, {"coupling", param("boolean", "what the SPEF has between two nets, between them (default true); false puts it to ground")}, {"threads", param("integer", "TreeSPICE's threads (default all)")},
                    {"device_library", param("string", "the library holding the transistors (default sg13g2)")}, {"timeout_s", param("integer", "how long it may run (default 3600)")},
                    {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
@@ -536,6 +536,7 @@ void addTestCommands(Registry& r) {
                cfg.verilog = slurp(verilog);
                if (a["parasitics"].toBool(true) && fs::exists(spefFile)) cfg.spef = slurp(spefFile);
                cfg.wireResistance = a["wire_resistance"].toBool(true);
+               cfg.coupling = a["coupling"].toBool(true);
                cfg.top = s(impl.record, "top");
                cfg.dut = s(a, "dut");
                cfg.modelCards = cards;
@@ -550,7 +551,7 @@ void addTestCommands(Registry& r) {
                const double period = impl.record["clock_period_ns"].toDouble();
                QJsonObject rec{{"run", q(run)}, {"name", a["name"]}, {"kind", "spice"}, {"level", "transistor"}, {"flow_run", a["flow_run"]}, {"recording", a["recording"]}, {"state", "running"},
                                {"started", now()}, {"pid", QCoreApplication::applicationPid()}, {"transistors", (double)deck.transistors}, {"parasitic_nets", (double)deck.nets}, {"wire_resistors", (double)deck.resistors}, {"lumped_nets", (double)deck.lumpedNets},
-                               {"parasitic_pf", deck.capacitanceFarads * 1e12}, {"stop_ns", deck.stopSeconds * 1e9}, {"supply_v", cfg.supply}};
+                               {"couplings", (double)deck.couplings}, {"parasitic_pf", deck.capacitanceFarads * 1e12}, {"stop_ns", deck.stopSeconds * 1e9}, {"supply_v", cfg.supply}};
                if (corner) {
                    rec["corner"] = q(corner->name);
                    rec["temperature_c"] = corner->celsius;

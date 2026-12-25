@@ -124,7 +124,17 @@ int main(int argc, char** argv) {
             check(d.text.find("X_1_ _1_:A _1_:Y VDD VSS inv") != std::string::npos && d.text.find("X_2_ _2_:A q_0_ VDD VSS inv") != std::string::npos,
                   "pins on a net with its network are nodes of their own; a net whose network leaves its port apart keeps the net's node");
             check(d.text.find("Rw1 _1_:Y n_1_:7 200\n") != std::string::npos && d.text.find(" n_1_:7 _2_:A 0.001\n") != std::string::npos, "its resistors join them, in ohms, and none is zero");
-            check(d.text.find(" _2_:A 0 5e-16") != std::string::npos, "coupling capacitance is grounded at its own net's node, whichever side the SPEF names first");
+            check(d.text.find(" _2_:A 0 5e-16") != std::string::npos, "coupling to a net without its network is grounded at its own net's node, whichever side the SPEF names first");
+            {   // between two nets with theirs, one capacitor, though each lists it
+                sim::ChipDeckConfig two = rc;
+                const auto with = [](std::string net, const std::string& cap) { return net.insert(net.find("*RES"), cap); };
+                two.spef = head + with(mid, "4 *1:7 d 0.25\n") + with(port, "3 d *1:7 0.25\n");
+                const sim::ChipDeck c = sim::buildChipDeck(two, v, "clk");
+                check(c.couplings == 1 && c.text.find(" n_1_:7 d 2.5e-16\n") != std::string::npos && c.text.find(" n_1_:7 0 2.5e-16") == std::string::npos, "coupling between two nets is one capacitor between them, though each lists it");
+                two.coupling = false;
+                const sim::ChipDeck g = sim::buildChipDeck(two, v, "clk");
+                check(g.couplings == 0 && g.text.find(" n_1_:7 0 2.5e-16") != std::string::npos && g.text.find(" d 0 2.5e-16") != std::string::npos && std::abs(g.capacitanceFarads - c.capacitanceFarads) < 1e-21, "or, asked so, at both of them to ground");
+            }
             check(d.text.find(" d _1_:A 50\n") != std::string::npos, "a port is the net's own node");
             check(d.resistors == 3 && d.nets == 3 && d.lumpedNets == 1 && d.text.find(" q_0_ 0 4e-15") != std::string::npos && std::abs(d.capacitanceFarads - 9e-15) < 1e-21,
                   "counted: " + std::to_string(d.resistors) + " resistors, " + std::to_string(d.lumpedNets) + " net lumped, " + std::to_string(d.capacitanceFarads * 1e15) + " fF");

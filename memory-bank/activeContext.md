@@ -23,6 +23,7 @@
   - `verify_extract {coupling}`: `layout/field` (method of moments, two dimensions, milliseconds a case) prices edges that face each other and metal over metal. The LEF's edge capacitances already hold usual neighbours (they do not fall
     with height), so with coupling the ground part is solved for too. IHP's RCX table has zero coupling for Metal1: unusable. KLayout's `separation_check` finds nothing if the other region holds the first one's own shape, and its
     `shielded` does not clip edges partly hidden.
+  - `test_spice {coupling}` (default true): the SPEF's coupling between nets, one capacitor a pair. gcd: 1,144, the same speed, edges move by up to 5 ps.
   - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.

@@ -2539,6 +2539,7 @@ Runs the routed chip at transistor level on TreeSPICE: its layout's netlist with
 |---|---|---|---|
 | `clock_port` | string |  | the clock's port (default the run's) |
 | `corner` | string |  | slow, typ or fast: the MOS models, supply and temperature of that timing corner (default the device library's typical models at the platform's supply, 27 C) |
+| `coupling` | boolean |  | what the SPEF has between two nets, between them (default true); false puts it to ground |
 | `device_library` | string |  | the library holding the transistors (default sg13g2) |
 | `dut` | string | yes | the design's instance in the recording, as tb.dut |
 | `flow_run` | string | yes | an implementation run: <design>/run.N |

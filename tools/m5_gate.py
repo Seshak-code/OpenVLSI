@@ -646,7 +646,7 @@ def main():
         spice = ended["chip"]
         print(f"    {spice.get('transistors'):.0f} transistors, {spice.get('parasitic_pf', 0):.1f} pF on {spice.get('parasitic_nets', 0):.0f} nets, {spice.get('stop_ns')} ns of chip time in {spice.get('seconds', 0):.1f} s, {spice.get('steps', 0):.0f} steps", flush=True)
         check(spice.get("passed") is True, f"TreeSPICE, on the routed transistors, gives the recording's outputs: {spice.get('samples')} samples, {spice.get('mismatches')} differ {spice.get('error', '')}")
-        check(spice.get("wire_resistors", 0) > 1000 and spice.get("lumped_nets") == 0,
+        check(spice.get("wire_resistors", 0) > 1000 and spice.get("couplings", 0) > 500 and spice.get("lumped_nets") == 0,
               f"every net carries its own RC network from the SPEF: {spice.get('wire_resistors', 0):.0f} resistors, {spice.get('lumped_nets')} nets left as one capacitor")
         # At each corner of the timing analysis: its MOS models, supply and temperature. The first req_rdy edge after reset is
         # one clock-to-output path, from the same state everywhere, so its delay should follow STA's corners.
