@@ -17,12 +17,13 @@ struct RouteOptions {
     const std::atomic<bool>* cancel = nullptr;
 };
 
-struct RoutedNet { std::string name; double um = 0; int vias = 0; std::vector<oadb::LayoutShape> shapes; };
+struct RoutedNet { std::string name; double um = 0; int vias = 0; std::vector<oadb::LayoutShape> shapes; std::string mirrors; };  // mirrors: the net whose wires its own mirror, or ""
 struct RouteResult {
     std::vector<RoutedNet> nets;       // joined whole
     std::vector<std::string> failed;   // no way was found: nothing is drawn for them
 };
 
+// In a view generated about an axis, two nets whose devices' terminals mirror each other's are joined alike, one the mirror image of the other; with their pins where those mirror too.
 // The cell's own shapes and all it places stay as they are and are kept clear of; wires a net already has are used.
 RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view, const RouteOptions& options);
 

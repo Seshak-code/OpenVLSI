@@ -166,7 +166,7 @@ std::vector<NetTerminal> terminalsOf(oadb::Library& lib, const Tech& tech, const
             if (s.kind == "text" || s.layer != label.layer || s.datatype != tech.pinDatatype) continue;
             const Rect r = boundsOf(s.points);
             if (at.x >= r.x0 && at.x <= r.x1 && at.y >= r.y0 && at.y <= r.y1) {
-                terminals.push_back({label.text, metal->second, r});
+                terminals.push_back({label.text, metal->second, r, true});
                 break;
             }
         }

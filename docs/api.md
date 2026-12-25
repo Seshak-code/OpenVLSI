@@ -1829,7 +1829,7 @@ Adds a pin: a metal rectangle with its pin shape and a label naming the net. Ret
 
 ### `layout_route`
 
-Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in another's way (one undo step). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.
+Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in another's way (one undo step). In a layout generated about an axis, two nets whose devices mirror each other's get wires that do too (mirrors names the other). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -2415,7 +2415,7 @@ The electrical rule check: gates that nothing drives, wells with no tap, bulks o
 
 ### `verify_extract`
 
-Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.
+Extracts a layout (hand-drawn, or a PDK cell's, against its CDL) from an LVS run that matched, into an extracted view of its cell: the layout's own transistors, poly resistors and MIM capacitors with the sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... along the wires. unmeasured_um2 is metal LVS has on no net (between devices alike in series, which are one device to it). With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

@@ -924,6 +924,29 @@ def step_route(m, a, work):
     (g0, u0, p0), (g1, u1, p1) = seen["schematic"], seen["laidout"]
     check(g0 > 40 and abs(g1 - g0) < 3 and 0.85 < u1 / u0 < 1 and p0 - 10 < p1 < p0, f"as laid out it still amplifies: {g1:.1f} dB, {u1:.1f} MHz and {p1:.0f} degrees of margin, where the schematic has {g0:.1f}, {u0:.1f} and {p0:.0f}")
 
+    # A differential amplifier about one axis: its two inputs' wires mirror each other's, and its two outputs', pins and all
+    two = dict(library="design", cell="diffamp")
+    m("cell_create", **two)
+    m("view_create", **two, view="schematic", type="schematic")
+    for k, pin in enumerate(("inp", "inn", "vb", "ib", "op", "on", "vdd", "vss")):
+        m("pin_add", **two, view="schematic", name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
+    for k, (name, master, d, g, s, b, w) in enumerate([("M1", "sg13_lv_nmos", "on", "inp", "tail", "vss", "4u"), ("M2", "sg13_lv_nmos", "op", "inn", "tail", "vss", "4u"), ("M3", "sg13_lv_pmos", "on", "vb", "vdd", "vdd", "8u"),
+                                                       ("M4", "sg13_lv_pmos", "op", "vb", "vdd", "vdd", "8u"), ("M5", "sg13_lv_nmos", "tail", "ib", "vss", "vss", "8u")]):
+        place(m, "design", "diffamp", name, "sg13g2", master, 900 * k, 0, {"D": d, "G": g, "S": s, "B": b}, {"w": w, "l": "0.5u", "ng": "4"})
+    for k, (name, net) in enumerate((("R1", "on"), ("R2", "op"))):
+        place(m, "design", "diffamp", name, "sg13g2", "rhigh", 900 * k, -900, {"PLUS": net, "MINUS": "cm", "B": "vss"}, {"w": "0.5u", "l": "8u"})
+    for pair in (["M1", "M2"], ["M3", "M4"], ["R1", "R2"]):
+        m("constraint_add", **two, view="schematic", type="symmetry", instances=pair)
+    m("layout_generate", **two)
+    r = m("layout_route", **two)
+    drc, lvs = m("verify_drc", **two), m("verify_lvs", **two)
+    n = {x["net"]: x for x in r["routed"]}
+    alike = all(n[x].get("mirrors") == y and (n[x]["length_um"], n[x]["vias"]) == (n[y]["length_um"], n[y]["vias"]) for x, y in (("inp", "inn"), ("inn", "inp"), ("on", "op"), ("op", "on")))
+    check(r["clean"] and alike and drc.get("clean") is True and lvs.get("matched") is True,
+          f"a differential amplifier: inp and inn each {n['inp']['length_um']:.2f} um, on and op each {n['on']['length_um']:.2f} um with {n['on']['vias']:.0f} vias, one the mirror image of the other; DRC clean, LVS matched {drc.get('error', '')} {lvs.get('error', '')}")
+    ext = m("verify_extract", run=lvs["run"], resistance=True, coupling=True)
+    check(ext["unmeasured_um2"] > 1 and ext["resistors"] > 50, f"it is extracted, its two resistors in series as the one device LVS takes them for: the {ext['unmeasured_um2']:.1f} um2 of wire between them are named as not measured")
+
     # IHP's cells from their netlists alone. (All 78 whose fingers the generator can draw pass; these are a sample, a scan flip-flop with a set and a reset among them)
     m("library_create", library="anew", path=os.path.join(work, "anew.oalib"))
     m("layout_tech_set", library="anew", tech="sg13g2")

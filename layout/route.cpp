@@ -4,9 +4,12 @@
 // and routed again, until none is crossed. Then what a net's own shapes would break among themselves is mended: slivers between them are filled, and
 // a piece of metal below the least area is made longer.
 //
-// ponytail: rectangles only (a polygon is cut into them), clearances square at corners, symmetric nets not mirrored, and a grid that
+// ponytail: rectangles only (a polygon is cut into them), clearances square at corners, and a grid that
 // covers the cell: at 50 nm on four metals, 200 by 200 um is 64 million places.
 #include "layout/route.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +60,8 @@ struct Router {
     std::vector<double> length;
     std::vector<int> viaCount, history;
     bool settled = false;                   // every net but the one at hand stays
+    int partner = -1;                       // the net that is to have the mirror image of the one at hand
+    int64_t axis2 = 0;                      // twice the x they mirror about
     std::vector<std::vector<std::vector<int>>> groups;  // by net: its terminals as already joined, each group's pieces in fixed
     std::vector<std::vector<std::pair<int, Rect>>> banned;      // by net: a metal, and centres its wires and vias there may not have
     // for the net at hand: 0 free, up to 254 another net's wire (1 more for each time it was moved), kNever
@@ -81,6 +86,8 @@ struct Router {
         const int64_t s = a.cut ? tech.vias[size_t(a.index)].space : space(a.index, a.r, b.r);
         return gap(a.r.x0, a.r.x1, b.r.x0, b.r.x1) < s && gap(a.r.y0, a.r.y1, b.r.y0, b.r.y1) < s;
     }
+
+    Piece mirrored(Piece p) const { return p.r = {axis2 - p.r.x1, p.r.y0, axis2 - p.r.x0, p.r.y1}, p; }
 
     // Every place whose centre lies strictly inside a rectangle
     void fill(std::vector<uint8_t>& map, int level, const Rect& r, uint8_t value) const {
@@ -116,6 +123,19 @@ struct Router {
             }
         };
         for (const Piece& p : fixed) one(p, kNever);
+        if (partner >= 0) {  // and what its mirror image must keep clear of, the wire itself on the other side of the axis too
+            for (const Piece& p : fixed)
+                if (p.net != partner) {
+                    Piece other = mirrored(p);
+                    other.net = -1;
+                    one(other, kNever);
+                }
+            const int64_t top = y0 + int64_t(ny) * step;
+            const auto near = [&](std::vector<uint8_t>& map, int level, int64_t apart) { fill(map, level, {(axis2 - apart) / 2 - 1, y0 - 1, (axis2 + apart) / 2 + 1, top + 1}, kNever); };
+            for (int m = 0; m < metals; ++m) near(wireBlock, m, widthOn(m) + tech.metals[size_t(m)].minSpace);
+            for (int v = 0; v + 1 < metals; ++v)
+                near(viaBlock, v, std::max({vias[size_t(v)].lower.x1 - vias[size_t(v)].lower.x0 + tech.metals[size_t(v)].minSpace, vias[size_t(v)].upper.x1 - vias[size_t(v)].upper.x0 + tech.metals[size_t(v) + 1].minSpace, tech.vias[size_t(v)].cut + tech.vias[size_t(v)].space}));
+        }
         for (size_t n = 0; n < wires.size(); ++n)
             for (const Piece& p : wires[n]) one(p, int(n) == net || settled ? kNever : uint8_t(std::min(254, 1 + history[n])));  // (its own cuts)
         for (const auto& [m, r] : banned[size_t(net)]) {
@@ -468,39 +488,44 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     r.fixed = metalOf(ws, tech, library, cell, view);
 
     // What is joined already, through the cells' own metal, and whose it is
-    const std::vector<size_t> joinedAs = joinedMetal(tech, r.fixed);
-    const auto root = [&](size_t k) { return joinedAs[k]; };
     std::map<std::string, int> numbered;
-    std::map<size_t, int> netOf;       // a joined piece -> its net
-    std::vector<std::set<size_t>> own;  // net -> its joined pieces that hold a terminal
     int highest = options.top;
     for (const NetTerminal& t : terminals) {
-        const auto [it, fresh] = numbered.emplace(t.net, int(r.names.size()));
-        if (fresh) r.names.push_back(t.net), own.emplace_back();
+        if (numbered.emplace(t.net, int(r.names.size())).second) r.names.push_back(t.net);
         highest = std::max(highest, t.metal);
-        bool found = false;
-        for (size_t k = 0; k < r.fixed.size(); ++k)
-            if (!r.fixed[k].cut && r.fixed[k].index == t.metal && touching(r.fixed[k].r, t.r)) {
-                const auto [at, first] = netOf.emplace(root(k), it->second);
-                if (!first && at->second != it->second) throw std::invalid_argument("nets " + r.names[size_t(at->second)] + " and " + t.net + " are shorted already (layout_connectivity)");
-                own[size_t(it->second)].insert(root(k));
-                found = true;
-            }
-        if (!found) throw std::runtime_error("a terminal of " + t.net + " has no metal under it");
     }
-    for (size_t k = 0; k < r.fixed.size(); ++k)
-        if (const auto at = netOf.find(root(k)); at != netOf.end()) r.fixed[k].net = at->second;
     const size_t nets = r.names.size();
-    r.groups.resize(nets), r.wires.resize(nets), r.length.assign(nets, 0), r.viaCount.assign(nets, 0), r.history.assign(nets, 0), r.banned.resize(nets), r.spots.resize(nets), r.runs.resize(nets);
     std::vector<Rect> extent(nets, {INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN});
     Rect all{INT64_MAX, INT64_MAX, INT64_MIN, INT64_MIN};
     const auto grow = [](Rect& b, const Rect& p) { b = {std::min(b.x0, p.x0), std::min(b.y0, p.y0), std::max(b.x1, p.x1), std::max(b.y1, p.y1)}; };
-    for (size_t n = 0; n < nets; ++n)
-        for (const size_t piece : own[n]) {
-            r.groups[n].emplace_back();
+    const auto regroup = [&](bool pins) {  // each net's terminals as joined by now, with its pins or its devices alone
+        const std::vector<size_t> joined = joinedMetal(tech, r.fixed);
+        std::map<size_t, int> netOf;              // a joined piece -> its net
+        std::vector<std::set<size_t>> own(nets);  // net -> its joined pieces that hold a terminal
+        for (const NetTerminal& t : terminals) {
+            const int net = numbered.at(t.net);
+            bool found = false;
             for (size_t k = 0; k < r.fixed.size(); ++k)
-                if (root(k) == piece) r.groups[n].back().push_back(int(k)), grow(extent[n], r.fixed[k].r);
+                if (!r.fixed[k].cut && r.fixed[k].index == t.metal && touching(r.fixed[k].r, t.r)) {
+                    const auto [at, first] = netOf.emplace(joined[k], net);
+                    if (!first && at->second != net) throw std::invalid_argument("nets " + r.names[size_t(at->second)] + " and " + t.net + " are shorted already (layout_connectivity)");
+                    if (pins || !t.pin) own[size_t(net)].insert(joined[k]);
+                    found = true;
+                }
+            if (!found) throw std::runtime_error("a terminal of " + t.net + " has no metal under it");
         }
+        for (size_t k = 0; k < r.fixed.size(); ++k)
+            if (const auto at = netOf.find(joined[k]); at != netOf.end()) r.fixed[k].net = at->second;
+        r.groups.assign(nets, {});
+        for (size_t n = 0; n < nets; ++n)
+            for (const size_t piece : own[n]) {
+                r.groups[n].emplace_back();
+                for (size_t k = 0; k < r.fixed.size(); ++k)
+                    if (joined[k] == piece) r.groups[n].back().push_back(int(k)), grow(extent[n], r.fixed[k].r);
+            }
+    };
+    regroup(true);
+    r.wires.resize(nets), r.length.assign(nets, 0), r.viaCount.assign(nets, 0), r.history.assign(nets, 0), r.banned.resize(nets), r.spots.resize(nets), r.runs.resize(nets);
     for (const Piece& p : r.fixed) grow(all, p.r);
     for (const auto& n : options.nets)
         if (!numbered.count(n)) throw std::invalid_argument("the layout has no net " + n);
@@ -520,6 +545,55 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     const size_t total = size_t(wide) * size_t(high) * size_t(r.metals);
     r.wireBlock.resize(total), r.viaBlock.resize(total), r.of.resize(total), r.askew.resize(total), r.cost.resize(total), r.from.resize(total), r.seen.assign(total, 0);
 
+    // Two nets whose devices mirror each other's, first of all: one is joined where its image has room too, and the other gets the image
+    const auto lift = [&](int n) { r.wires[size_t(n)].clear(), r.spots[size_t(n)].clear(), r.runs[size_t(n)].clear(), r.length[size_t(n)] = 0, r.viaCount[size_t(n)] = 0; };
+    std::vector<std::vector<Piece>> kept(nets);
+    std::vector<double> keptLength(nets, 0);
+    std::vector<int> keptVias(nets, 0), mirrors(nets, -1);
+    const QJsonValue axis = QJsonDocument::fromJson(QByteArray::fromStdString(ws.library(library).prop(cell, view, "connectivity").value_or("{}"))).object()["twice_axis"];
+    if (axis.isDouble()) {
+        r.axis2 = int64_t(axis.toDouble());
+        const auto asked = [&](int n) { return options.nets.empty() || std::find(options.nets.begin(), options.nets.end(), r.names[size_t(n)]) != options.nets.end(); };
+        const auto near = [](int64_t a, int64_t b) { return std::abs(a - b) <= 10; };  // two rows' axes may differ by the grid
+        const auto images = [&](int a, int b, bool pins) {
+            size_t of[2] = {0, 0};
+            for (const NetTerminal& t : terminals) {
+                const int n = numbered.at(t.net);
+                if ((t.pin && !pins) || (n != a && n != b)) continue;
+                ++of[n == b];
+                if (std::none_of(terminals.begin(), terminals.end(), [&](const NetTerminal& u) {
+                        return (pins || !u.pin) && numbered.at(u.net) == (n == a ? b : a) && u.metal == t.metal && near(u.r.x0, r.axis2 - t.r.x1) && near(u.r.x1, r.axis2 - t.r.x0) && near(u.r.y0, t.r.y0) && near(u.r.y1, t.r.y1);
+                    })) return false;
+            }
+            return of[0] > 0 && of[0] == of[1];
+        };
+        for (const bool pins : {true, false}) {  // whole, or but for the pins
+        regroup(pins);
+        for (int a = 0; a < int(nets); ++a)
+            for (int b = a + 1; b < int(nets); ++b) {
+                if (mirrors[size_t(a)] >= 0 || mirrors[size_t(b)] >= 0 || !asked(a) || !asked(b) || r.groups[size_t(a)].size() < 2 || !images(a, b, pins)) continue;
+                r.partner = b;
+                for (int t = 0; t < 12 && mirrors[size_t(a)] < 0; ++t) {
+                    lift(a);
+                    if (!r.join(a)) break;
+                    if (!r.mend(a)) continue;  // banned there: another way
+                    std::vector<Piece> image;
+                    for (const Piece& p : r.wires[size_t(a)]) image.push_back(r.mirrored(p)), image.back().net = b;
+                    if (!std::all_of(image.begin(), image.end(), [&](const Piece& p) { return r.clear(p, true); })) break;
+                    kept[size_t(a)] = r.wires[size_t(a)], kept[size_t(b)] = image;
+                    keptLength[size_t(a)] = keptLength[size_t(b)] = r.length[size_t(a)], keptVias[size_t(a)] = keptVias[size_t(b)] = r.viaCount[size_t(a)];
+                    mirrors[size_t(a)] = b, mirrors[size_t(b)] = a;
+                }
+                r.partner = -1;
+                lift(a), r.banned[size_t(a)].clear();
+                if (mirrors[size_t(a)] < 0) continue;
+                for (const int n : {a, b}) r.fixed.insert(r.fixed.end(), kept[size_t(n)].begin(), kept[size_t(n)].end());
+                regroup(pins);
+            }
+        }
+        regroup(true);
+    }
+
     // The short ones first
     std::vector<int> waiting;
     for (size_t n = 0; n < nets; ++n)
@@ -528,7 +602,6 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     const auto reach = [&](int n) { return extent[size_t(n)].x1 - extent[size_t(n)].x0 + extent[size_t(n)].y1 - extent[size_t(n)].y0; };
     std::stable_sort(waiting.begin(), waiting.end(), [&](int a, int b) { return reach(a) < reach(b); });
     std::set<int> failed;
-    const auto lift = [&](int n) { r.wires[size_t(n)].clear(), r.spots[size_t(n)].clear(), r.runs[size_t(n)].clear(), r.length[size_t(n)] = 0, r.viaCount[size_t(n)] = 0; };
     size_t tries = 0;
     while (!waiting.empty()) {
         if (options.cancel && *options.cancel) throw std::runtime_error("stopped");
@@ -572,13 +645,17 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         if (const auto w = options.widths.find(r.names[size_t(n)]); w != options.widths.end() && !failed.count(n)) r.widen(n, w->second);
 
     RouteResult out;
-    for (const int n : wanted) {
+    for (int n = 0; n < int(nets); ++n) {
         if (failed.count(n)) {
             out.failed.push_back(r.names[size_t(n)]);
             continue;
         }
-        RoutedNet one{r.names[size_t(n)], r.length[size_t(n)] * tech.metersPerDbu * 1e6, r.viaCount[size_t(n)], {}};
-        for (const Piece& p : r.wires[size_t(n)]) one.shapes.push_back(rectShape({p.cut ? tech.vias[size_t(p.index)].cutLayer : tech.metals[size_t(p.index)].layer, 0}, p.r));
+        const bool image = mirrors[size_t(n)] >= 0 && !failed.count(mirrors[size_t(n)]);
+        if (kept[size_t(n)].empty() && std::find(wanted.begin(), wanted.end(), n) == wanted.end()) continue;
+        RoutedNet one{r.names[size_t(n)], (r.length[size_t(n)] + keptLength[size_t(n)]) * tech.metersPerDbu * 1e6, r.viaCount[size_t(n)] + keptVias[size_t(n)], {}, image ? r.names[size_t(mirrors[size_t(n)])] : std::string()};
+        std::vector<Piece> pieces = kept[size_t(n)];
+        pieces.insert(pieces.end(), r.wires[size_t(n)].begin(), r.wires[size_t(n)].end());
+        for (const Piece& p : pieces) one.shapes.push_back(rectShape({p.cut ? tech.vias[size_t(p.index)].cutLayer : tech.metals[size_t(p.index)].layer, 0}, p.r));
         out.nets.push_back(std::move(one));
     }
     // What the grid had no way for, a finer one may: the whole cell again, and the better of the two

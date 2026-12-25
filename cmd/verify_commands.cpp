@@ -696,18 +696,20 @@ dbu = ly.dbu
 src = pya.Layout()
 src.read(gds)
 # Which of LVS's layers holds each metal's wiring: those whose shapes are the drawn metal's (its deck does not name them)
-metals = []
+metals, unseen = [], 0.0
 process = json.load(open(layers))
 for m in process["metals"]:
     at = src.find_layer(m["layer"], m["datatype"])
     drawn = pya.Region(src.top_cell().begin_shapes_rec(at)).merged() if at is not None else pya.Region()
     if drawn.is_empty():
         continue
-    found = []
-    for i in lvs.layer_indexes():
-        r = pya.Region(top.begin_shapes_rec(i)).merged()
-        if not r.is_empty() and (r - drawn).is_empty() and r.area() >= 0.9 * drawn.area():
-            found.append(i)
+    within = [(pya.Region(top.begin_shapes_rec(i)).merged(), i) for i in lvs.layer_indexes()]
+    within = [(r.area(), i) for r, i in within if not r.is_empty() and (r - drawn).is_empty()]
+    found = [i for area, i in within if area >= 0.9 * drawn.area()]
+    if not found and within and max(within)[0] >= 0.3 * drawn.area():
+        # some of it is gone: devices alike in series are one to LVS, and the wire between them is no net
+        found = [max(within)[1]]
+        unseen += (drawn.area() - max(within)[0]) * dbu * dbu
     if not found:
         raise RuntimeError("none of LVS's layers is the drawn " + m["name"] + ": its wiring cannot be measured")
     metals.append((m, found))
@@ -750,11 +752,13 @@ if process["resistance"]:
     # Every finger of a device: LVS joins them into one, and names the shapes of the first only
     ends = {}  # net's cluster -> [(device, terminal, shape, whether its model has its contacts: a poly resistor's and a plate's do)]
     for d in lvs.netlist().circuit_by_name(top.name).each_device():
+        drawn_on = {t.id(): set(lvs.shapes_of_terminal(d.terminal_ref(t.id()))) for t in d.device_class().terminal_definitions() if d.net_for_terminal(t.id())}
         for t in d.device_class().terminal_definitions():
             net = d.net_for_terminal(t.id())
             if net is None:
                 continue
-            for i in lvs.shapes_of_terminal(d.terminal_ref(t.id())):
+            # (of devices in series the first has one end on a net only: the other end is on the layers of the first)
+            for i in sorted(drawn_on[t.id()] or set().union(*drawn_on.values())):
                 for a, at in [(d.device_abstract, pya.DCplxTrans())] + [(r.device_abstract, r.trans) for r in d.each_combined_abstract()]:
                     part = pya.Region(ly.cell(a.cell_index()).begin_shapes_rec(i)).transformed((d.trans * at).to_itrans(dbu)).merged()
                     for p in part.each():
@@ -1091,7 +1095,7 @@ if process["resistance"]:
     for s in x.each_subcircuit_pair(pair):
         if s.first() and s.second():
             placed[s.second().expanded_name()] = {pin: node for (name, pin), node in cell_nodes.items() if name == s.first().expanded_name()}
-json.dump({"top": top.name, "placed": placed, "coupled": [[a, b, ff] for (a, b), ff in coupled.items()], "couplings": [[a, b, ff] for (a, b), ff in couplings.items()], "metals": [m["name"] for m, found in metals], "nets": nets, "devices": devices}, open(out, "w"))
+json.dump({"top": top.name, "unseen_um2": unseen, "placed": placed, "coupled": [[a, b, ff] for (a, b), ff in coupled.items()], "couplings": [[a, b, ff] for (a, b), ff in couplings.items()], "metals": [m["name"] for m, found in metals], "nets": nets, "devices": devices}, open(out, "w"))
 )PY";
 
 // The tech LEF's layers: a metal's capacitance, fF per um2 of area and per um of edge (LEF's are pF), and its ohms per square; a cut's ohms
@@ -1625,7 +1629,7 @@ void addVerifyCommands(Registry& r) {
                              "sizes (and diffusion areas) LVS measured, on the schematic's net names, and each net's wiring capacitance to ground from the process's own area and edge values "
                              "per metal. A config view whose viewList puts that view first then simulates the layout in place of the schematic. Returns each net's capacitance "
                              "by metal and the netlist. With resistance, also each contact's, wire's and via's: a net is then nodes, its own name at its pin (or a device) and name:1, name:2, ... "
-                             "along the wires. With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.",
+                             "along the wires. unmeasured_um2 is metal LVS has on no net (between devices alike in series, which are one device to it). With coupling, the capacitance between nets, beside each other or one over the other, solved from the wires' cross-section, and to ground what that leaves.",
            object({{"run", kRun}}, {{"to", param("string", "the view to write (default \"extracted\")")}, {"resistance", param("boolean", "the wires' resistance too (default false)")}, {"coupling", param("boolean", "the capacitance between nets as such, not all to ground (default false)")}}),
            [](Context& c, const QJsonObject& a) {
                if (!a["run"].toString().contains("/lvs.")) throw std::invalid_argument("not an LVS run: " + s(a, "run"));
@@ -1845,7 +1849,7 @@ void addVerifyCommands(Registry& r) {
                }
                QJsonArray ports;
                for (const auto& p : sch::pins(l, cell, fromCdl ? "symbol" : schematic)) ports.append(q(p.name));
-               const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"total_ff", total}, {"resistors", resistors}, {"nets", nets}, {"coupling_ff", between}, {"couplings", couplings},
+               const QJsonObject summary{{"run", a["run"]}, {"devices", found["devices"].toArray().size()}, {"metals", found["metals"]}, {"unmeasured_um2", found["unseen_um2"]}, {"total_ff", total}, {"resistors", resistors}, {"nets", nets}, {"coupling_ff", between}, {"couplings", couplings},
                                          {"method", QString(resistance ? "resistance of contacts, wires and vias from the tech LEF, along the wires; " : "") +
                                                         (coupling ? "capacitance to ground and between nets from the wires' cross-section" : "capacitance to ground per metal, area and edge, from the tech LEF")}};
                l.change("extract " + cell, [&] {

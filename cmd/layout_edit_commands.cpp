@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -640,6 +641,7 @@ void addLayoutEditCommands(Registry& r) {
 
                QJsonObject placedNets;
                int pinCount = 0;
+               std::optional<int64_t> axis;  // twice the x that both rows are symmetric about
                const int64_t kGap = 1000;  // between devices: past NWell's spacing, pSD's and Activ's
                l.change("generate " + cell + "/" + view, [&] {
                    l.createView(cell, view, "layout");
@@ -761,15 +763,36 @@ void addLayoutEditCommands(Registry& r) {
                        for (const bool upper : {false, true}) {
                            left[upper] = (widest - twiceAxis[upper]) / 2 / t.grid * t.grid;
                            for (const Seat& s2 : seats[upper]) put(*s2.cell, left[upper] + s2.at, s2.mirrored);
+                           if (!seats[upper].empty()) axis = 2 * left[upper] + twiceAxis[upper];
                        }
                    }
                    // One well across the p row: the devices share their tie (LU.a)
                    if (nwellX0 < nwellX1) l.addLayoutShape(cell, view, layout::rectShape({31, 0}, {nwellX0, nwellY0, nwellX1, nwellY1}));
-                   // A pin for each schematic pin, in a column to the left of the rows
+                   // A pin for each schematic pin, in a column to the left of the rows; in a symmetric layout, those of two nets that mirror each other across from one another, each on its device's side
+                   std::map<std::string, std::string> twin;
+                   std::set<std::string> right;
+                   if (axis) {
+                       const auto pairUp = [&](const std::map<std::string, std::string>& one, const std::map<std::string, std::string>& other) {
+                           for (const auto& [term, net] : one)
+                               if (const auto o = other.find(term); o != other.end() && o->second != net && twin.emplace(net, o->second).second) twin.emplace(o->second, net), right.insert(o->second);
+                       };
+                       for (const Device& d : devices) {
+                           if (d.mirror.empty() && d.partners.size() == 1) pairUp(d.nets, d.partners[0].second);
+                           for (const auto& [x1, x2] : symmetric)
+                               if (d.name == x1)
+                                   for (const Device& e : devices) if (e.name == x2) pairUp(d.nets, e.nets);
+                       }
+                   }
+                   std::map<std::string, int64_t> pinAt;
                    int64_t pinY = 0;
                    const int metal = 0;
                    for (const auto& p : sch::pins(l, cell, schematic)) {
-                       const layout::Rect box{-1200, pinY, -940, pinY + 350};
+                       const auto other = twin.find(p.name);
+                       const bool two = other != twin.end() && twin[other->second] == p.name;
+                       const auto across = two ? pinAt.find(other->second) : pinAt.end();
+                       const int64_t y = across != pinAt.end() ? across->second : pinY;
+                       const layout::Rect box = two && right.count(p.name) ? layout::Rect{*axis + 940, y, *axis + 1200, y + 350} : layout::Rect{-1200, y, -940, y + 350};
+                       pinAt[p.name] = y;
                        const int layer = t.metals[metal].layer;
                        l.addLayoutShape(cell, view, layout::rectShape({layer, 0}, box));
                        l.addLayoutShape(cell, view, layout::rectShape({layer, t.pinDatatype}, box));
@@ -781,14 +804,16 @@ void addLayoutEditCommands(Registry& r) {
                        text.text = p.name;
                        l.addLayoutShape(cell, view, text);
                        ++pinCount;
-                       pinY += 700;
+                       if (across == pinAt.end()) pinY += 700;
                    }
-                   l.setProp(cell, view, "connectivity", QJsonDocument(QJsonObject{{"schematic", q(schematic)}, {"instances", placedNets}}).toJson(QJsonDocument::Compact).toStdString());
+                   QJsonObject connected{{"schematic", q(schematic)}, {"instances", placedNets}};
+                   if (axis) connected["twice_axis"] = double(*axis);
+                   l.setProp(cell, view, "connectivity", QJsonDocument(connected).toJson(QJsonDocument::Compact).toStdString());
                });
                return QJsonValue(QJsonObject{{"devices", (int)devices.size()}, {"pins", pinCount}, {"instances", placedNets.size()}});
            }});
     r.add({"layout_route", "Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in "
-                           "another's way (one undo step). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.",
+                           "another's way (one undo step). In a layout generated about an axis, two nets whose devices mirror each other's get wires that do too (mirrors names the other). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.",
            object({{"library", kLib}, {"cell", kCell}},
                   {{"view", kView}, {"nets", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "these nets only (default: all with something left to join)"}}},
                    {"widths_um", QJsonObject{{"type", "object"}, {"description", "wider wires, by net, as {\"vdd\": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width"}}},
@@ -814,7 +839,9 @@ void addLayoutEditCommands(Registry& r) {
                l.change("route " + cell, [&] {
                    for (const auto& n : found.nets) {
                        l.addLayoutObjects(cell, view, n.shapes, {});
-                       nets.append(QJsonObject{{"net", q(n.name)}, {"length_um", n.um}, {"vias", n.vias}});
+                       QJsonObject one{{"net", q(n.name)}, {"length_um", n.um}, {"vias", n.vias}};
+                       if (!n.mirrors.empty()) one["mirrors"] = q(n.mirrors);
+                       nets.append(one);
                    }
                });
                for (const auto& n : found.failed) failed.append(q(n));

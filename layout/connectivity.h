@@ -13,7 +13,7 @@ struct Metal { bool cut; int index; Rect r; int net; };  // a rectangle on a met
 std::vector<Metal> metalOf(oadb::Workspace& ws, const Tech& tech, const std::string& library, const std::string& cell, const std::string& view);
 std::vector<size_t> joinedMetal(const Tech& tech, const std::vector<Metal>& metal);  // for each, a number that those joined to it share
 
-struct NetTerminal { std::string net; int metal; Rect r; };  // what a net must reach
+struct NetTerminal { std::string net; int metal; Rect r; bool pin = false; };  // what a net must reach; pin: the cell's own, by its label
 // The rectangles that the view's instances and pins declare, by the nets layout_generate recorded
 std::vector<NetTerminal> terminalsOf(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view);
 
