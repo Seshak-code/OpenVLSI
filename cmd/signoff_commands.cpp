@@ -417,7 +417,7 @@ struct Activity {
     std::string scope, test;  // the design's instance in it, as tb/dut
     bool dynamic = false;     // also over time: flow/dynamic
     std::string simulator;    // TreeSPICE, for that
-    double stepSeconds = 10e-12;
+    double stepSeconds = 10e-12, packageOhm = 0, packageHenry = 0;
     long cycle = -1;          // the clock cycle to look at; -1 the busiest
 };
 
@@ -641,6 +641,7 @@ QJsonObject dynamicDrop(const Run& r, const std::string& corner, double supply, 
     cfg.clock = r.record["clock_port"].toString("clk").toStdString();
     cfg.supply = supply;
     cfg.stepSeconds = activity.stepSeconds;
+    cfg.packageOhm = activity.packageOhm, cfg.packageHenry = activity.packageHenry;
     cfg.cycle = activity.cycle;
     const flow::DynamicDeck deck = flow::dynamicDeck(cfg, flow::readVcd((dir / "activity.vcd").string()));
     const fs::path runDir = dir / "dynamic";
@@ -941,7 +942,8 @@ void addSignoffCommands(Registry& r) {
            object({{"run", kRun}}, {{"supply_v", param("number", "the supply, in volts")}, {"test", param("string", "a gate-level test of this run, <name>/run.N: its activity")},
                                     {"dut", param("string", "the design's instance in that test, as tb.dut (default: as the test was run)")}, {"corner", param("string", "a corner's Liberty (default the platform's nominal)")},
                                     {"dynamic", param("boolean", "with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle")},
-                                    {"step_ps", param("number", "with dynamic: the time step (default 10)")}, {"cycle", param("integer", "with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest")}, {"wait", param("boolean", "wait for it (default true)")}}),
+                                    {"step_ps", param("number", "with dynamic: the time step (default 10)")}, {"cycle", param("integer", "with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest")},
+                                    {"package", param("object", "with dynamic: {r_mohm, l_nh}, the resistance and inductance of each supply's way from the board to the die, its bond wires and leads together (default none: ideal at the die)")}, {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
                const Run run = runOf(c, a);
                const RtlFlowTools tools = RtlFlowTools::detect();
@@ -970,13 +972,17 @@ void addSignoffCommands(Registry& r) {
                    activity.dynamic = true;
                    activity.simulator = c.simulator;
                    activity.stepSeconds = step * 1e-12;
+                   const QJsonObject package = a["package"].toObject();
+                   for (const auto& k : package.keys())
+                       if ((k != "r_mohm" && k != "l_nh") || !(package[k].toDouble(-1) >= 0)) throw std::invalid_argument("package is {r_mohm, l_nh}, each 0 or more");
+                   activity.packageOhm = package["r_mohm"].toDouble() * 1e-3, activity.packageHenry = package["l_nh"].toDouble() * 1e-9;
                    if (a.contains("cycle") && a["cycle"].toInt(-1) < 0) throw std::invalid_argument("cycle is counted from 0");
                    activity.cycle = a["cycle"].toInt(-1);
-               } else if (a.contains("step_ps") || a.contains("cycle")) throw std::invalid_argument("step_ps and cycle go with dynamic");
+               } else if (a.contains("step_ps") || a.contains("cycle") || a.contains("package")) throw std::invalid_argument("step_ps, cycle and package go with dynamic");
                const std::string corner = s(a, "corner");
                flow::libertyFor(*run.pdk, corner);
                QJsonObject analysis;
-               for (const char* k : {"supply_v", "test", "dut", "corner", "dynamic", "step_ps", "cycle"})
+               for (const char* k : {"supply_v", "test", "dut", "corner", "dynamic", "step_ps", "cycle", "package"})
                    if (a.contains(k)) analysis[k] = a[k];
                fs::create_directories(run.signoff);
                writeJson(run.signoff / "power.json", {{"state", "running"}, {"analysis", analysis}});

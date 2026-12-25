@@ -2524,6 +2524,7 @@ A run's power, and what its power grid makes of it. The power by kind of cell an
 | `cycle` | integer |  | with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest |
 | `dut` | string |  | the design's instance in that test, as tb.dut (default: as the test was run) |
 | `dynamic` | boolean |  | with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle |
+| `package` | object |  | with dynamic: {r_mohm, l_nh}, the resistance and inductance of each supply's way from the board to the die, its bond wires and leads together (default none: ideal at the die) |
 | `run` | string | yes | an implementation run: <design>/run.N |
 | `step_ps` | number |  | with dynamic: the time step (default 10) |
 | `supply_v` | number |  | the supply, in volts |

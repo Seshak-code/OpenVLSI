@@ -175,7 +175,7 @@ From a run's tab:
   that test's activity, at the clock it ran.
   With `dynamic` too, it is also the drop from moment to moment: average current hides what thousands of cells switching together just after a clock edge do. Each cell draws its current when
   the test says it switched, what its Liberty says that event costs with its other pins as they are then, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
-  enters the grid: a package's resistance and inductance would add to this.
+  enters the grid, unless `package` gives the way from the board, as `{"r_mohm": 50, "l_nh": 4}` for a few bond wires: that inductance often costs more than the grid (gcd: 41 mV becomes 75).
   Against the transistors on the same grid (`tools/drop_check.py`) it is on the safe side: about 1.3 times the real drop on average, 1.6 at the worst cell.
 - **Floorplan** shows the die, the core and the memories to scale, each with the pins it is wired by. Drag a memory, or select it and use the arrow keys (Shift: 10 µm at a time); R turns it; give the die a size. It says how full the core will be, and what overlaps or sticks out. **Build with this floorplan** makes a new run of the same design. From a script: `flow_floorplan` reads it, and `flow_run` takes `die_um` and `macros`. Turn a memory so that its pins face the logic: with them against the die's edge the wires do not get through.
 - **Change…** alters the finished layout a little, as a new run (`flow_eco`): `swap` a cell for another size, put in a `buffer`, `connect` an input to another net, or repair timing to a margin

@@ -172,6 +172,14 @@ int main() {
         check(near(p.power, (4 * 15e-15 + 6 * 13e-15 + 40.6667e-15 + 1.2e-15) / 6e-9, 2e-3), "over the recording: " + std::to_string(p.power * 1e6) + " uW");
     }
 
+    {   // a package: the pads on one node, its resistance and inductance between them and the board, on each supply
+        flow::DynamicConfig p = c;
+        p.packageOhm = 0.05, p.packageHenry = 1e-9;
+        const std::string t = flow::dynamicDeck(p, v).text;
+        const auto has = [&](const char* line) { return t.find(line) != std::string::npos; };
+        check(has("V0d_ d_Node_M5_0_0 d_package 0\n") && has("Vboardd_ d_board 0 1.2\nRpackaged_ d_board d_lead 0.05\nLpackaged_ d_lead d_package 1e-09\n") && has("Vboards_ s_board 0 0\n") && has("Lpackages_ s_lead s_package 1e-09\n") && !has("V0d_ d_Node_M5_0_0 0"),
+              "a package's lead on each supply");
+    }
     const auto refused = [&](const std::function<void(flow::DynamicConfig&)>& change) {
         flow::DynamicConfig bad = c;
         change(bad);

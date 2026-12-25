@@ -46,6 +46,7 @@ struct DynamicConfig {
     std::string clock;             // its clock net
     double supply = 1.2;
     double stepSeconds = 10e-12;
+    double packageOhm = 0, packageHenry = 0;  // of each supply's way from the board to the die, all its wires together; 0: ideal where it enters the grid
     long cycle = -1;               // which clock cycle of the recording; -1: the one that draws most
     double windowSeconds = 4e-9;   // how much of it, where it draws most: a slow clock's cycle is quiet for most of its length
 };

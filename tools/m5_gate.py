@@ -496,6 +496,10 @@ def main():
     still = max(n["worst_drop_mv"] for n in coarse["nets"])
     check(d["cycle_pc"] > d["average_cycle_pc"] and d["worst_drop_mv"] > 5 * still and abs(d["worst_drop_mv"] / f_["worst_drop_mv"] - 1) < 0.08,
           f"in cycle {d['cycle']:.0f} of {d['cycles']:.0f}, the busiest, {d['worst_instance']} loses {d['worst_drop_mv']:.1f} mV for a moment ({f_['worst_drop_mv']:.1f} at a 4 ps step), where the average current costs {still:.2f}")
+    wired, cut = (m("power_analyze", run=run, test=gate["run"], dynamic=True, package={"r_mohm": 50, "l_nh": l})["dynamic"]["worst_drop_mv"] for l in (4, 1000))
+    alone = d["cycle_pc"] / d["capacitance_pf"] * 1e3
+    check(d["worst_drop_mv"] < wired < cut < alone and cut > 0.6 * alone, f"through 4 nH of bond wire it loses {wired:.1f} mV; through one that lets nothing in in time {cut:.1f}, near the {alone:.1f} of the cycle's charge from its own capacitance alone")
+    fine = m("power_analyze", run=run, test=gate["run"], dynamic=True, step_ps=4)
     around = m("power_map", run=run, net="dynamic")
     check(len(around["nodes"]) > 500 and abs(around["worst_mv"] - f_["worst_drop_mv"]) < 0.1, f"and each of {len(around['nodes'])} cells' worst moment is on the map")
     files = m("flow_artifacts", run=run)

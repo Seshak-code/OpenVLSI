@@ -366,7 +366,25 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
 
     std::ostringstream t;
     t.precision(6);
-    t << "* the power grid over the recording's busiest clock cycle\n" << vdd.elements << vss.elements;
+    t << "* the power grid over the recording's busiest clock cycle\n";
+    if (c.packageOhm > 0 || c.packageHenry > 0) {
+        // every pad of a supply on one node, and the package's resistance and inductance between it and the board
+        // ponytail: one lead a supply, and none of the ringing that earlier cycles left; a package's own model, pad by pad, is the upgrade
+        for (const auto& [grid, prefix] : {std::pair{&vdd, "d_"}, {&vss, "s_"}}) {
+            std::istringstream lines(grid->elements);
+            double volts = 0;
+            for (std::string line; std::getline(lines, line);) {
+                std::istringstream words(line);
+                std::string name, node, zero;
+                if (!line.empty() && line[0] == 'V' && words >> name >> node >> zero >> volts) t << name << " " << node << " " << prefix << "package 0\n";
+                else t << line << "\n";
+            }
+            t << "Vboard" << prefix << " " << prefix << "board 0 " << volts << "\nRpackage" << prefix << " " << prefix << "board " << prefix << "lead " << std::max(c.packageOhm, 1e-6) << "\nLpackage" << prefix << " " << prefix << "lead " << prefix << "package "
+              << std::max(c.packageHenry, 1e-15) << "\n";
+        }
+    } else {
+        t << vdd.elements << vss.elements;
+    }
     std::string save = ".save";
     const auto source = [&](const std::string& name, const std::string& a, const std::string& b, const std::vector<double>* i, double still, double share) {
         t << "I" << name << " " << a << " " << b;
