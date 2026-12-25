@@ -69,7 +69,9 @@ app/ (Qt 6: the shell: stages rail, navigators, palette, themes; CIW, schematic/
   `BSIMCMG107_DIR`). The waveform viewer (`app/waveform_viewer`) plots calculator expressions
   over one run; `wave_eval` is the calculator as a command; it cross-probes with the schematic both ways
   (`waveform_probe`, `editor_select_net`).
-- **Digital flow** (`flow/rtl_flow.h`, `cmd/flow_commands.cpp`): `flow::Platform` says what a platform needs (decks, Liberty,
+- **Process kits** (`kit/`, `kits/`, `docs/kits.md`): what is known of a process is a folder of files; never put a number or a name of one process in the code. `layout::Tech` and `flow::Platform` are read
+  from them; `tools/kit_gate.py` (a ctest) takes a made-up process through drawing, routing and DRC.
+- **Digital flow** (`flow/rtl_flow.h`, `cmd/flow_commands.cpp`): `flow::Platform` (from the kit) says what a platform needs (decks, Liberty,
   time unit, ORFS config); `ihp-sg13g2`, `sky130hd` (SkyWater 130: KLayout DRC with its front-end rules on, LVS; one Liberty corner, no layout tech) and `asap7`, whose LVS step says no open deck exists, so its runs are never clean.
   `flow_run` (`wait: false` for the background) takes ORFS from Verilog to GDS, then DRC and LVS; runs are directories
   (`implementation/<design>/run.N`: `run.json`, `flow.log`, ORFS's tree), read by `flow_status`, `flow_list` and `flow_report`

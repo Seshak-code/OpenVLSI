@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
         cmd::addSimulationCommands(registry);
         cmd::addAdeCommands(registry);
         cmd::addPdkCommands(registry);
+        cmd::addKitCommands(registry);
         cmd::addLayoutCommands(registry);
         cmd::addLayoutEditCommands(registry);
         cmd::addVerifierCommands(registry);

@@ -1,5 +1,18 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-25 — process kits as files, on `rebuild/process-kits` (after #72, merged)**
+
+- **Owner (2026-12-25):** anyone learns, builds and ships open chips here; a small company brings its own process, any material, everything open to change. Order: docs/rebuild.md, "Any process, and anyone".
+  One pull request a piece of work now.
+- **Done:** `kit/` (kits from the workspace, the user's folder, the app; `extends` merges row by row; every problem with its place), `kits/` (the three processes, written out from the old tables and shown
+  equal to them), `layout/tech` and `flow::platforms()` read them, `layout/drc` (a KLayout check from a kit's metals, vias and rules), `kit_list/get/check/create/set`, File > New, Change, Check Process Kit.
+  A library keeps its process's database unit; layouts of two units do not mix. The router's distances come from the process (SG13G2's 79 cells route exactly as before).
+- **Learned:** KLayout's `two_opposite_sides_allowed` judges a side piece by piece: a cut half over a wider pad fails. `json["key"]` on a QJsonObject that is not const puts the key there: `.value()`.
+  A file's time in milliseconds and its size do not tell two quick edits apart. `tools/ui_build_test.py` misplaces clicks on a busy machine: run it alone.
+- **Next:** the device generators from the kit.
+
+---
+
 **Last session: Claude Code (dev), 2026-12-25 — the suite, continued, on `rebuild/suite2`: OpenVLSI #71 and TreeSPICE #40, both merged by the owner 2026-12-25; the engine pointer is #40's merge commit**
 
 - **Done, each with its check:**

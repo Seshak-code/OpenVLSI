@@ -34,6 +34,8 @@ const layout::Tech* attached(const oadb::Library& l) {
     if (!name) return nullptr;
     const layout::Tech* t = layout::findTech(QJsonDocument::fromJson(QByteArray::fromStdString("[" + *name + "]")).array()[0].toString().toStdString());
     if (!t) throw std::runtime_error("library " + l.name() + " attaches an unknown process " + *name);
+    if (const auto u = l.libraryProp("metersPerDbu"); u && std::abs(std::stod(*u) / t->metersPerDbu - 1) > 1e-6)
+        throw std::runtime_error("the kit " + t->kit + " has another unit_um than when library " + l.name() + " was attached to it: what is drawn would change size");
     return t;
 }
 const layout::Tech& needTech(const oadb::Library& l) {
@@ -134,14 +136,24 @@ int64_t nanometres(const std::string& text, const std::string& what, int64_t gri
 
 void addLayoutEditCommands(Registry& r) {
     r.add({"layout_tech_set", "Attaches a process to a library: its layers, metals, vias and generators become available to its layouts.",
-           object({{"library", kLib}, {"tech", [] {
-                       QJsonArray names;
-                       for (const auto& t : layout::techNames()) names.append(q(t));
-                       return QJsonObject{{"type", "string"}, {"enum", names}, {"description", "the process"}};
-                   }()}}),
+           object({{"library", kLib}, {"tech", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "the process: layout_tech_get without a library lists them; a kit of your own adds one (kit_create)"}}}}),
            [](Context& c, const QJsonObject& a) {
-               if (!layout::findTech(str(a, "tech"))) throw std::invalid_argument("no process '" + str(a, "tech") + "'");
-               libOf(c, a).setLibraryProp("tech", QJsonDocument(QJsonArray{a["tech"]}).toJson(QJsonDocument::Compact).mid(1).chopped(1).toStdString());
+               if (!layout::findTech(str(a, "tech"))) {
+                   std::string names;
+                   for (const auto& n : layout::techNames()) names += (names.empty() ? "" : ", ") + n;
+                   throw std::invalid_argument("no process '" + str(a, "tech") + "' (there are: " + names + "; kit_check says what is wrong with a kit that is not among them)");
+               }
+               oadb::Library& l = libOf(c, a);
+               const double unit = layout::findTech(str(a, "tech"))->metersPerDbu;
+               for (const auto& cell : l.cells())
+                   for (const auto& v : l.views(cell))
+                       if (v.type == "layout" && std::abs(layout::unitOf(l, cell, v.name) / unit - 1) > 1e-6)
+                           throw std::invalid_argument(l.name() + "/" + cell + " is drawn in units of " + QString::number(layout::unitOf(l, cell, v.name) * 1e9).toStdString() + " nm, and " + str(a, "tech") + "'s is " +
+                                                       QString::number(unit * 1e9).toStdString() + " nm: attach it to a library of its own");
+               l.change("attach " + str(a, "tech"), [&] {
+                   l.setLibraryProp("metersPerDbu", QString::number(unit, 'g', 17).toStdString());
+                   l.setLibraryProp("tech", QJsonDocument(QJsonArray{a["tech"]}).toJson(QJsonDocument::Compact).mid(1).chopped(1).toStdString());
+               });
                return a["tech"].toVariant().toJsonValue();
            }});
     r.add({"layout_tech_get", "A library's process with its metals, vias and layers; without a library, the processes known.",
@@ -851,8 +863,8 @@ void addLayoutEditCommands(Registry& r) {
                   {{"view", kView}, {"nets", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "these nets only (default: all with something left to join)"}}},
                    {"widths_um", QJsonObject{{"type", "object"}, {"description", "wider wires, by net, as {\"vdd\": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width"}}},
                    {"shields", QJsonObject{{"type", "object"}, {"description", "quiet nets, each with the ground whose wires are to run along both sides of its own, wherever there is room: {\"vref\": \"vss\"}"}}},
-                   {"top", param("string", "the highest metal to use (default Metal4); a terminal above it is still reached")},
-                   {"step", param("integer", "the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower")}}),
+                   {"top", param("string", "the highest metal to use (default the fourth); a terminal above it is still reached")},
+                   {"step", param("integer", "the grid of the wires' centres, database units (default: a seventh of the finest metal's pitch): smaller finds tighter ways, slower")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const std::string cell = str(a, "cell"), view = viewOf(a);

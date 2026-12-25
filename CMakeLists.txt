@@ -49,7 +49,13 @@ if(TARGET WrapOpenGL::WrapOpenGL)
 endif()
 
 # ── Design database: libraries (one SQLite file each), cells, views (docs/rebuild.md, oadb) ──────────────────────
-add_library(openvlsi_layout STATIC layout/gds.cpp layout/flatten.cpp layout/tech.cpp layout/pcell.cpp layout/connectivity.cpp layout/field.cpp layout/route.cpp)
+# ── Process kits: what is known of each process, as files (docs/kits.md); those built in are resources ───────────
+add_library(openvlsi_kit STATIC kit/kit.cpp)
+target_include_directories(openvlsi_kit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(openvlsi_kit PUBLIC Qt6::Core)
+file(GLOB_RECURSE OPENVLSI_KITS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/kits/*)
+qt_add_resources(openvlsi_kit "kits" PREFIX "/kits" BASE "${CMAKE_CURRENT_SOURCE_DIR}/kits" FILES ${OPENVLSI_KITS})
+add_library(openvlsi_layout STATIC layout/gds.cpp layout/flatten.cpp layout/tech.cpp layout/drc.cpp layout/pcell.cpp layout/connectivity.cpp layout/field.cpp layout/route.cpp)
 add_library(oadb STATIC oadb/oadb.cpp)
 target_include_directories(oadb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oadb PUBLIC SQLite::SQLite3)
@@ -66,10 +72,10 @@ add_library(openvlsi_sim STATIC sim/netlist.cpp sim/run.cpp sim/calc.cpp sim/ade
 target_link_libraries(openvlsi_sim PUBLIC openvlsi_sch openvlsi_proc Qt6::Core)
 
 add_library(openvlsi_cmd STATIC cmd/registry.cpp cmd/core_commands.cpp cmd/schematic_commands.cpp cmd/sim_commands.cpp
-            cmd/ade_commands.cpp cmd/pdk_commands.cpp cmd/layout_commands.cpp cmd/layout_edit_commands.cpp cmd/verifier_commands.cpp cmd/flow_commands.cpp cmd/test_commands.cpp cmd/verify_commands.cpp cmd/signoff_commands.cpp cmd/rtl_commands.cpp cmd/char_commands.cpp cmd/job_commands.cpp cmd/formal_commands.cpp cmd/dft_commands.cpp dft/atpg.cpp)
+            cmd/ade_commands.cpp cmd/pdk_commands.cpp cmd/kit_commands.cpp cmd/layout_commands.cpp cmd/layout_edit_commands.cpp cmd/verifier_commands.cpp cmd/flow_commands.cpp cmd/test_commands.cpp cmd/verify_commands.cpp cmd/signoff_commands.cpp cmd/rtl_commands.cpp cmd/char_commands.cpp cmd/job_commands.cpp cmd/formal_commands.cpp cmd/dft_commands.cpp dft/atpg.cpp)
 target_include_directories(openvlsi_cmd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(openvlsi_layout PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(openvlsi_layout PUBLIC oadb Qt6::Core)
+target_link_libraries(openvlsi_layout PUBLIC oadb openvlsi_kit Qt6::Core)
 target_link_libraries(openvlsi_cmd PUBLIC oadb openvlsi_sch openvlsi_sim openvlsi_layout openvlsi_flow Qt6::Core)
 
 # ── MCP server: the command registry over stdio JSON-RPC ─────────────────────────────────────────────────────────
@@ -126,7 +132,7 @@ endif()
 add_library(openvlsi_flow STATIC flow/yosys_log_parser.cpp flow/openroad_report_parser.cpp
             flow/klayout_report_parser.cpp flow/def_parser.cpp flow/rtl_flow.cpp flow/crosstalk.cpp flow/dynamic.cpp flow/coverage.cpp)
 target_include_directories(openvlsi_flow PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(openvlsi_flow PUBLIC openvlsi_proc)  # the tools run as processes: nothing of the engine
+target_link_libraries(openvlsi_flow PUBLIC openvlsi_proc openvlsi_kit)  # the tools run as processes: nothing of the engine
 add_library(openvlsi_soc STATIC soc/rv32i.cpp soc/soc.cpp)
 target_include_directories(openvlsi_soc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(openvlsi_soc PUBLIC acutesim_engine)
@@ -186,5 +192,7 @@ add_test(NAME ui_input COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/ui_test
 set_tests_properties(ui_input PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=/opt/homebrew/opt/qt/share/qt/plugins")
 add_test(NAME api_check COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/api_check.py --app $<TARGET_FILE:OpenVLSI> --mcp $<TARGET_FILE:openvlsi-mcp>)
 set_tests_properties(api_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=/opt/homebrew/opt/qt/share/qt/plugins")
+add_test(NAME kit_gate COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/kit_gate.py --mcp $<TARGET_FILE:openvlsi-mcp>)
+set_tests_properties(kit_gate PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME engine_isolation COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_engine_isolation.py
          WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

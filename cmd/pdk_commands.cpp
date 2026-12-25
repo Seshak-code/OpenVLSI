@@ -1158,7 +1158,7 @@ void addPdkCommands(Registry& r) {
                    else for (const auto& [cdl, gds] : files) lefs.push_back(platform / "lef" / (cdl.stem().string() + ".lef"));
                    for (const auto& lef : lefs) {
                        const std::string top = lef.stem() == "sg13g2_io" ? "sg13g2_IOPadIn" : lef.stem().string();
-                       const double dbuPerMicron = 1e-6 / std::stod(l.prop(top, "layout", "metersPerDbu").value_or("1e-9"));
+                       const double dbuPerMicron = 1e-6 / layout::unitOf(l, top, "layout");
                        for (auto& [m, pins] : lefAbstracts(lef, *tech, dbuPerMicron)) abstracts[m] = pins;
                    }
                }

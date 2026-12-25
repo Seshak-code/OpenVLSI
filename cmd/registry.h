@@ -73,6 +73,7 @@ void addSchematicCommands(Registry& r);  // cell properties, shapes, pins, insta
 void addSimulationCommands(Registry& r);  // netlist, simulate, results_get
 void addAdeCommands(Registry& r);         // ade_setup_get/set, ade_run, ade_stop, ade_history_list/get
 void addPdkCommands(Registry& r);         // pdk_install
+void addKitCommands(Registry& r);         // kit_list, kit_get, kit_check, kit_create, kit_set
 // A GDS file into a library (layout_import_gds, flow_import_layout); lyp "" for none. Refused whole, or done in one undo step.
 // keepExisting: a structure whose cell already has a layout is skipped (files of one set that share their via cells), not refused.
 QJsonObject importGds(oadb::Library& l, const std::string& file, const std::string& lyp, bool keepExisting = false);

@@ -370,6 +370,28 @@ def run(ov, hands, gpu, work):
         hands.press("tab_close", text=title)
     check(ov.ui_input_dropped() == 0, f"no input went nowhere: {ov.ui_input_dropped()} dropped")
 
+    print("A process kit, by hand", flush=True)
+
+    def choose(field, value):  # one entry of a form's list
+        hands.press("field", text=field)
+        hands.press("option", text=value)
+    hands.menu("File", "New Process Kit…")
+    hands.press("field", text="kit")
+    hands.type("hand")
+    choose("extends", "ihp-sg13g2")
+    hands.press("button", text="Run")
+    check([k["extends"] for k in ov.kit_list() if k["name"] == "hand" and k["ok"]] == ["ihp-sg13g2"], "New Process Kit… makes one that extends SG13G2, chosen from the list")
+    hands.menu("File", "Change Process Kit…")
+    choose("kit", "hand")
+    hands.press("field", text="path")
+    hands.type('["layout", "metals", "Metal2", "min_width_um"]')
+    hands.press("field", text="value")
+    hands.type("0.4")
+    hands.press("button", text="Run")
+    widths = {x["layer"]: x["min_width_um"] for x in ov.kit_get(kit="hand")["layout"]["metals"]}
+    check(widths["Metal2"] == 0.4 and widths["Metal3"] == 0.2, f"Change Process Kit… changes one number of it: {widths}")
+    check("hand" in ov.layout_tech_get(), "and its process is there to attach")
+
     print("Script consoles", flush=True)
     hands.menu("Tools", "Tcl Console")
     check(ov.ui_state()["active_title"] == "Tcl", f"Tools > Tcl Console opens a tab: {ov.ui_state()['active_title']!r}")

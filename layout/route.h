@@ -14,7 +14,7 @@ struct RouteOptions {
     std::map<std::string, int64_t> widths;   // how wide a net's wires may be where there is room, database units, with as many cuts to a via as that fits; else the metal's least
     std::map<std::string, std::string> shields;  // a quiet net -> the net (a ground) whose wires run along both sides of its own, wherever there is room
     int top = 3;                             // the highest metal, an index; a net whose terminal is above it goes that far
-    int64_t step = 50;                       // the grid the wires' centres are on
+    int64_t step = 0;                        // the grid the wires' centres are on
     const std::atomic<bool>* cancel = nullptr;
 };
 

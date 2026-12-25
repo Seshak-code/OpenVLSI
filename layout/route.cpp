@@ -44,9 +44,11 @@ Via viaOf(const Tech& tech, int via, int across) {
 Rect shifted(const Rect& r, int64_t x, int64_t y) { return {r.x0 + x, r.y0 + y, r.x1 + x, r.y1 + y}; }
 
 struct Router {
-    Router(const Tech& t, const RouteOptions& o) : tech(t), options(o) {}
+    Router(const Tech& t, const RouteOptions& o) : tech(t), options(o), unit(wireStep(t)), step(o.step ? o.step : unit) {}
     const Tech& tech;
     const RouteOptions& options;
+    const int64_t unit;                     // the lengths here are so many of these
+    int64_t step;
     std::vector<Piece> fixed;
     std::vector<std::string> names;
     std::vector<Via> vias;                  // of one cut, by index
@@ -54,7 +56,7 @@ struct Router {
     std::vector<std::vector<Spot>> spots;   // by net: where its vias are
     std::vector<std::vector<Piece>> runs;   // and its wires as routed, before they were mended
     int metals = 0;
-    int64_t x0 = 0, y0 = 0, step = 50;
+    int64_t x0 = 0, y0 = 0;
     int nx = 0, ny = 0;
     std::vector<std::vector<Piece>> wires;  // by net: what has been drawn for it
     std::vector<double> length;
@@ -78,10 +80,11 @@ struct Router {
 
     size_t place(int m, int x, int y) const { return (size_t(m) * size_t(ny) + size_t(y)) * size_t(nx) + size_t(x); }
     int64_t widthOn(int m) const { return tech.metals[size_t(m)].minWidth; }  // as routed; widen comes after
-    // ponytail: M1.e, M2.e and their kind: a wide wire wants 40 nm more, whatever the length beside it
+    // ponytail: whatever the length beside it, which decks ask about
     int64_t space(int m, const Rect& a, const Rect& b) const {
-        const auto wide = [](const Rect& r) { return std::min(r.x1 - r.x0, r.y1 - r.y0) > 300; };
-        return tech.metals[size_t(m)].minSpace + (wide(a) || wide(b) ? 40 : 0);
+        const TechMetal& metal = tech.metals[size_t(m)];
+        const auto wide = [&](const Rect& r) { return metal.wideOver && std::min(r.x1 - r.x0, r.y1 - r.y0) > metal.wideOver; };
+        return wide(a) || wide(b) ? std::max(metal.minSpace, metal.wideSpace) : metal.minSpace;
     }
     bool tooClose(const Piece& a, const Piece& b) const {
         if (a.cut != b.cut || a.index != b.index) return false;
@@ -181,7 +184,7 @@ struct Router {
             leftOut[size_t(net)].insert(g), parent[g] = 0;
         }
         const size_t layer = size_t(nx) * size_t(ny);
-        const float viaCost = 800, crossing = 6;
+        const float viaCost = float(16 * unit), crossing = 6;
         for (;;) {
             // from the group nearest nothing in particular: the first, as it has grown
             const int here = root(0);
@@ -331,10 +334,10 @@ struct Router {
         for (const Piece& run : runs[size_t(net)]) {
             const bool alongX = run.r.x1 - run.r.x0 >= run.r.y1 - run.r.y0;
             const int64_t from = alongX ? run.r.x0 : run.r.y0, to = alongX ? run.r.x1 : run.r.y1, has = widthOn(run.index);
-            constexpr int64_t kStretch = 1000;  // each piece of this length by itself
+            const int64_t kStretch = 20 * unit;  // each piece of this length by itself
             for (int64_t at = from, end = from; at < to; at = end) {
                 end = to - at < 2 * kStretch ? to : at + kStretch;  // what is left over goes with the last: a sliver of its own would be too narrow
-                for (int64_t w = width; w > has; w -= 100) {
+                for (int64_t w = width; w > has; w -= 2 * unit) {
                     const int64_t more = (w - has) / 2 / tech.grid * tech.grid;
                     const Piece p{false, run.index, alongX ? Rect{at, run.r.y0 - more, end, run.r.y1 + more} : Rect{run.r.x0 - more, at, run.r.x1 + more, end}, net};
                     if (!fits(p)) continue;
@@ -470,7 +473,7 @@ struct Router {
                 Piece best{false, m, big, net};
                 bool done = false;
                 for (const bool wires_ : {true, false})
-                    for (int64_t beyond = 0; beyond <= 600 && !done; beyond += 50)  // what it covers already does not count
+                    for (int64_t beyond = 0; beyond <= 12 * unit && !done; beyond += unit)  // what it covers already does not count
                     for (const bool alongX : {big.x1 - big.x0 >= big.y1 - big.y0, big.x1 - big.x0 < big.y1 - big.y0})
                         for (const double share : {0.5, 0.0, 1.0, 0.25, 0.75}) {
                             if (done) break;
@@ -495,11 +498,10 @@ struct Router {
 
 RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& tech, const std::string& cell, const std::string& view, const RouteOptions& options) {
     Router r(tech, options);
-    r.step = options.step;
     const std::vector<NetTerminal> terminals = terminalsOf(ws, library, tech, cell, view);
     if (terminals.empty()) throw std::invalid_argument(cell + "/" + view + " has no terminals to join");
     if (options.top < 0 || options.top >= int(tech.metals.size())) throw std::invalid_argument("no such metal to stay below");
-    if (options.step < tech.grid || options.step % tech.grid) throw std::invalid_argument("the step is a multiple of the process's grid, " + std::to_string(tech.grid));
+    if (r.step < tech.grid || r.step % tech.grid) throw std::invalid_argument("the step is a multiple of the process's grid, " + std::to_string(tech.grid));
     r.fixed = metalOf(ws, tech, library, cell, view);
 
     // What is joined already, through the cells' own metal, and whose it is
@@ -551,12 +553,12 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
 
     r.metals = highest + 1;
     for (int v = 0; v + 1 < r.metals; ++v) r.vias.push_back(viaOf(tech, v, 1));
-    constexpr int64_t kAround = 3000;
-    r.x0 = (all.x0 - kAround) / options.step * options.step, r.y0 = (all.y0 - kAround) / options.step * options.step;
-    const int64_t wide = (all.x1 + kAround - r.x0) / options.step + 1, high = (all.y1 + kAround - r.y0) / options.step + 1;
+    const int64_t kAround = 60 * r.unit;
+    r.x0 = (all.x0 - kAround) / r.step * r.step, r.y0 = (all.y0 - kAround) / r.step * r.step;
+    const int64_t wide = (all.x1 + kAround - r.x0) / r.step + 1, high = (all.y1 + kAround - r.y0) / r.step + 1;
     const double places = double(wide) * double(high) * r.metals;
     constexpr double kMost = 1e8;  // at 16 bytes each, 1.6 GB
-    if (places > kMost) throw std::invalid_argument("the cell is too large for this router at a step of " + std::to_string(options.step) + " database units: " + std::to_string(int64_t(places / 1e6)) + " million places (100 at most); give a larger step, or a lower top metal");
+    if (places > kMost) throw std::invalid_argument("the cell is too large for this router at a step of " + std::to_string(r.step) + " database units: " + std::to_string(int64_t(places / 1e6)) + " million places (100 at most); give a larger step, or a lower top metal");
     r.nx = int(wide), r.ny = int(high);
     const size_t total = size_t(wide) * size_t(high) * size_t(r.metals);
     r.wireBlock.resize(total), r.viaBlock.resize(total), r.of.resize(total), r.askew.resize(total), r.cost.resize(total), r.from.resize(total), r.seen.assign(total, 0);
@@ -570,7 +572,7 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     if (axis.isDouble()) {
         r.axis2 = int64_t(axis.toDouble());
         const auto asked = [&](int n) { return options.nets.empty() || std::find(options.nets.begin(), options.nets.end(), r.names[size_t(n)]) != options.nets.end(); };
-        const auto near = [](int64_t a, int64_t b) { return std::abs(a - b) <= 10; };  // two rows' axes may differ by the grid
+        const auto near = [&](int64_t a, int64_t b) { return std::abs(a - b) <= 2 * tech.grid; };  // two rows' axes may differ by the grid
         const auto images = [&](int a, int b, bool pins) {
             size_t of[2] = {0, 0};
             for (const NetTerminal& t : terminals) {
@@ -633,16 +635,16 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         for (const Piece& p : std::vector<Piece>(kept[size_t(n)])) {
             const bool alongX = p.r.x1 - p.r.x0 >= p.r.y1 - p.r.y0;
             const int64_t from = alongX ? p.r.x0 : p.r.y0, to = alongX ? p.r.x1 : p.r.y1, edge[2] = {alongX ? p.r.y0 : p.r.x0, alongX ? p.r.y1 : p.r.x1};
-            if (p.cut || to - from < 1000) continue;
+            if (p.cut || to - from < 20 * r.unit) continue;
             const int64_t w = tech.metals[size_t(p.index)].minWidth, s = r.space(p.index, p.r, p.r);
             for (const bool far : {false, true}) {
                 const int64_t a = far ? edge[1] + s : edge[0] - s - w, b = a + w;
                 const auto stretch = [&](int64_t x, int64_t y) { return Piece{false, p.index, alongX ? Rect{x, a, y, b} : Rect{a, x, b, y}, g}; };
                 for (int64_t at = from; at < to;) {  // as far as there is room, by half microns
                     int64_t end = at;
-                    while (end < to && r.clear(stretch(end, std::min(to, end + 500)), false)) end = std::min(to, end + 500);
-                    if (end - at >= 1000) guards[size_t(g)].push_back(stretch(at, end)), guarded[size_t(g)].push_back(n);
-                    at = end == at ? at + 500 : end + 500;
+                    while (end < to && r.clear(stretch(end, std::min(to, end + 10 * r.unit)), false)) end = std::min(to, end + 10 * r.unit);
+                    if (end - at >= 20 * r.unit) guards[size_t(g)].push_back(stretch(at, end)), guarded[size_t(g)].push_back(n);
+                    at = end == at ? at + 10 * r.unit : end + 10 * r.unit;
                 }
             }
         }
@@ -729,9 +731,9 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         out.nets.push_back(std::move(one));
     }
     // What the grid had no way for, a finer one may: the whole cell again, and the better of the two
-    if (!out.failed.empty() && options.step / 2 >= 5 * tech.grid && options.step / 2 % tech.grid == 0 && places * 4 <= kMost) {
+    if (!out.failed.empty() && r.step / 2 >= 5 * tech.grid && r.step / 2 % tech.grid == 0 && places * 4 <= kMost) {
         RouteOptions finer = options;
-        finer.step = options.step / 2;
+        finer.step = r.step / 2;
         RouteResult again = route(ws, library, tech, cell, view, finer);
         if (again.failed.size() < out.failed.size()) return again;
     }

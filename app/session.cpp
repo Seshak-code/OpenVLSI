@@ -11,6 +11,7 @@ Session::Session(const QString& workspaceFile, QObject* parent)
     cmd::addSimulationCommands(registry_);
     cmd::addAdeCommands(registry_);
     cmd::addPdkCommands(registry_);
+    cmd::addKitCommands(registry_);
     cmd::addLayoutCommands(registry_);
     cmd::addLayoutEditCommands(registry_);
     cmd::addVerifierCommands(registry_);
