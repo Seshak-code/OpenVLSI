@@ -524,6 +524,8 @@ def main():
         check(sr["clean"], f"{scan['run']} with scan registers is clean {sr['not_clean']} {scan.get('error', '')}")
         off = m("formal_equivalence", flow_run=scan["run"])
         check(off["equivalent"], f"with the scan enable off it is proven to do what the RTL says {off['differ'][:3]}")
+        chain = re.search(r"Scan chain at scan_in_0: (\d+) registers, (\d+) um of wire by name, (\d+) by place", open(os.path.join(scan["dir"], "flow.log")).read())
+        check(chain and int(chain[1]) == 35 and int(chain[3]) < 0.9 * int(chain[2]), f"the chain is ordered by where its registers are: {chain[2] if chain else '?'} um of wire becomes {chain[3] if chain else '?'}")
         p = m("dft_patterns", run=scan["run"], sample=200)
         check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.95 and p["undecided"] == 0,
               f"{p['patterns']} patterns show {p['detected']} of {p['faults']} faults, the chain {p['by_chain_test']} more; {p['untestable']} are proven to be beyond any pattern: {p['fault_coverage']:.1%} of all")

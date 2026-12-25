@@ -514,6 +514,115 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
     return "";
 }
 
+// OpenROAD links a scan chain by name, and its scan_opt does nothing yet: here, once the registers have places, each chain takes a short way through them. Its first net
+// and its last register stay (the ports are theirs); any order shifts alike, and the pattern generator reads the chain from the netlist.
+// ponytail: nearest neighbour, then 2-opt, in Tcl: past 3,000 registers in a chain only the first (about 1.3 times the best way)
+static const char* kScanOrder = R"TCL(proc chain_place { inst } {
+  set b [$inst getBBox]
+  return [list [expr { ([$b xMin] + [$b xMax]) / 2 }] [expr { ([$b yMin] + [$b yMax]) / 2 }]]
+}
+proc chain_far { a b } { expr { abs([lindex $a 0] - [lindex $b 0]) + abs([lindex $a 1] - [lindex $b 1]) } }
+proc chain_length { places } {
+  set sum 0
+  foreach a [lrange $places 0 end-1] b [lrange $places 1 end] { incr sum [chain_far $a $b] }
+  return $sum
+}
+proc chain_order { port } {
+  set first [$port getNet]
+  # past the port's buffers: cells of one input and one output
+  while { 1 } {
+    set sinks {}
+    foreach t [$first getITerms] { if { [$t isInputSignal] } { lappend sinks $t } }
+    if { [llength $sinks] != 1 } { break }
+    set ins {}
+    set drives {}
+    foreach t [[[lindex $sinks 0] getInst] getITerms] {
+      if { [$t isInputSignal] } { lappend ins $t }
+      if { [$t isOutputSignal] } { lappend drives $t }
+    }
+    if { [llength $ins] != 1 || [llength $drives] != 1 } { break }
+    set first [[lindex $drives 0] getNet]
+  }
+  set net $first
+  set pin ""
+  set insts {}
+  set outs {}
+  # along the chain: from a net to the scan input on it, whose name the first one tells, to that register's outputs
+  while { 1 } {
+    set next ""
+    foreach n $net {
+      foreach t [$n getITerms] {
+        set name [[$t getMTerm] getName]
+        if { [$t isInputSignal] && ($pin eq "" || $name eq $pin) && [lsearch -exact $insts [$t getInst]] < 0 } { set next $t; set through $n; set pin $name; break }
+      }
+      if { $next ne "" } { break }
+    }
+    if { $next eq "" } { break }
+    if { [llength $insts] } { lappend outs $through }
+    lappend insts [$next getInst]
+    set net {}
+    foreach t [[$next getInst] getITerms] { if { [$t isOutputSignal] && [$t getNet] ne "NULL" } { lappend net [$t getNet] } }
+  }
+  set count [llength $insts]
+  if { $count < 4 } { return }
+  set b [$port getBBox]
+  set places [list [list [$b xMin] [$b yMin]]]
+  foreach i $insts { lappend places [chain_place $i] }
+  set was [chain_length $places]
+  # 0 is the port, count the last register: both stay
+  set order {0}
+  set here [lindex $places 0]
+  for { set k 1 } { $k < $count } { incr k } { set left($k) 1 }
+  while { [array size left] } {
+    set best -1
+    foreach k [array names left] {
+      set d [chain_far $here [lindex $places $k]]
+      if { $best < 0 || $d < $best } { set best $d; set at $k }
+    }
+    lappend order $at
+    set here [lindex $places $at]
+    unset left($at)
+  }
+  lappend order $count
+  set tour {}
+  foreach k $order { lappend tour [lindex $places $k] }
+  for { set better 1; set pass 0 } { $better && $pass < 20 && $count <= 3000 } { incr pass } {
+    set better 0
+    for { set i 1 } { $i < $count - 1 } { incr i } {
+      set a [lindex $tour [expr { $i - 1 }]]
+      set b [lindex $tour $i]
+      set ab [chain_far $a $b]
+      for { set j [expr { $i + 1 }] } { $j < $count } { incr j } {
+        set c [lindex $tour $j]
+        set ac [chain_far $a $c]
+        if { $ac >= $ab } { continue }
+        set d [lindex $tour [expr { $j + 1 }]]
+        if { $ac + [chain_far $b $d] < $ab + [chain_far $c $d] } {
+          set tour [concat [lrange $tour 0 [expr { $i - 1 }]] [lreverse [lrange $tour $i $j]] [lrange $tour [expr { $j + 1 }] end]]
+          set order [concat [lrange $order 0 [expr { $i - 1 }]] [lreverse [lrange $order $i $j]] [lrange $order [expr { $j + 1 }] end]]
+          set b [lindex $tour $i]
+          set ab [chain_far $a $b]
+          set better 1
+        }
+      }
+    }
+  }
+  set now [chain_length $tour]
+  set um [expr { double([[ord::get_db_block] getDbUnitsPerMicron]) }]
+  if { $now < $was } {
+    set from $first
+    foreach k [lrange $order 1 end] {
+      set t [[lindex $insts [expr { $k - 1 }]] findITerm $pin]
+      $t disconnect
+      $t connect $from
+      if { $k < $count } { set from [lindex $outs [expr { $k - 1 }]] }
+    }
+  } else { set now $was }
+  puts [format "Scan chain at %s: %d registers, %.0f um of wire by name, %.0f by place" [$port getName] $count [expr { $was / $um }] [expr { $now / $um }]]
+}
+foreach port [[ord::get_db_block] getBTerms] { if { [regexp {^scan_in_[0-9]+$} [$port getName]] && [$port getNet] ne "NULL" } { chain_order $port } }
+)TCL";
+
 // The changes, run just before global routing on the placement they are made on
 static std::string ecoTcl(const Eco& eco) {
     std::ostringstream t;
@@ -714,8 +823,9 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     for (const auto& line : pdk.orfsConfig) mkFile << "export " << line << "\n";
     if (cfg.scanChains) {
         // Scan registers for the others and the chains through them, right after synthesis: the chains' ports are then placed with the rest
-        // ponytail: chained by name, not by place; OpenROAD's scan_opt after placement is the upgrade
         std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n";
+        std::ofstream(src / "scan_order.tcl") << kScanOrder;
+        mkFile << "export POST_GLOBAL_PLACE_TCL = " << (src / "scan_order.tcl").string() << "\n";
         // OpenROAD bfac054's timing-driven placement crashes on a netlist with chains
         mkFile << "export POST_SYNTH_TCL = " << (src / "scan.tcl").string() << "\nexport GPL_TIMING_DRIVEN = 0\n";
     }
