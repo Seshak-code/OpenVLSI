@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -338,8 +339,10 @@ std::string plainNames(const std::string& v) {
     return out;
 }
 
-// `wire delayed_A, delayed_B;` -> the wires plus `assign delayed_A = A; ...`
-std::string aliasDelayed(const std::string& cells) {
+// `wire delayed_A, delayed_B;` -> the wires plus `assign delayed_A = A; ...`; a memory's `wire [5:0] A_DELAY;` alike
+std::string aliasDelayed(const std::string& given) {
+    static const std::regex after(R"((wire\s+(?:\[[^\]]*\]\s*)?(\w+)_DELAY\s*;))");
+    const std::string cells = std::regex_replace(given, after, "$1 assign $2_DELAY = $2;");
     static const std::regex declRe(R"(wire (delayed_[\w, ]*);)");
     std::string out;
     auto it = cells.cbegin();
@@ -360,6 +363,49 @@ std::string aliasDelayed(const std::string& cells) {
 
 std::string functionalCellModels(const std::string& cells) { return aliasDelayed(cells); }
 
+std::string sdfForIcarus(const std::string& sdf) {
+    static const std::regex escaped(R"(\\(.))"), noTypical(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), triple(R"(\((-?[\d.]+):(-?[\d.]+):(-?[\d.]+)\))");
+    std::istringstream lines(std::regex_replace(std::regex_replace(sdf, escaped, "_"), noTypical, "($1:$2:$2)"));
+    std::string out, path;           // the path the last line gives, while it is a bus's
+    std::array<std::string, 3> most; // its longest delays: min, typ, max
+    size_t at = 0;                   // where it starts in out
+    bool checks = false;
+    for (std::string line; std::getline(lines, line);) {
+        const std::string word = line.substr(std::min(line.find_first_not_of(' '), line.size()));
+        if (word == "(TIMINGCHECK") checks = true;
+        if (checks) {
+            checks = word != ")";
+            continue;
+        }
+        const size_t io = line.find("(IOPATH "), bit = io == std::string::npos ? io : line.find('[', io);
+        const std::sregex_iterator first(line.begin(), line.end(), triple), end;
+        if (bit == std::string::npos || first == end) {
+            path.clear();
+            out += line + "\n";
+            continue;
+        }
+        std::string ports;
+        for (size_t i = 0; i < (size_t)first->position(); ++i) {
+            if (i > io && line[i] == '[') i = line.find(']', i);
+            else ports += line[i];
+        }
+        if (ports == path) out.erase(at);
+        else most = {(*first)[1], (*first)[2], (*first)[3]};
+        std::string delays;
+        size_t rest = 0;
+        for (auto t = first; t != end; rest = size_t(t->position() + t->length()), ++t) {
+            for (size_t k = 0; k < 3; ++k)
+                if (std::atof((*t)[k + 1].str().c_str()) > std::atof(most[k].c_str())) most[k] = (*t)[k + 1];
+            delays += " ";
+        }
+        std::string both;
+        for (size_t k = 0; k < delays.size(); ++k) both += (k ? " (" : "(") + most[0] + ":" + most[1] + ":" + most[2] + ")";
+        path = ports, at = out.size();
+        out += ports + both + line.substr(rest) + "\n";
+    }
+    return out;
+}
+
 RtlFlowTools RtlFlowTools::detect() {
     RtlFlowTools t;
     const std::string eda = std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/eda";
@@ -378,6 +424,7 @@ RtlFlowTools RtlFlowTools::detect() {
     if (executable(eda + "/bin/pmap")) t.binDir = eda + "/bin";
     t.iverilog = pick("IVERILOG_EXE", "", "iverilog");
     t.vvp = pick("VVP_EXE", "", "vvp");
+    t.verilator = pick("VERILATOR_EXE", "", "verilator");
     return t;
 }
 
@@ -890,9 +937,7 @@ static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTool
             error = "SDF " + error;
             return false;
         }
-        // Icarus splits escaped names on '.', so the netlist and the SDF get the same plain names;
-        // it ignores "min::max" delays, so they become min:max:max
-        std::string sdf = std::regex_replace(std::regex_replace(slurp(raw), std::regex(R"(\\(.))"), "_"), std::regex(R"(\((-?[\d.]+)::(-?[\d.]+)\))"), "($1:$2:$2)");
+        std::string sdf = sdfForIcarus(slurp(raw));
         const std::string text = plainNames(slurp(from / "6_final.v"));
         netlist << text << "\n";
         placed[name];
@@ -944,6 +989,15 @@ static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTool
     std::ofstream(work / "cells.v") << patched;
     sources = {(work / "cells.v").string()};
     for (size_t i = 1; i < pdk->cellVerilog.size(); ++i) sources.push_back(file(pdk->cellVerilog[i]));
+    // The platform's models of the macros it places, their delayed pins too
+    const std::string text = slurp(work / "netlist.v");
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(tools.flowDir) / "platforms" / pdk->name / "verilog", ec)) {
+        const std::string cell = e.path().stem().string();
+        if (e.path().extension() != ".v" || text.find("\n " + cell + " ") == std::string::npos) continue;
+        std::ofstream(work / (cell + ".v")) << aliasDelayed(slurp(e.path()));
+        sources.push_back((work / (cell + ".v")).string());
+    }
     sources.push_back((work / "netlist.v").string());
     return true;
 }
@@ -1020,6 +1074,7 @@ FirmwareSimResult runFirmware(const FirmwareSimConfig& cfg, const RtlFlowTools& 
     if (!tool(tools.iverilog, args)) return fail("firmware sim: iverilog " + res.error);
     std::string out;
     if (!tool(tools.vvp, {"-n", (work / "sim.vvp").string()}, &out)) return fail("firmware sim: vvp " + res.error);
+    if (out.find("SDF ERROR") != std::string::npos) return fail("firmware sim: Icarus could not read all of the layout's delays (design.sdf)");
     std::stringstream lines(out);
     for (std::string line; std::getline(lines, line);) {
         if (line.rfind("UART ", 0) == 0) res.uart += (char)std::atoi(line.c_str() + 5);
@@ -1045,7 +1100,10 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     if (cfg.testbench.empty()) return finish("testbench: no testbench files");
     if (!(cfg.timeLimitNs > 0)) return finish("testbench: the time limit must be > 0");
     if (cfg.passPattern.empty()) return finish("testbench: a pass pattern is required, so that a testbench that says nothing does not pass");
-    if (tools.iverilog.empty() || tools.vvp.empty()) return finish("testbench: missing Icarus Verilog (iverilog, vvp)");
+    const bool gate = cfg.rtl.empty(), verilator = cfg.verilator || cfg.coverage;
+    if (verilator && gate) return finish("testbench: Verilator runs the RTL: the routed netlist's delays need Icarus");
+    if (verilator && tools.verilator.empty()) return finish("testbench: missing Verilator (verilator), which runs the RTL and counts its coverage");
+    if (!verilator && (tools.iverilog.empty() || tools.vvp.empty())) return finish("testbench: missing Icarus Verilog (iverilog, vvp)");
     for (const auto& d : cfg.defines)
         if (d.find_first_of(" \n\t;") != std::string::npos) return finish("testbench: define '" + d + "' has a space or separator");
     const fs::path work = fs::absolute(cfg.workDir);
@@ -1055,7 +1113,6 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
 
     std::vector<std::string> sources;
     std::vector<std::pair<std::string, std::string>> delays;  // SDF files, and the instance under the design each is of
-    const bool gate = cfg.rtl.empty();
     if (gate) {
         const flow::Platform* pdk = flow::findPlatform(cfg.platform);
         if (!pdk) return finish("testbench: unknown platform '" + cfg.platform + "' (known: " + flow::knownPlatforms() + ")");
@@ -1077,20 +1134,35 @@ TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& too
     std::ofstream(work / "harness.v") << "`timescale 1ns/1ps\nmodule openvlsi_harness;\n  initial begin\n"
                                          "    $dumpfile(\"dump.vcd\");\n    $dumpvars(0, " << cfg.top << ");\n"
                                       << annotations(delays, cfg.dut, "")
-                                      << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n";
+                                      << "    #" << cfg.timeLimitNs << " $display(\"OPENVLSI_TIME_LIMIT\");\n    $finish;\n  end\nendmodule\n"
+                                      << (verilator ? "bind " + cfg.top + " openvlsi_harness openvlsi_harness();\n" : "");  // it takes one top module
     std::vector<std::string> args{"-g2012", "-s", cfg.top, "-s", "openvlsi_harness", "-o", (work / "sim.vvp").string()};
+    fs::path built;  // tens of megabytes for one run; make cannot work under a path with a space, which a workspace may have
+    struct Remove { fs::path& dir; ~Remove() { std::error_code ignored; if (!dir.empty()) fs::remove_all(dir, ignored); } } removeBuilt{built};
+    if (verilator) {
+        std::string made = (fs::temp_directory_path() / "openvlsi-verilator-XXXXXX").string();
+        if (!mkdtemp(made.data())) return finish("testbench: cannot make a directory in " + fs::temp_directory_path().string());
+        built = made;
+        args = {"--binary", "--timing", "--trace-vcd", "--timescale", "1ns/1ps", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-Wno-BADVLTPRAGMA", "-j", "0", "--top-module", cfg.top, "--Mdir", built.string(), "-o", "sim"};
+    }
+    if (cfg.coverage) args.insert(args.begin(), "--coverage");
     if (gate) args.insert(args.begin(), "-gspecify");
     for (const auto& d : cfg.defines) args.push_back("-D" + d);
     args.push_back((work / "harness.v").string());
-    args.insert(args.end(), cfg.testbench.begin(), cfg.testbench.end());
+    const auto theirs = [&](const std::string& f) {  // a macro's model that the gate level brings itself
+        return gate && std::any_of(sources.begin(), sources.end(), [&](const std::string& s) { return fs::path(s).filename() == fs::path(f).filename() && f.find("/platforms/") != std::string::npos; });
+    };
+    std::copy_if(cfg.testbench.begin(), cfg.testbench.end(), std::back_inserter(args), [&](const std::string& f) { return !theirs(f); });
     args.insert(args.end(), sources.begin(), sources.end());
     std::string why;
-    if (!run(tools, work, tools.iverilog, args, cancel, why, nullptr, lines)) return finish("the testbench or design does not compile: " + why);
+    if (!run(tools, work, verilator ? tools.verilator : tools.iverilog, args, cancel, why, nullptr, lines)) return finish("the testbench or design does not compile: " + why);
     res.ran = true;
     std::string out;
-    if (!run(tools, work, tools.vvp, {"-n", (work / "sim.vvp").string()}, cancel, why, &out, lines)) return finish("vvp: " + why);
+    const bool ended = verilator ? run(tools, work, (built / "sim").string(), {}, cancel, why, &out, lines) : run(tools, work, tools.vvp, {"-n", (work / "sim.vvp").string()}, cancel, why, &out, lines);
+    if (!ended) return finish((verilator ? "Verilator's simulation: " : "vvp: ") + why);
     res.output = out;
     res.vcd = (work / "dump.vcd").string();
+    if (out.find("SDF ERROR") != std::string::npos) return finish("Icarus could not read all of the layout's delays (design.sdf): the run says nothing about its timing");
     if (out.find("OPENVLSI_TIME_LIMIT") != std::string::npos) return finish("it reached the time limit of " + std::to_string(cfg.timeLimitNs) + " ns without finishing");
     static const std::regex bad(R"((^|\n)\s*(FATAL|FAIL|ERROR)\b)");
     if (std::regex_search(out, bad)) return finish("the testbench reported a failure");

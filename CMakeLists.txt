@@ -90,7 +90,7 @@ treespice_beside(openvlsi-mcp)
 set(CMAKE_AUTOMOC ON)
 add_library(openvlsi_app STATIC app/session.cpp app/ciw.cpp app/library_manager.cpp app/scene.cpp app/canvas.cpp
             app/view_editor.cpp app/ade_explorer.cpp app/plot.cpp app/waveform_viewer.cpp app/theme.cpp app/icons.cpp
-            app/palette.cpp app/navigator.cpp app/shell.cpp app/layout_viewer.cpp app/verifier.cpp app/explore.cpp app/formal_view.cpp app/patterns_view.cpp app/implement.cpp app/test_stage.cpp app/verify_stage.cpp app/ui_commands.cpp app/ui_input.cpp app/api_server.cpp app/signoff.cpp app/rtl_stage.cpp app/netlist_view.cpp app/console.cpp app/jobs_panel.cpp)
+            app/palette.cpp app/navigator.cpp app/shell.cpp app/layout_viewer.cpp app/verifier.cpp app/explore.cpp app/formal_view.cpp app/patterns_view.cpp app/coverage_view.cpp app/implement.cpp app/test_stage.cpp app/verify_stage.cpp app/ui_commands.cpp app/ui_input.cpp app/api_server.cpp app/signoff.cpp app/rtl_stage.cpp app/netlist_view.cpp app/console.cpp app/jobs_panel.cpp)
 # Tcl for the Tcl console, embedded (Tcl 9 carries its own script library zipped into libtcl)
 # (Homebrew's first: the macOS SDK's Tcl.framework is 8.5)
 find_path(TCL_INCLUDE_DIR tcl.h PATHS /opt/homebrew/opt/tcl-tk/include/tcl-tk /usr/local/opt/tcl-tk/include/tcl-tk NO_DEFAULT_PATH)
@@ -124,7 +124,7 @@ endif()
 
 # ── Flow backends (Yosys / OpenROAD / KLayout drivers, report parsers) and the RV32I SoC ─────────────────────────
 add_library(openvlsi_flow STATIC flow/yosys_log_parser.cpp flow/openroad_report_parser.cpp
-            flow/klayout_report_parser.cpp flow/def_parser.cpp flow/rtl_flow.cpp flow/crosstalk.cpp flow/dynamic.cpp)
+            flow/klayout_report_parser.cpp flow/def_parser.cpp flow/rtl_flow.cpp flow/crosstalk.cpp flow/dynamic.cpp flow/coverage.cpp)
 target_include_directories(openvlsi_flow PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(openvlsi_flow PUBLIC openvlsi_proc)  # the tools run as processes: nothing of the engine
 add_library(openvlsi_soc STATIC soc/rv32i.cpp soc/soc.cpp)

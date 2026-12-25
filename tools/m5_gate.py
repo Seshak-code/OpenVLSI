@@ -299,6 +299,13 @@ def main():
     print("The chip under test", flush=True)
     rtl = test("rtl", "rtl", 10)
     check(rtl["passed"], f"the RTL passes at 10 ns: {rtl.get('error', '')}")
+    counted = m("test_run", name="rtl_coverage", testbench=[bench], top="tb", level="rtl", flow_run=run, defines=["PERIOD=10", "FIRST=6"], coverage=True)
+    check(counted["passed"], f"and in Verilator, its coverage counted ({counted['seconds']:.1f} s): {counted.get('error', '')}")
+    cover = m("test_coverage", runs=[counted["run"]])
+    # No b in this testbench is 512 or more, and the answer is always taken at once: what a person would add a test for
+    said = {x["what"] for x in cover["missed"]}
+    check(cover["coverage"]["line"]["percent"] == 100 and 80 < cover["coverage"]["toggle"]["percent"] < 100 and {"req_msg[15:9] never toggles", "resp_rdy never falls"} <= said,
+          f"test_coverage: every line runs, {cover['coverage']['toggle']['percent']:.0f} % of the signals' bits go both ways, and it names those that do not, as req_msg[15:9] (no b here has them)")
     gate = test("gate", "gate", 10)
     check(gate["passed"], f"the routed netlist with its layout's delays passes at 10 ns ({gate['seconds']:.1f} s): {gate.get('error', '')}")
     answer = m("test_value", run=gate["run"], signal="tb.resp_msg")

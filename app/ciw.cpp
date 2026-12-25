@@ -5,6 +5,7 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/coverage_view.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -168,6 +169,38 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                              view->refresh();
                              present(view);
                              return QJsonValue(view->verdict());
+                         },
+                         true});
+
+    // A design has one coverage tab, whichever of its tests is asked for
+    const QJsonObject kRuns{{"type", "array"}, {"description", "test runs of one design that counted coverage, each <name>/run.N"}, {"items", QJsonObject{{"type", "string"}}}};
+    const auto coverageOf = [this](const QJsonArray& runs) -> QPointer<CoverageView>& {
+        const cmd::Result r = session_.call("test_coverage", {{"runs", runs}, {"limit", 0}});
+        if (!r.ok) throw std::runtime_error(r.error.toStdString());
+        QStringList files;
+        for (const auto& f : r.value.toObject()["files"].toArray()) files << f.toString();
+        return coverageViews_[files.join('\n')];
+    };
+    session_.addCommand({"coverage_view", "Opens what these tests exercise of their design's Verilog as a tab: how much by module, the source with how often each line ran, what never happened (the GUI's command). "
+                                          "Returns its summary.",
+                         cmd::object({{"runs", kRuns}}),
+                         [this, coverageOf](cmd::Context&, const QJsonObject& a) {
+                             auto& view = coverageOf(a["runs"].toArray());
+                             QStringList runs;
+                             for (const auto& r : a["runs"].toArray()) runs << r.toString();
+                             if (view) view->setRuns(runs);
+                             else view = new CoverageView(session_, runs, this);
+                             present(view);
+                             return QJsonValue(view->summary());
+                         },
+                         true});
+    session_.addCommand({"coverage_view_show", "Shows a line of one of the design's files in an open coverage tab, as a click on what never happened does; returns the tab's file and line.",
+                         cmd::object({{"runs", kRuns}, {"file", cmd::param("string", "one of the design's files")}, {"line", cmd::param("integer", "the line")}}),
+                         [coverageOf](cmd::Context&, const QJsonObject& a) {
+                             auto& view = coverageOf(a["runs"].toArray());
+                             if (!view) throw std::runtime_error("no coverage tab is open for these tests (coverage_view)");
+                             if (!view->showLine(a["file"].toString(), a["line"].toInt())) throw std::runtime_error("the design has no file " + a["file"].toString().toStdString());
+                             return QJsonValue(QJsonObject{{"file", view->file()}, {"line", view->line()}});
                          },
                          true});
 

@@ -8,6 +8,7 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/coverage_view.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -65,7 +66,7 @@ QString iconOf(QWidget* tool) {
     if (qobject_cast<Verifier*>(tool)) return "verifier";
     if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) return "implement";
     if (qobject_cast<FormalView*>(tool)) return "verify";
-    if (qobject_cast<PatternsView*>(tool)) return "test";
+    if (qobject_cast<PatternsView*>(tool) || qobject_cast<CoverageView*>(tool)) return "test";
     if (qobject_cast<TestRunView*>(tool)) return "test";
     if (qobject_cast<SignoffView*>(tool)) return "verify";
     if (qobject_cast<RtlEditor*>(tool)) return "rtl";
@@ -83,6 +84,7 @@ QString tabTitle(QWidget* tool) {
     if (auto* x = qobject_cast<ExploreView*>(tool)) return x->name().replace('/', ' ');
     if (auto* v = qobject_cast<FormalView*>(tool)) return v->run().replace('/', ' ');
     if (auto* v = qobject_cast<PatternsView*>(tool)) return v->run().replace('/', ' ') + " patterns";
+    if (auto* v = qobject_cast<CoverageView*>(tool)) return v->runs().value(0).replace('/', ' ') + " coverage";
     if (auto* v = qobject_cast<TestRunView*>(tool)) return v->run().replace('/', ' ');
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return QFileInfo(e->file()).fileName();
     if (auto* o = qobject_cast<SignoffView*>(tool)) return o->run().section('/', 0, 0) + (o->kind() == SignoffView::Kind::Timing ? " timing" : " power");
@@ -100,6 +102,7 @@ QString crumbOf(QWidget* tool) {
     if (auto* v = qobject_cast<FormalView*>(tool)) return "Verify  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
     if (auto* x = qobject_cast<ExploreView*>(tool)) return "Implement  ›  " + x->name().section('/', 0, 0) + "  ›  " + x->name().section('/', 1);
     if (auto* f = qobject_cast<FlowRunView*>(tool)) return "Implement  ›  " + f->design() + "  ›  " + f->run().section('/', 1);
+    if (auto* v = qobject_cast<CoverageView*>(tool)) return "Test  ›  " + v->runs().value(0).section('/', 0, 0) + "  ›  coverage";
     if (auto* v = qobject_cast<TestRunView*>(tool)) return "Test  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return "RTL  ›  " + (e->design().isEmpty() ? QString() : e->design() + "  ›  ") + QFileInfo(e->file()).fileName();
     if (auto* o = qobject_cast<SignoffView*>(tool)) return "Sign-off  ›  " + o->run().section('/', 0, 0) + "  ›  " + o->run().section('/', 1) + (o->kind() == SignoffView::Kind::Timing ? "  ›  timing" : "  ›  power");
@@ -594,7 +597,7 @@ void Shell::host(QWidget* tool) {
     tabs_->setCurrentIndex(index);
     if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) showStage(stageIndex("implement"));
     if (qobject_cast<FormalView*>(tool)) showStage(stageIndex("verify"));
-    if (qobject_cast<PatternsView*>(tool)) showStage(stageIndex("test"));
+    if (qobject_cast<PatternsView*>(tool) || qobject_cast<CoverageView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<TestRunView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<RtlEditor*>(tool)) showStage(stageIndex("rtl"));
     if (auto* e = qobject_cast<ViewEditor*>(tool)) noteRecent(e->library() + "/" + e->cell() + "/" + e->view());

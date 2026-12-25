@@ -12,9 +12,12 @@ class QLabel;
 class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
+class QTextDocument;
 class QTreeWidget;
 
 namespace app {
+
+void highlightVerilog(QTextDocument* document);  // for as long as it lives
 
 class RtlEditor : public QMainWindow {
     Q_OBJECT

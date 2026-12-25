@@ -117,6 +117,10 @@ In the **Test** stage, **New test** takes a testbench of yours. It passes only i
 
 So a silent testbench does not pass. Every signal is recorded, and the run's tab shows the waveforms: click to place the cursor, scroll to zoom.
 
+To see what your tests leave untried, tick **Coverage** in New test (`test_run` with `coverage`; it runs in Verilator), then press **Coverage** in the run's tab (`coverage_view`). The tab gives the share of lines, branches, conditions, signal bits and states that were exercised, by module. The source shows how often each line ran, red where it never did, and the list below names what never happened: `req_msg[15:9] never toggles`. Tick more tests on the left to add them up.
+
+Verilator is also much faster on a long test (`engine` verilator). It knows only 0 and 1, so use Icarus, the default, to see what is still unknown after reset.
+
 ### 3. Prove it
 
 A testbench tries some inputs; a proof covers them all. Write what must hold in the RTL, under `` `ifdef FORMAL ``:

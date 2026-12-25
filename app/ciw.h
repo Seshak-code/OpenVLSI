@@ -28,6 +28,7 @@ class ExploreView;
 class FlowRunView;
 class FormalView;
 class PatternsView;
+class CoverageView;
 class TestRunView;
 class RtlEditor;
 
@@ -67,6 +68,7 @@ private:
     std::map<QString, QPointer<ExploreView>> exploreViews_;
     std::map<QString, QPointer<FormalView>> formalViews_;
     std::map<QString, QPointer<PatternsView>> patternsViews_;
+    std::map<QString, QPointer<CoverageView>> coverageViews_;  // by the design files their tests are of
     std::map<QString, QPointer<TestRunView>> testViews_;
     std::map<QString, QPointer<RtlEditor>> rtlEditors_;
     std::map<QString, QPointer<SignoffView>> signoffViews_;

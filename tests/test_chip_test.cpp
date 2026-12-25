@@ -2,6 +2,8 @@
 // answer fails, a silent one fails, a hung one is stopped at its limit. The VCD reader and the waveform widget by hand.
 #include "app/shell.h"
 #include "app/test_stage.h"
+#include "flow/coverage.h"
+#include "flow/rtl_flow.h"
 #include "flow/vcd.h"
 #include "sim/chip_deck.h"
 
@@ -33,6 +35,34 @@ int main(int argc, char** argv) {
     fs::remove_all(dir);
     fs::create_directories(dir);
 
+    {   // A memory's bus in the layout's delays
+        const std::string sdf = acutesim::compute::orchestration::sdfForIcarus(
+            "(INSTANCE a\\.b\\[3\\])\n (IOPATH CK Q (0.1::0.2) (0.3::0.4))\n (IOPATH CK D[0] (3.1::3.2) (3.9::4.0))\n (IOPATH CK D[1] (3.3::3.4) (3.0::3.1))\n"
+            " (IOPATH CK E[0] (1.0::1.0))\n (TIMINGCHECK\n  (SETUP (COND W (posedge A[2])) (posedge CK) (0.1::0.1))\n )\n)\n");
+        check(sdf == "(INSTANCE a_b_3_)\n (IOPATH CK Q (0.1:0.2:0.2) (0.3:0.4:0.4))\n (IOPATH CK D (3.9:4.0:4.0) (3.9:4.0:4.0))\n (IOPATH CK E (1.0:1.0:1.0))\n"
+                     ")\n", "a bus's paths become one, with the longest of its bits' delays:\n" + sdf);
+    }
+    {   // Verilator's coverage file: two runs added, a signal's quiet bits in one, a module's instances together
+        const auto point = [](const std::string& kind, int line, const std::string& what, const std::string& lines, int hits, const std::string& in) {
+            return "C '\1f\2/d/a.v\1l\2" + std::to_string(line) + "\1n\0023\1t\2" + kind + "\1page\2v_" + kind + "/m\1o\2" + what + (lines.empty() ? "" : "\1S\2" + lines) + "\1h\2tb." + in + "' " + std::to_string(hits) + "\n";
+        };
+        const std::string head = "# SystemC::Coverage-3\n";
+        std::ofstream(dir / "a.dat") << head << point("branch", 4, "if", "4-5", 0, "x") << point("branch", 4, "else", "7,9-10", 3, "x") << point("branch", 4, "else", "7,9-10", 2, "y") << point("line", 3, "block", "3-4", 5, "x")
+                                     << point("toggle", 2, "q__024a[0]:0->1", "", 1, "x") << point("toggle", 2, "q__024a[0]:1->0", "", 0, "x") << point("toggle", 2, "q__024a[2]:0->1", "", 0, "x")
+                                     << point("toggle", 2, "q__024a[2]:1->0", "", 0, "x") << point("toggle", 2, "q__024a[1]:0->1", "", 0, "x") << point("toggle", 2, "q__024a[1]:1->0", "", 0, "x") << point("toggle", 1, "go:0->1", "", 0, "x") << point("toggle", 1, "go:1->0", "", 4, "x");
+        std::ofstream(dir / "b.dat") << head << point("branch", 4, "if", "4-5", 7, "x");
+        const auto one = flow::readCoverage({(dir / "a.dat").string()});
+        std::string said;
+        for (const auto& m : flow::coverMisses(one)) said += std::to_string(m.line) + " " + m.what + "; ";
+        check(one.size() == 11 && said == "1 go never rises; 2 q$a[0] never falls; 2 q$a[2:1] never toggles; 4 the condition is never true; ", "what never happened: " + said);
+        const auto lines = flow::coverLines(one, "/d/a.v");
+        check(lines.at(7).most == 5 && lines.at(4).least == 0 && lines.at(4).most == 5 && lines.at(5).most == 0 && lines.at(10).least == 5 && !lines.count(8), "how often each line ran, and one that ran in part");
+        const auto both = flow::readCoverage({(dir / "a.dat").string(), (dir / "b.dat").string()});
+        check(both.size() == 11 && flow::coverLines(both, "/d/a.v").at(5).most == 7, "a second test's counts are added");
+        bool threw = false;
+        try { flow::readCoverage({(dir / "bad.vcd").string()}); } catch (const std::exception&) { threw = true; }
+        check(threw, "another file is not coverage");
+    }
     {   // The VCD reader, on a dump written here
         const fs::path f = dir / "hand.vcd";
         std::ofstream(f) << "$date today $end\n$version x $end\n$timescale 1ps $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var reg 4 \" count [3:0] $end\n"
@@ -176,6 +206,45 @@ int main(int argc, char** argv) {
         check(session.call("ui_theme", {{"mode", "light"}}).ok, "the stage follows the theme");
         shell.showStage(shell.stageIndex("test"));
         check(shell.testPanel()->runs()->topLevelItemCount() == 5, "the rail's Test panel lists them");
+
+        if (std::system("command -v verilator >/dev/null") != 0) std::printf("  SKIP: no Verilator\n");
+        else {
+            const fs::path gated = dir / "gated.v", drive = dir / "drive.v";
+            std::ofstream(gated) << "module gated(input clk, input reset, input load, output reg [3:0] count);\n  always @(posedge clk)\n    if (reset) count <= 0;\n    else if (load)\n      count <= 9;\n"
+                                    "    else count <= count + 1;\nendmodule\n";
+            std::ofstream(drive) << "`timescale 1ns/1ps\nmodule tb;\n  reg clk = 0, reset = 1, load = 0;\n  wire [3:0] count;\n  gated dut(.clk(clk), .reset(reset), .load(load), .count(count));\n  always #5 clk = ~clk;\n"
+                                    "  initial begin\n    #12 reset = 0;\n    #30 load = `LOAD;\n    #10 load = 0;\n    #60;\n    if (count === `EXPECT) $display(\"PASS\"); else $display(\"FAIL count=%d\", count);\n    $finish;\n  end\nendmodule\n";
+            const auto cover = [&](const QString& name, QJsonArray defines, QJsonObject more) {
+                QJsonObject args{{"name", name}, {"testbench", QJsonArray{QString::fromStdString(drive.string())}}, {"top", "tb"}, {"level", "rtl"}, {"verilog", QJsonArray{QString::fromStdString(gated.string())}}, {"defines", defines}};
+                for (auto it = more.begin(); it != more.end(); ++it) args[it.key()] = it.value();
+                return session.call("test_run", args);
+            };
+            r = cover("plain", {"LOAD=0", "EXPECT=10"}, {{"coverage", true}});
+            check(r.ok && r.value.toObject()["passed"].toBool(), "Verilator runs the same kind of testbench: " + r.error.toStdString() + r.value.toObject()["error"].toString().toStdString());
+            check(session.call("test_value", {{"run", "plain/run.1"}, {"signal", "tb.dut.count"}}).value.toObject()["value"].toString() == "a", "and records its signals under the same names");
+            r = cover("loaded", {"LOAD=1", "EXPECT=15"}, {{"coverage", true}});
+            check(r.ok && r.value.toObject()["passed"].toBool(), "a second test of it: " + r.value.toObject()["error"].toString().toStdString());
+            r = cover("badly", {"LOAD=1", "EXPECT=3"}, {{"engine", "verilator"}});
+            check(r.ok && !r.value.toObject()["passed"].toBool() && r.value.toObject()["error"].toString().contains("failure"), "a wrong answer fails there too");
+            const QString file = QString::fromStdString(gated.string());
+            const QJsonObject alone = session.call("test_coverage", {{"runs", QJsonArray{"plain/run.1"}}, {"file", file}}).value.toObject();
+            const QJsonObject lines = alone["coverage"].toObject()["line"].toObject();
+            bool load = false, quiet = false;
+            for (const auto& m : alone["missed"].toArray()) {
+                load = load || (m.toObject()["line"] == 4 && m.toObject()["what"] == "the condition is never true");
+                quiet = quiet || m.toObject()["what"] == "load never toggles";
+            }
+            check(lines["hit"].toInt() == lines["of"].toInt() - 1 && load && quiet && alone["files"].toArray().size() == 1, "one test never loads: that side and its signal are missed, and the testbench is not counted");
+            const QJsonObject all = session.call("test_coverage", {{"runs", QJsonArray{"plain/run.1", "loaded/run.1"}}}).value.toObject();
+            check(all["coverage"].toObject()["line"].toObject()["percent"].toDouble() == 100, "the two together run every line");
+            check(!session.call("test_coverage", {{"runs", QJsonArray{"good/run.1"}}}).ok && !session.call("test_coverage", {{"runs", QJsonArray{"badly/run.1"}}}).ok, "a run that counted none is refused");
+            check(!cover("no", {"LOAD=1", "EXPECT=3"}, {{"engine", "icarus"}, {"coverage", true}}).ok, "Icarus does not count");
+            r = session.call("coverage_view", {{"runs", QJsonArray{"plain/run.1"}}});
+            check(r.ok && r.value.toString().contains("Lines 75") && shell.tabTitles().contains("plain run.1 coverage"), "coverage_view opens a tab: " + r.value.toString().toStdString());
+            r = session.call("coverage_view_show", {{"runs", QJsonArray{"plain/run.1"}}, {"file", file}, {"line", 5}});
+            check(r.ok && r.value.toObject()["line"] == 5, "and shows a line of the source");
+            if (const char* shot = std::getenv("OPENVLSI_SHOT")) shell.resize(1500, 900), shell.show(), QApplication::processEvents(), shell.grab().save(shot);
+        }
     }
     QSettings().clear();
     fs::current_path(fs::temp_directory_path());

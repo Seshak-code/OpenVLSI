@@ -91,6 +91,7 @@ struct RtlFlowTools {
     std::string flowDir;   // ORFS flow/ (holds Makefile and platforms/)
     std::string make, yosys, openroad, klayout;
     std::string binDir;    // prepended to PATH (the klayout wrapper, a pmap shim for IHP's LVS deck)
+    std::string verilator;  // compiles a testbench and its RTL to a program: fast, two-valued, counts coverage
     std::string iverilog, vvp;  // firmware simulation (Icarus: it annotates SDF, Verilator does not)
 
     // ORFS_FLOW_HOME / OPENROAD_EXE / KLAYOUT_CMD / YOSYS_EXE / MAKE_EXE override, and one naming nothing leaves the tool
@@ -191,6 +192,8 @@ struct TestbenchConfig {
     std::vector<std::string> defines;    // NAME or NAME=VALUE
     std::string passPattern = "PASS";
     double timeLimitNs = 1e6;
+    bool verilator = false;              // the RTL in Verilator, not Icarus
+    bool coverage = false;               // and its coverage counted: coverage.dat in workDir
     std::string workDir;
 };
 struct TestbenchResult {
@@ -202,6 +205,11 @@ struct TestbenchResult {
 // IHP's cell models clock their flops on delayed_* copies of their pins, which only timing checks drive (Icarus runs none): the models
 // with those copies assigned from the pins, for a functional run
 std::string functionalCellModels(const std::string& cells);
+// OpenSTA's SDF as Icarus reads it: names without their escapes (Icarus splits those on '.'; the netlist gets the same), min::max as min:max:max (it ignores the
+// first), and a bus's paths as one with the longest
+// delay of its bits' rises and falls (its vvp aborts when a bus's differ): at the first "(IOPATH A D[0]" it stops reading, and all cells after it would run with none.
+// The timing checks are left out: Icarus runs none, and stops at a memory's conditions too.
+std::string sdfForIcarus(const std::string& sdf);
 
 TestbenchResult runTestbench(const TestbenchConfig& cfg, const RtlFlowTools& tools, FlowLog log = nullptr,
                              const std::atomic<bool>* cancel = nullptr);

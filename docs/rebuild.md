@@ -372,7 +372,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
 | Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, matched pairs, resistors, MIM), layout from schematic (matched pairs by a constraint on it), flight lines, pad and seal rings, guard rings, chop, fill | Symmetry constraints, larger matched groups (mirrors, two rows), analog router, multi-patterning, in-layout RC/EM |
 | Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
-| Xcelium | Icarus with SDF | SystemVerilog/UVM, coverage, X-propagation, UPF power-aware simulation |
+| Xcelium | Icarus with SDF; Verilator for the RTL, with line, branch, condition, signal-bit and state coverage added up over tests (`test_coverage`) | UVM, covergroups in a report, X-propagation, UPF power-aware simulation |
 | Jasper, Conformal | `formal_prove`: assert and cover statements proven by reachability (ABC's PDR) or broken with a waveform, vacuous ones told apart; `formal_equivalence`: a routed netlist against its RTL, registers matched and cut, recoded state machines followed from reset, macros by their pins (RV32I, 1,104 points, 2 s) | SystemVerilog sequences, several clocks, CDC/RDC |
 | Verisium, SimVision | Waveforms, cross-probe | Driver/load tracing, schematic from RTL |
 | Palladium, Protium | — | Out of scope: emulation hardware |
@@ -406,7 +406,7 @@ Honest parity: each row is what a designer gets now, checked by the gate named, 
 | Stage | Cadence | Here, and how it is checked | Missing against it |
 |---|---|---|---|
 | Source | Text editors, HAL | RTL stage: Verilog editing, Icarus lint with jump to line (`tools/ui_test.py`) | Deep lint rules, SystemVerilog beyond Icarus, language-aware navigation |
-| Simulate RTL | Xcelium | Test stage on the RTL, waveforms (`tools/m5_gate.py`) | Coverage, UVM, speed; Icarus does not run timing checks |
+| Simulate RTL | Xcelium | Test stage on the RTL in Icarus or Verilator, waveforms, coverage (`tools/m5_gate.py`) | UVM; Icarus does not run timing checks |
 | Synthesis | Genus | Yosys through ORFS, cells and area per stage | Physical-aware synthesis, MCMM, power optimization, a logic-equivalence check (Conformal) |
 | Place and route | Innovus | OpenROAD through ORFS: pipeline, metrics, any ORFS setting (`settings`), the layout at each stage (`m5_gate`) | Editing mid-flow, interactive floorplan and power-grid editing, ECO, MMMC |
 | Timing | Tempus | OpenSTA with SPEF at every corner in parallel: WNS, TNS, paths worst-first across modes and corners, cross-probe (`m5_gate`: each corner agrees with its own simulation); modes (an SDC each) and a per-corner derate of the extracted R and C | An RC corner per extraction rule file (the open PDKs ship one), derates in the chip tests' SDF, SI, OCV/AOCV/POCV |

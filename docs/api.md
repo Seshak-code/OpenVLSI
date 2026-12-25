@@ -1973,6 +1973,24 @@ Returns each tool a flow run needs: found or missing, its path and version, and 
 
 ## Test (*app*)
 
+### `coverage_view`
+
+Opens what these tests exercise of their design's Verilog as a tab: how much by module, the source with how often each line ran, what never happened (the GUI's command). Returns its summary.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `runs` | array | yes | test runs of one design that counted coverage, each <name>/run.N |
+
+### `coverage_view_show`
+
+Shows a line of one of the design's files in an open coverage tab, as a click on what never happened does; returns the tab's file and line.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `file` | string | yes | one of the design's files |
+| `line` | integer | yes | the line |
+| `runs` | array | yes | test runs of one design that counted coverage, each <name>/run.N |
+
 ### `dft_view`
 
 Opens a pattern run as a tab: its coverage, how it grows, and the faults it does not show (the GUI's command).
@@ -2259,6 +2277,16 @@ A verification run's state and findings, with its log's tail.
 
 ## Test
 
+### `test_coverage`
+
+How much of the design's Verilog the tests exercise, from runs made with test_run's coverage: the lines and branches that ran, the signal bits that went both ways, the conditions and the states of its state machines, in all and by module; and what never happened, by file and line. Several runs of one design are added up. With file, how often each line of it ran.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `file` | string |  | one of the design's files: add its lines, each with the least and most often any part of it ran |
+| `limit` | integer |  | how many of what never happened to return (default 200) |
+| `runs` | array | yes | test runs of the same design, each <name>/run.N |
+
 ### `test_firmware`
 
 Runs firmware on an implemented RISC-V core: level rtl, or level gate on its routed netlist with its layout's delays, in a testbench of the reference SoC's memory map. Returns its UART output and cycles; expect_uart makes wrong output a failure. Words come as a hex file, one 32-bit word per line.
@@ -2280,14 +2308,16 @@ The test runs on disk, per test oldest first: each one's run, level, state and w
 
 ### `test_run`
 
-Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
+Runs a testbench of yours on the design: level rtl on its Verilog (given, or a flow run's), level gate on a flow run's routed netlist with the delays of its layout; the macros it places run on the PDK's models. It passes only if it finishes by itself, prints pass_pattern (default PASS) and reports no line starting FAIL, ERROR or FATAL. Every signal is recorded. Waits and returns the result, or with wait false starts it in the background (poll test_status).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `cell` | string |  | level rtl: that chip's cell |
 | `corner` | string |  | level gate: the timing corner whose delays it runs with, as slow (default the flow's own) |
+| `coverage` | boolean |  | level rtl: count the lines, branches, signal bits, conditions and states it exercises, in Verilator (test_coverage; default false) |
 | `defines` | array |  | Verilog defines: NAME or NAME=VALUE |
 | `dut` | string |  | level gate: the design's instance, as tb.dut |
+| `engine` | string |  | level rtl: icarus (default; four-valued: it shows what is unknown) or verilator (compiled: many times faster on a long test, but two-valued) |
 | `flow_run` | string |  | an implementation run: <design>/run.N |
 | `level` | string | yes | rtl or gate |
 | `library` | string |  | level rtl: a chip's library, with cell: its schematic as Verilog and the models it needs (netlist_verilog) |
