@@ -41,7 +41,7 @@
   - Verilator cannot build under a path with a space; an `if` / `else if` chain is `line` coverage to it, an `if` / `else` `branch`.
   - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
   - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
-- **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core loses 161 mV for a moment at a clock buffer by the model (110 with clock gates; static: 0.6 mV): worth a look with the owner.
+- **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core lost 161 mV for a moment at a clock buffer by the model; 110 with clock gates, 56 with straps 5 um wide every 37.8 too (clean, its firmware runs). Whether that is enough is the owner's.
 - **Next:** docs/rebuild.md, "Order"; bridging faults; AOCV.
 
 ---
