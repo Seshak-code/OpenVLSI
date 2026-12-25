@@ -418,6 +418,7 @@ class NewTestDialog : public QDialog {
 public:
     NewTestDialog(Session& session, QWidget* parent) : QDialog(parent), session_(session) {
         setWindowTitle("New test");
+        setMinimumWidth(680);  // the hints say what to type: whole
         auto* form = new QFormLayout(this);
         name_ = new QLineEdit(this);
         name_->setPlaceholderText("letters, digits and _");

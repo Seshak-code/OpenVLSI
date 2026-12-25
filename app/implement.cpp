@@ -422,6 +422,7 @@ class NewRunDialog : public QDialog {
 public:
     NewRunDialog(Session& session, QWidget* parent) : QDialog(parent), session_(session) {
         setWindowTitle("New implementation run");
+        setMinimumWidth(680);  // the hints say what to type: whole
         auto* form = new QFormLayout(this);
         design_ = new QLineEdit(this);
         design_->setPlaceholderText("letters, digits and _");

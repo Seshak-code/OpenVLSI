@@ -2,6 +2,7 @@
 // the database, a refused one reverts and says why; Run goes to the background and its results fill the outputs
 // table, specs coloured; an undo elsewhere redraws it.
 #include "app/ade_explorer.h"
+#include "app/theme.h"
 #include "app/ciw.h"
 #include "sim/calc.h"
 
@@ -86,7 +87,7 @@ int main(int argc, char** argv) {
         while (ade->running() && t.elapsed() < 60000) qapp.processEvents(QEventLoop::AllEvents, 50);
         QTableWidget* o = ade->outputs();
         check(!ade->running() && o->columnCount() == 7 && cell(o, 0, 5) == "0.5" && cell(o, 0, 6) == "0.75" &&
-                  o->item(0, 6)->foreground().color() == Qt::red && o->item(0, 5)->foreground().color() != Qt::red &&
+                  o->item(0, 6)->foreground().color() == app::Theme::current().fail && o->item(0, 5)->foreground().color() != app::Theme::current().fail &&
                   ade->histories() == QStringList{"Interactive.1"},
               "Run in the background: one column per point, 0.5 passes, 0.75 fails its max (" + cell(o, 0, 5).toStdString() + ", " +
                   cell(o, 0, 6).toStdString() + ", " + ade->status().toStdString() + ")");

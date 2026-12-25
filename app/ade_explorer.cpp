@@ -1,4 +1,5 @@
 #include "app/ade_explorer.h"
+#include "app/theme.h"
 #include "app/ui_commands.h"
 
 #include "sim/calc.h"
@@ -595,7 +596,7 @@ void AdeExplorer::showSummary(const QString& history) {
                                    w.isEmpty() ? "" : point(w), w.isEmpty() ? "" : num(w["margin"])};
         for (int c = 0; c < cells.size(); ++c) {
             auto* item = new QTableWidgetItem(cells[c]);
-            if (c >= 6 && !w.isEmpty()) item->setForeground(w["margin"].toDouble() < 0 ? QColor(Qt::red) : QColor(0, 150, 0));
+            if (c >= 6 && !w.isEmpty()) item->setForeground(w["margin"].toDouble() < 0 ? Theme::current().fail : Theme::current().pass);
             if (c == 8 && !w.isEmpty())
                 item->setToolTip(e["output"].toString() + " (" + e["expression"].toString() + "): worst at point " + QString::number(w["index"].toInt()) + ", " +
                                  point(w) + ", value " + num(w["value"]) + "\n" + w["derivation"].toString());
@@ -631,7 +632,7 @@ void AdeExplorer::compareWith(const QString& history) {
                                    row.contains("relative") ? QString::number(row["relative"].toDouble() * 100, 'g', 4) + "%" : "", row["spec"].toString()};
         for (int c = 0; c < cells.size(); ++c) {
             auto* item = new QTableWidgetItem(cells[c]);
-            if (c == 6) item->setForeground(cells[c] == "now fails" ? QColor(Qt::red) : QColor(0, 150, 0));
+            if (c == 6) item->setForeground(cells[c] == "now fails" ? Theme::current().fail : Theme::current().pass);
             compare_->setItem(k, c, item);
         }
     }
@@ -708,10 +709,10 @@ void AdeExplorer::showHistory(const QString& name) {
             } else if (const QJsonObject o = outs[out].toObject(); o.contains("error")) {
                 item->setText("error");
                 item->setToolTip(o["error"].toString());
-                item->setForeground(Qt::red);
+                item->setForeground(Theme::current().fail);
             } else {
                 item->setText(shown(o["value"]));
-                if (o.contains("pass")) item->setForeground(o["pass"].toBool() ? QColor(0, 150, 0) : Qt::red);
+                if (o.contains("pass")) item->setForeground(o["pass"].toBool() ? Theme::current().pass : Theme::current().fail);
             }
             outputs_->setItem(row, 5 + p, item);
         }

@@ -167,7 +167,8 @@ FloorplanView::FloorplanView(Session& session, const QString& run, QWidget* pare
     straps_->setPlaceholderText("the platform's, or TopMetal1=5/38 TopMetal2=5/38");
     straps_->setToolTip("The power grid's straps, by layer: width / pitch in µm. Wider and closer ones lose less voltage and leave less room for wires");
     top->addWidget(new QLabel("Power straps", central));
-    top->addWidget(straps_, 1);
+    straps_->setMinimumWidth(230);  // two layers' worth
+    top->addWidget(straps_, 3);
     connect(straps_, &QLineEdit::editingFinished, this, [this] {
         QJsonObject grid;
         if (strapsFrom(straps_->text(), &grid)) setStraps(grid);
@@ -328,7 +329,7 @@ void FloorplanView::show_() {
     const QRectF die = boxOf(plan_["die_um"]), core = boxOf(plan_["core_um"]);
     width_->setValue(die.width());
     height_->setValue(die.height());
-    if (!straps_->hasFocus()) straps_->setText(strapsText(plan_["power_grid"].toObject()));
+    if (!straps_->hasFocus()) straps_->setText(strapsText(plan_["power_grid"].toObject())), straps_->setCursorPosition(0);
     const QJsonArray all = plan_["macros"].toArray();
     macros_->setRowCount(int(all.size()));
     double taken = 0;

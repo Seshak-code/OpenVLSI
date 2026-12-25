@@ -2,13 +2,43 @@
 
 #include <QApplication>
 #include <QFont>
+#include <QPainter>
 #include <QPalette>
+#include <QProxyStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QStyleOption>
+
+#include <algorithm>
 
 namespace app {
 
 namespace {
+
+// Fusion, but its check boxes: it outlines them darker than the window, which on a dark one is no outline at all
+class Drawn : public QProxyStyle {
+public:
+    Drawn() : QProxyStyle(QStyleFactory::create("Fusion")) {}
+    void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* p, const QWidget* widget) const override {
+        if (element != PE_IndicatorCheckBox && element != PE_IndicatorItemViewItemCheck) return QProxyStyle::drawPrimitive(element, option, p, widget);
+        const Theme& t = Theme::current();
+        const bool on = option->state & State_On, enabled = option->state & State_Enabled;
+        const double side = std::min(option->rect.width(), option->rect.height()) - 1;
+        const QRectF box = QRectF(option->rect.center().x() - side / 2 + 0.5, option->rect.center().y() - side / 2 + 0.5, side, side);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setOpacity(enabled ? 1 : 0.5);
+        p->setPen(QPen(on || option->state & State_HasFocus ? t.via : t.muted, 1));
+        p->setBrush(on ? t.via : t.field);
+        p->drawRoundedRect(box, 3, 3);
+        p->setPen(QPen(on ? t.viaInk : t.ink, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const auto at = [&](double x, double y) { return QPointF(box.left() + x * side, box.top() + y * side); };
+        if (on) p->drawPolyline(QPolygonF{at(0.24, 0.52), at(0.43, 0.71), at(0.77, 0.31)});
+        else if (option->state & State_NoChange) p->drawLine(at(0.27, 0.5), at(0.73, 0.5));
+        p->restore();
+    }
+};
+
 Theme g_theme;
 Theme::Mode g_mode = Theme::Mode::Auto;
 
@@ -162,7 +192,7 @@ QObject* Theme::notifier() {
 
 void Theme::apply(QApplication& a, Mode m) {
     static const bool once = [&a] {
-        a.setStyle(QStyleFactory::create("Fusion"));  // draws from the palette on every platform
+        a.setStyle(new Drawn);  // draws from the palette on every platform
         QObject::connect(a.styleHints(), &QStyleHints::colorSchemeChanged, &a, [&a] {
             if (g_mode == Mode::Auto) apply(a, Mode::Auto);
         });

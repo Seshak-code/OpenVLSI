@@ -66,7 +66,7 @@ Shows or hides the command window.
 
 ### `ui_grab`
 
-Saves a picture of the window to a PNG file; returns its size in pixels.
+Saves a picture of the window to a PNG file, or of the dialog open in front of it; returns its size in pixels.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

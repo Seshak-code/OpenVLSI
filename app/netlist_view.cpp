@@ -102,8 +102,15 @@ NetlistView::NetlistView(Session& session, const QString& lib, const QString& ce
         highlightVerilog(text_->document());
     }
     text_->setPlaceholderText(config_ ? "Netlist shows what this config simulates" : QString());
-    split->setStretchFactor(0, behaviour_ ? 1 : 3);
-    split->setStretchFactor(1, behaviour_ ? 5 : 2);
+    split->setStretchFactor(0, 3);
+    split->setStretchFactor(1, 2);
+    if (behaviour_) {  // the text, and its ports beside it
+        split->setOrientation(Qt::Horizontal);
+        split->insertWidget(0, text_);
+        split->setStretchFactor(0, 5);
+        split->setStretchFactor(1, 1);
+        split->setSizes({760, 220});
+    }
     layout->addWidget(split, 1);
     setCentralWidget(central);
     connect(&session_, &Session::changed, this, [this] { refresh(); });

@@ -517,10 +517,11 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
                          },
                          true});
 
-    session_.addCommand({"ui_grab", "Saves a picture of the window to a PNG file; returns its size in pixels.",
+    session_.addCommand({"ui_grab", "Saves a picture of the window to a PNG file, or of the dialog open in front of it; returns its size in pixels.",
                          cmd::object({{"path", cmd::param("string", "the PNG file to write")}}),
                          [this](cmd::Context&, const QJsonObject& a) {
-                             const QPixmap shot = grab();
+                             QWidget* dialog = QApplication::activeModalWidget();
+                             const QPixmap shot = dialog ? dialog->grab() : grab();
                              if (!shot.save(a["path"].toString(), "PNG")) throw std::runtime_error("cannot write " + a["path"].toString().toStdString());
                              return QJsonValue(QJsonArray{shot.width(), shot.height()});
                          },
