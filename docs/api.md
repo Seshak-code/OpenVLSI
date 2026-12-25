@@ -2050,7 +2050,7 @@ Brings a run's final GDS into a library of its own (<design>_run<N>, in the run'
 
 ### `flow_list`
 
-Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read).
+Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read), and whether a finished one is clean (runs made before this was kept do not say).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|

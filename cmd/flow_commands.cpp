@@ -156,6 +156,8 @@ QJsonArray logTail(const fs::path& file, int n) {
     return out;
 }
 
+QJsonObject report(const fs::path& dir, const QJsonObject& rec);
+
 // Runs the flow and keeps the record: which stage (ORFS's numbered steps, grouped), each one's times, how it ended. On
 // any thread: it touches the run's directory only, never the workspace.
 void execute(const fs::path& dir, QJsonObject rec, const RtlFlowConfig& cfg, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
@@ -208,6 +210,15 @@ void execute(const fs::path& dir, QJsonObject rec, const RtlFlowConfig& cfg, con
     rec["finished"] = t;
     if (!error.isEmpty()) rec["error"] = error;
     current = -1;
+    if (error.isEmpty()) {  // the verdict is kept with the run: reading a large one's reports takes seconds, too long for a list
+        rec["stages"] = stages;
+        try {
+            const QJsonValue clean = report(dir, rec)["clean"];
+            rec["clean"] = clean;
+        } catch (const std::exception& e) {
+            log << "Whether the run is clean is not known: " << e.what() << std::endl;
+        }
+    }
     save();
 }
 
@@ -961,7 +972,7 @@ puts "cells\t$cells"
                return QJsonValue(QJsonObject{{"run", a["run"]}, {"state", "stopping"}});
            },
            true});
-    r.add({"flow_list", "Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read).",
+    r.add({"flow_list", "Lists the runs on disk, per design oldest first: each one's run, design, platform and state (or why its record cannot be read), and whether a finished one is clean (runs made before this was kept do not say).",
            object({}, {{"design", param("string", "only this design's runs")}}),
            [](Context& c, const QJsonObject& a) {
                std::vector<std::pair<std::string, int>> runs;
@@ -982,6 +993,7 @@ puts "cells\t$cells"
                        const QJsonObject rec = shown(readRecord(root(c) / design / ("run." + std::to_string(n))));
                        QJsonObject e{{"run", run}, {"design", rec["design"]}, {"platform", rec["platform"]}, {"state", rec["state"]}};
                        if (rec.contains("elapsed_s")) e["elapsed_s"] = rec["elapsed_s"];
+                       if (rec["clean"].isBool()) e["clean"] = rec["clean"].toBool();
                        out.append(e);
                    } catch (const std::exception& err) {
                        out.append(QJsonObject{{"run", run}, {"error", err.what()}});

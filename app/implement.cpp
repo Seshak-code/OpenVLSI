@@ -58,7 +58,7 @@ QColor stateColour(const QString& state) {
     if (state == "done") return t.pass;
     if (state == "running") return t.via;
     if (state == "failed" || state == "interrupted") return t.fail;
-    if (state == "stopped" || state == "unavailable") return t.warn;
+    if (state == "stopped" || state == "unavailable" || state == "not clean") return t.warn;
     return t.muted;
 }
 
@@ -683,7 +683,7 @@ void ImplementPanel::refresh() {
             it->second->setIcon(0, icons::get("implement"));
             it->second->setExpanded(!open.count(design));
         }
-        const QString state = o["state"].toString();
+        const QString state = o["state"] == "done" && o["clean"].isBool() && !o["clean"].toBool() ? "not clean" : o["state"].toString();
         auto* item = new QTreeWidgetItem(it->second, {run.section('/', 1) + "  " + o["platform"].toString() + "  " + state});
         item->setData(0, Qt::UserRole, run);
         item->setForeground(0, stateColour(state));

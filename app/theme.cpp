@@ -115,6 +115,7 @@ QTableWidget, QTableView, QListWidget, QTreeWidget, QTreeView {
     background: @field; alternate-background-color: @panel; color: @ink; border: none; gridline-color: @line;
     selection-background-color: @via; selection-color: @viaInk; outline: 0; }
 QTreeView::item, QListView::item { padding: 2px 0; }
+QHeaderView::section:checked { font-weight: normal; }
 QHeaderView::section { background: @panel; color: @muted; border: none; border-right: 1px solid @line;
     border-bottom: 1px solid @line; padding: 3px 6px; }
 QTableCornerButton::section { background: @panel; border: none; }

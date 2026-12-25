@@ -505,6 +505,10 @@ int main() {
             check(larger && !others_, "flow_cell_alternatives, from gzipped Liberty: a NAND2's other sizes and nothing else, " + std::to_string(others.size()));
             const QJsonObject lvs = reportStage(rep, "lvs");
             check(lvs["state"] == "unavailable" && lvs["error"].toString().contains("no open LVS deck") && !rep["clean"].toBool(), "asap7: LVS plainly unavailable, so never clean");
+            bool said = false;
+            for (const auto& v : call("flow_list", {}).value.toArray())
+                if (const QJsonObject r = v.toObject(); r["run"] == start["run"]) said = r["state"] == "done" && r["clean"].isBool() && !r["clean"].toBool();
+            check(said, "and flow_list says so of the finished run");
             std::string err;
             const fs::path results = fs::path(st["dir"].toString().toStdString()) / "results/asap7/gcd/base";
             const double fmin = staMinPeriodNs(results.string(), "asap7", tools, 0.0, err);
