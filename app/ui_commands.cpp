@@ -71,12 +71,12 @@ QString apiReference(Session& session) {
     std::map<QString, const cmd::Command*> byName;
     for (const auto* c : session.registry().commands()) byName[c->name] = c;
     static const std::vector<std::pair<QString, QString>> groups = {
-        {"api_", "The API itself"}, {"ui_", "The window (*app*)"}, {"library_", "Libraries"}, {"cell_", "Cells"}, {"view_", "Views"}, {"prop_", "Properties"}, {"edit_", "Undo and redo"},
-        {"instance_", "Schematics"}, {"wire_", "Schematics"}, {"pin_", "Schematics"}, {"label_", "Schematics"}, {"schematic_", "Schematics"}, {"symbol_", "Schematics"}, {"object", "Schematics"},
+        {"api_", "The API itself"}, {"ui_", "The window (*app*)"}, {"menu_", "The window (*app*)"}, {"library_", "Libraries"}, {"cell_", "Cells"}, {"view_", "Views"}, {"prop_", "Properties"}, {"edit_", "Undo and redo"},
+        {"instance_", "Schematics"}, {"wire_", "Schematics"}, {"pin_", "Schematics"}, {"label_", "Schematics"}, {"schematic_", "Schematics"}, {"constraint_", "Schematics"}, {"symbol_", "Schematics"}, {"object", "Schematics"},
         {"editor_", "Editors (*app*)"}, {"netlist", "Simulation"}, {"simulate", "Simulation"}, {"results_", "Simulation"}, {"wave_", "Simulation"}, {"waveform_", "Waveform viewer (*app*)"},
         {"ade_view_", "ADE Explorer (*app*)"}, {"ade_", "ADE"}, {"verifier_view_", "ADE Verifier's window (*app*)"}, {"verifier_", "ADE Verifier"}, {"pdk_", "PDKs"},
-        {"layout_view_", "Layout viewer (*app*)"}, {"layout_", "Layout"}, {"flow_view", "Implement (*app*)"}, {"flow_open_", "Implement (*app*)"}, {"flow_", "Implement"},
-        {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
+        {"layout_view_", "Layout viewer (*app*)"}, {"layout_", "Layout"}, {"flow_view", "Implement (*app*)"}, {"flow_open_", "Implement (*app*)"}, {"flow_explore_view", "Implement (*app*)"}, {"flow_", "Implement"},
+        {"dft_view", "Test (*app*)"}, {"dft_", "Manufacturing test"}, {"formal_view", "Verify (*app*)"}, {"formal_", "Formal verification"}, {"lib_", "Characterization"}, {"job", "Jobs"}, {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
     std::map<QString, std::vector<const cmd::Command*>> grouped;
     std::vector<QString> order;
     for (const auto& [name, c] : byName) {
@@ -143,7 +143,7 @@ void addUiCommands(Session& session, Shell& shell) {
          [sh](cmd::Context&, const QJsonObject&) {
              const QJsonObject context = sh->currentContext();
              return QJsonValue(QJsonObject{{"tabs", strings(sh->tabTitles())}, {"active", sh->tabs()->currentIndex()}, {"active_title", sh->tabs()->tabText(sh->tabs()->currentIndex())},
-                                           {"stage", sh->stageName()}, {"side_panel", sh->sidePanelVisible()}, {"console", sh->consoleVisible()},
+                                           {"stage", sh->stageName()}, {"menus", strings(sh->menuTitles())}, {"side_panel", sh->sidePanelVisible()}, {"console", sh->consoleVisible()},
                                            {"appearance", Theme::modeName(Theme::mode())}, {"context", context}, {"recent", strings(sh->recentViews())},
                                            {"focus", QApplication::focusWidget() ? QString(QApplication::focusWidget()->metaObject()->className()) : QString()}, {"window_active", sh->isActiveWindow()}, {"focus_window", QGuiApplication::focusWindow() ? QString(QGuiApplication::focusWindow()->metaObject()->className()) + " " + QGuiApplication::focusWindow()->title() : QString()},
                                            {"modal", QApplication::activeModalWidget() ? QApplication::activeModalWidget()->windowTitle() : QString()},
@@ -214,6 +214,22 @@ void addUiCommands(Session& session, Shell& shell) {
              for (QPushButton* b : tool->findChildren<QPushButton*>()) out.append(QJsonObject{{"text", b->text()}, {"command", b->property("api").toString()}});
              return QJsonValue(out);
          }});
+
+    const QJsonObject kMenu = cmd::param("string", "the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools)"), kText = cmd::param("string", "what the item says");
+    add({"menu_item_set", "Adds an item of yours to the window's menus, or replaces the one of that menu and text: it runs a command, or a script (console_eval with your code). Kept beside the workspace.",
+         cmd::object({{"menu", kMenu}, {"text", kText}, {"command", cmd::param("string", "the command it runs")}},
+                     {{"arguments", cmd::param("object", "its arguments; {library}, {cell} and {view} in a string are the open cellview's. With a required one missing, the item opens the command's form")},
+                      {"key", cmd::param("string", "a keyboard shortcut, as Ctrl+Shift+1")}, {"form", cmd::param("boolean", "true: always open the command's form, filled with the arguments")}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             sh->setMenuItem(a);
+             return QJsonValue(sh->menuItems());
+         }});
+    add({"menu_item_remove", "Takes an item of yours out of the menus; returns those left.", cmd::object({{"menu", kMenu}, {"text", kText}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             sh->removeMenuItem(a["menu"].toString(), a["text"].toString());
+             return QJsonValue(sh->menuItems());
+         }});
+    add({"menu_items", "Your own menu items.", cmd::object({}), [sh](cmd::Context&, const QJsonObject&) { return QJsonValue(sh->menuItems()); }});
 
     addInputCommands(session, shell);
 
@@ -348,15 +364,15 @@ void addUiCommands(Session& session, Shell& shell) {
              layout(a)->setPathOverlay(points, QString("%1 to %2, slack %3 ns at %4").arg(path["startpoint"].toString(), path["endpoint"].toString()).arg(path["slack_ns"].toDouble(), 0, 'f', 3).arg((path["mode"].toString("func") == "func" ? QString() : path["mode"].toString() + " ") + path["corner"].toString()));
              return path["slack_ns"].toVariant().toJsonValue();
          }});
-    add({"layout_view_power", "Draws a power net's IR map from an implementation run's analysis over its layout. Returns the worst drop in mV.",
-         viewParams({{"run", cmd::param("string", "an implementation run")}, {"net", cmd::param("string", "VDD or VSS")}}),
+    add({"layout_view_power", "Draws a power net's IR map from an implementation run's analysis over its layout, or (dynamic) each cell's worst moment. Returns the worst drop in mV.",
+         viewParams({{"run", cmd::param("string", "an implementation run")}, {"net", cmd::param("string", "VDD, VSS or dynamic")}}),
          [s, layout](cmd::Context&, const QJsonObject& a) {
              const cmd::Result r = s->call("power_map", {{"run", a["run"]}, {"net", a["net"]}});
              if (!r.ok) refuse(r.error);
              const QJsonObject map = r.value.toObject();
              std::vector<std::array<double, 3>> nodes;
              for (const auto& n : map["nodes"].toArray()) nodes.push_back({n.toArray()[0].toDouble(), n.toArray()[1].toDouble(), n.toArray()[2].toDouble()});
-             layout(a)->setHeatOverlay(nodes, map["worst_mv"].toDouble(), QString("%1 IR drop: red %2 mV").arg(a["net"].toString()).arg(map["worst_mv"].toDouble(), 0, 'f', 2));
+             layout(a)->setHeatOverlay(nodes, map["worst_mv"].toDouble(), QString("%1: red %2 mV").arg(a["net"] == "dynamic" ? QString("Worst drop over time") : a["net"].toString() + " IR drop").arg(map["worst_mv"].toDouble(), 0, 'f', 2));
              return map["worst_mv"].toVariant().toJsonValue();
          }});
     add({"layout_view_overlay_clear", "Clears a timing path or IR map from a layout's viewer.", viewParams(),
@@ -461,35 +477,47 @@ void addUiCommands(Session& session, Shell& shell) {
          [editor](cmd::Context&, const QJsonObject& a) { return QJsonValue(strings(editor(a)->plotSelectedNets())); }});
 
     // ---- The waveform viewer
-    const auto waveforms = [s, sh](const QJsonObject& a) -> WaveformViewer* {
-        const cmd::Result r = s->call("waveform_open", {{"run", a["run"]}});
-        if (!r.ok) refuse(r.error);
-        for (WaveformViewer* w : sh->ciw()->findChildren<WaveformViewer*>())
-            if (w->run().endsWith(a["run"].toString()) || a["run"].toString().endsWith(w->run())) return w;
-        refuse("no viewer on that run");
-    };
+    const auto waveforms = [sh](cmd::Context& c, const QJsonObject& a) { return sh->ciw()->openViewer(c, a["run"].toString()); };
     const QJsonObject kRun = cmd::param("string", "a run directory");
-    add({"waveform_state", "A waveform viewer's traces, and the readout of its cursors.", cmd::object({{"run", kRun}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             WaveformViewer* w = waveforms(a);
-             return QJsonValue(QJsonObject{{"traces", strings(w->expressions())}, {"status", w->status()}, {"derivation", w->derivation()}, {"design", w->design()}});
+    add({"waveform_state", "A waveform viewer's traces, and the readout of its cursors: a row for x and for each trace, as [name, at A, at B, B - A].", cmd::object({{"run", kRun}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             WaveformViewer* w = waveforms(c, a);
+             QJsonArray readout;
+             for (int r = 0; r < w->readout()->rowCount(); ++r) {
+                 QJsonArray row;
+                 for (int c = 0; c < 4; ++c) row.append(w->readout()->item(r, c) ? w->readout()->item(r, c)->text() : "");
+                 readout.append(row);
+             }
+             return QJsonValue(QJsonObject{{"traces", strings(w->expressions())}, {"status", w->status()}, {"derivation", w->derivation()}, {"design", w->design()},
+                                           {"smith", w->plot()->smith()}, {"readout", readout}});
          }});
     add({"waveform_remove", "Removes a trace from a waveform viewer, by its position.", cmd::object({{"run", kRun}, {"index", cmd::param("integer", "from 0")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             WaveformViewer* w = waveforms(a);
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             WaveformViewer* w = waveforms(c, a);
              if (!w->removeTrace(a["index"].toInt())) refuse("no such trace");
              return QJsonValue(strings(w->expressions()));
          }});
     add({"waveform_fit", "Fits a waveform viewer's traces.", cmd::object({{"run", kRun}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             waveforms(a)->plot()->fit();
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->plot()->fit();
+             return QJsonValue(true);
+         }});
+    add({"waveform_cursor", "Places a waveform viewer's cursor A or B at x (a click, or a shift-click, on the plot); waveform_state reads it.",
+         cmd::object({{"run", kRun}, {"cursor", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"A", "B"}}, {"description", "which"}}}, {"x", cmd::param("number", "the time, frequency or sweep value")}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->plot()->setCursor(a["cursor"] == "B" ? 1 : 0, a["x"].toDouble());
+             return QJsonValue(true);
+         }});
+    add({"waveform_smith", "Shows a waveform viewer's traces on a Smith chart (reflections, as SP(1, 1)), or against their scale again.", cmd::object({{"run", kRun}, {"on", cmd::param("boolean", "true: the Smith chart")}}),
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->setSmith(a["on"].toBool());
              return QJsonValue(true);
          }});
     add({"waveform_calculate", "The viewer's calculator line: a number's text, or it plots a waveform.", cmd::object({{"run", kRun}, {"expression", cmd::param("string", "a calculator expression")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) { return QJsonValue(waveforms(a)->calculate(a["expression"].toString())); }});
+         [waveforms](cmd::Context& c, const QJsonObject& a) { return QJsonValue(waveforms(c, a)->calculate(a["expression"].toString())); }});
     add({"waveform_select", "Selects a trace, cross-probing its net in the schematic.", cmd::object({{"run", kRun}, {"index", cmd::param("integer", "from 0")}}),
-         [waveforms](cmd::Context&, const QJsonObject& a) {
-             waveforms(a)->selectTrace(a["index"].toInt());
+         [waveforms](cmd::Context& c, const QJsonObject& a) {
+             waveforms(c, a)->selectTrace(a["index"].toInt());
              return QJsonValue(true);
          }});
 

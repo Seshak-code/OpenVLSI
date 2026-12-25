@@ -14,7 +14,7 @@ Every form is its command's parameters. Right-click a field for the values it ca
 
 **Tools > Jobs** (⇧⌘J), beside the command log below, lists every run in the workspace with its stage, time and result, whoever started it: the
 window, a script or an agent. Choose one and its tools' output scrolls by as it is printed; double-click an implementation or a test for its own view.
-The command log says when each job starts and ends. From a script, `jobs_list` and `job_log` (which takes the offset to go on from) do the same:
+**Stop Job** stops one this window started. The command log says when each job starts and ends. From a script, `jobs_list` and `job_log` (which takes the offset to go on from) do the same:
 
 ```tcl
 foreach j [jobs_list -running true] { puts "[dict get $j kind] [dict get $j name]: [dict get $j stage]" }
@@ -41,10 +41,13 @@ verify_extract -run [dict get $lvs run]
 lib_characterize -library sg13g2_stdcell -cell sg13g2_nand2_1 -view extracted -wiring false
 ```
 
-Leakage per input state, each edge's energy and the pins' capacitance come with it. A flip-flop (one clock, one data pin, an optional clear and
-preset, as its reference Liberty's `ff` group says) also gets its setup, hold, recovery and removal: the closest offset at which clock to output is
-at most 10 % slower. It takes a few minutes. Scan flip-flops and latches are refused for now. Give `slews` and `loads` for other indices, `predriver ramp`
-for a linear input.
+Leakage per input state, each edge's energy (also of the edges that move no output) and the pins' capacitance come with it. A flip-flop, with scan or
+without, or a latch (as its reference Liberty's `ff` or `latch` group says) also gets its setup, hold, recovery and removal: the closest offset at
+which its output is at most 10 % slower; and the shortest pulse its clock, clear and preset work with. That takes from two minutes to ten. Clock gates and
+flip-flops with an enable are refused for now. Give `slews` and `loads` for other indices, `predriver ramp` for a linear input.
+
+From the menu, a characterization runs in the background: **Jobs** shows its stages, and stops it. From a script, `-wait false` does the same, and
+`lib_characterize_result` returns the result once it is done.
 
 ## Tcl and Python consoles
 
@@ -66,6 +69,19 @@ for c in ov.cell_list(library="analog"):
 
 Either way the windows follow each call, and Up recalls the last lines. `console_eval {language, code}` runs code in either from a script
 or an agent. Set `OPENVLSI_PYTHON` for another interpreter.
+
+A script can put its own items in the menus, as SKILL does in Virtuoso. In a menu that is there already, or a new one:
+
+```tcl
+menu_item_set -menu "My Tools" -text "Check and extract" -key Ctrl+Alt+1 -command console_eval \
+  -arguments {language tcl code "verify_extract -run \[dict get \[verify_lvs -library {library} -cell {cell}\] run\]"}
+menu_item_set -menu Tools -text "Characterize this cell…" -command lib_characterize -arguments {library {{library}} cell {{cell}}} -form true
+```
+
+(Tcl takes one pair of braces off a list's words: `{{cell}}` there arrives as `{cell}`.)
+
+An item runs a command, or code in either console. `{library}`, `{cell}` and `{view}` are the open cellview's; when an argument the command needs is missing, or `form` is true, it opens the
+command's form. The items are kept beside the workspace (`<workspace>.menus.json`), so a team's setup travels with it. `menu_items` lists them, and `menu_item_remove` takes one out.
 
 ## Before you start
 
@@ -101,7 +117,27 @@ In the **Test** stage, **New test** takes a testbench of yours. It passes only i
 
 So a silent testbench does not pass. Every signal is recorded, and the run's tab shows the waveforms: click to place the cursor, scroll to zoom.
 
-### 3. Implement
+### 3. Prove it
+
+A testbench tries some inputs; a proof covers them all. Write what must hold in the RTL, under `` `ifdef FORMAL ``:
+
+```verilog
+`ifdef FORMAL
+  always @(posedge clk) if (rst_n) begin
+    never_over: assert (count <= 8);
+    fills_up: cover (full);
+  end
+`endif
+```
+
+**Prove** in the source editor (or **Prove Properties…** in the Verify stage, `formal_prove`) decides each one from the state a reset leaves:
+- an `assert` is **proven**, for every input and for ever; or it **fails**, and the tab shows the waveform of the shortest way found to break it, with **Show Source** at its line; or it is **vacuous**: its `if` never happens, so it says nothing;
+- a `cover` is **reached**, with the waveform that gets there, or can never be;
+- `assume` restricts the inputs. A property not settled within `timeout_s` (60 s) is undecided, which does not pass.
+
+It reads Verilog's own assert, assume and cover, not SystemVerilog sequences, and one clock.
+
+### 4. Implement
 
 **Implement** in the editor, or **New run** in the Implement stage, runs synthesis, floorplan, placement, clock tree, routing, DRC and LVS. The tab shows:
 - each stage's progress and metrics, with the log beneath;
@@ -110,27 +146,63 @@ So a silent testbench does not pass. Every signal is recorded, and the run's tab
 
 Settings beyond clock and utilization are any ORFS variable, as `PLACE_DENSITY=0.6` in the run's Settings field.
 
-### 4. Sign off
+**To compare settings**, fill the **Explore** field of New run with lists of values, as `clock_period_ns=2.2,5 core_utilization=40,65` (`flow_explore`). Every
+combination is built, several at once, as an ordinary run. The exploration's tab puts them side by side: top frequency against die area on a chart, with the best
+trades joined, and a table of each one's slack, power, energy a cycle, DRC and LVS. The fastest, smallest and least-energy builds are named among those that pass.
+
+### 5. Sign off
 
 From a run's tab:
 - **Timing:** WNS, TNS, each clock's minimum period and the worst paths step by step, at every corner of the platform. **Show on layout** draws a path over the design. **Setup…** takes more:
   - `modes`: other constraints for the same chip, as `[{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]`. Every mode runs at every corner, and each path names its mode.
   - `rc`: what to multiply the extracted resistance and capacitance by at a corner, as `{"slow": {"r": 1.15, "c": 1.1}}`. The open PDKs extract one RC corner, so this is how the wires get corners; the factors are yours to choose.
+  - `ocv`: on-chip variation, as `{"slow": {"early": 0.95, "late": 1.05}}`: how much faster and slower than nominal the two paths of a check may be.
+  - `crosstalk`: counts what neighbouring wires do. A wire is slower while its neighbours switch the other way, and quicker while they switch with it; only neighbours that can switch at the same time count. The summary says what they cost each corner. It also counts the quiet nets they may bump past `noise_limit` of the supply: a screen that reads high (by half, against the transistors), so a net it names is one to look at, not a failure, and it leaves the verdict alone.
   - **Analyze** runs the last setup again.
-- **IR drop:** each rail's worst and average drop and largest grid current. **Show on layout** draws the map, red at the worst.
+- **Check Equivalence** (`formal_equivalence`) proves that the routed netlist does what the RTL says, for every input. Registers are matched by name; a state machine that synthesis encoded
+  anew is followed from reset; a memory must see the same inputs on both sides. When something differs, the tab names the outputs and registers. An RV32I core takes about two seconds.
+  From the command it also takes a netlist changed by hand (`netlist`), or any RTL, netlist and Liberty.
+- **IR drop** (`power_analyze`): the power, by kind of cell and the cells that take most; each rail's worst and average drop; and electromigration: every wire and via of the grid
+  against the current the process allows its width or cuts. **Show on layout** draws the drop, red at the worst. The power is an estimate until **Setup…** names a gate-level test (`test`): then it is
+  that test's activity, at the clock it ran.
+  With `dynamic` too, it is also the drop from moment to moment: average current hides what thousands of cells switching together just after a clock edge do. Each cell draws its current when
+  the test says it switched, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
+  enters the grid: a package's resistance and inductance would add to this.
 - **Show DRC markers** walks the violations, zooming to each.
 
-### 5. Test the chip
+### 6. Test the chip
 
 A testbench on the **routed netlist** runs with the delays of its own layout. It shows the chip failing at a clock its timing cannot meet, where the RTL still passes.
 - **Clock sweep** tries a testbench across periods and reports where it stops working. Write its clock as `` `PERIOD `` in the testbench.
 - **Run at transistor level**, in a routed test's tab, is the closest thing to the chip: the layout's own netlist in TreeSPICE, with each net's wire resistance and capacitance from extraction (its RC network, a node per pin), driven by what the testbench recorded, every output compared at the end of each clock cycle. It is slow (about 4 minutes per 60 ns of a 5,000-transistor design at a 10 ns clock; a 1 ns clock takes ten times that). A recording the chip cannot keep up with fails, and says the first output and time that differ: run it on an RTL test's tab to see where the real chip parts from the RTL. The box beside the button picks a corner: **slow**, **typ** or **fast** run the transistors at the MOS models, supply and temperature of the timing corner of that name (on SG13G2: 1.08 V and 125 °C, 1.2 V and 25 °C, 1.32 V and −40 °C); **nominal** is the typical models at the platform's supply and 27 °C.
 - **Firmware** on an implemented RISC-V core: `test_firmware`, for now only as a command.
 
+### 7. Test every chip that is made
+
+A working design still comes back from the factory with some chips broken. To find them, build with **Scan chains** set in New run (`flow_run`'s `scan_chains`): the registers become scan registers in
+chains, so that a tester can load and read them all. Then **Test Patterns** on the run (`dft_patterns`):
+- finds patterns that show its stuck-at faults (a net or a pin stuck at 0 or 1): random ones first, then a search and a SAT solver for the hard ones, so each fault is either shown or **proven** to be beyond
+  any pattern. gcd: 98.7 % of all faults with 81 patterns, and none undecided;
+- runs them on the routed netlist in Icarus: the good chip must pass, and must fail with each of a sample of faults forced on it;
+- gives a testbench and its vectors. The tab shows how the coverage grows with the patterns, and each fault not shown, with why.
+
+A memory hides what is around it, as the scan neither sets nor reads its contents: the report counts those faults apart.
+
+## A design of blocks
+
+A large chip builds faster, and more surely, from blocks built on their own.
+
+1. Build each block as a run with **Build as a block** (`flow_run` with `block`). Its wires stop at Metal4 and its power grid at Metal5, leaving the top metals to the chip. The run keeps its outline and its timing at every corner.
+2. Build the design that uses them with their runs in **Blocks** (`blocks`: `uart/run.3 cpu/run.1`). Each is placed whole wherever the Verilog has an instance of its top module. Only clean runs are taken: around a block, DRC sees its shapes, but LVS sees only its pins.
+
+Timing reads each block's own at every corner; a gate-level test simulates each block's gates with its own layout's delays; `formal_equivalence` compares what goes into every block. Power is the exception: a block's is in its own run. A block must be at least 80 um each way, or the power grid over it may miss a supply. So far on IHP SG13G2 only.
+
 ## An analog design
 
 - **Schematic and symbol** (Design stage): the keys are Virtuoso's: I instance, W wire, L wire name, P pin, M move, Q properties, X check, Shift+E descend.
 - **ADE** (Simulate stage): tests, corners, sweeps, Monte Carlo, specs; results open in the waveform viewer. A test's Acceleration column takes `threads=8` and `array=1`, which solves identical instances once.
+- **S-parameters:** place analogLib's `port` at each input and output (`num` 1, 2, …; `r` its impedance; `vdc` its open-circuit voltage: it stands behind `r` in every analysis) and give the test an `sp` analysis `{sweep, points, start, stop, noise: "1"}`. The calculator reads `SP(2, 1)` (out of port 2, into port 1), `YP`, `ZP`, and with noise, between two ports, `SPN(nf)`, `SPN(nfmin)`, `SPN(rn)` and `SPN(sopt)`. The noise figure's reference is 290 K. In the waveform viewer, **Smith Chart** shows the traces as reflections; a click reads the nearest point and its impedance over the port's.
+- **Matched pairs:** select two transistors of one size that share their source and body, with fingers in fours, and press Shift+M (**Edit > Match Pair**). `layout_generate` then draws the two as one cell: their fingers in the order A B B A, so a gradient along the row reaches both alike, with poly strips past the ends. In a layout, **Create > Matched Pair…** places one of any size.
 - **Verifier:** a `verifier` view holds requirements mapped to outputs; a requirement passes only on what was measured.
 - **Layout:** attach a process (`layout_tech_set`). `layout_generate` draws a layout from the schematic: its transistors in two rows, its poly resistors (rsil, rppd, rhigh) and MIM capacitors (cap_cmim: Metal5 below, TopMetal1 above) beside the n-row, ties, pins and flight lines showing what remains to route. **Create > Transistor…**, **Resistor…** (Shift+R) and **Capacitor…** (Shift+C) generate one device of the size you type and put it on the cursor to place. The keys:
 
@@ -144,6 +216,9 @@ A testbench on the **routed netlist** runs with the delays of its own layout. It
 | Ctrl+P | Pin | K, Shift+K | Ruler, clear |
 | I, Shift+I | Instance, transistor | F | Fit |
 | Esc | End the tool | Shift+F, Ctrl+F | All levels, top only |
+| Shift+G | Guard ring around the selection | Shift+S | Chop: cut a window out of it |
+
+**Create > Guard Ring…** (`layout_guard_ring`) draws a closed ring of ties around what is selected: `ptap` for n-devices, `ntap` (with its well) for p-devices, at the distance the implants need. Wire its Metal1 to the supply; other wires leave over Metal2.
 
 Choose the layer to draw on in the panel. **Verify > Run DRC** and **Run LVS** check a view with the process's own decks; a DRC opens on its layout with its markers. An LVS that differs opens on its layout too: the Markers panel lists each net, device and pin that differs, named layout / schematic, and the Verify panel says what each joins on both sides. Right-click a net or a device there and choose **Show in Schematic** to select it in the schematic.
 

@@ -5,7 +5,10 @@
 
 #include "app/ade_explorer.h"
 #include "app/icons.h"
+#include "app/explore.h"
+#include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
 #include "app/test_stage.h"
@@ -33,6 +36,7 @@
 #include <QMenuBar>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSettings>
 #include <QSplitter>
@@ -59,7 +63,9 @@ QString iconOf(QWidget* tool) {
     if (qobject_cast<WaveformViewer*>(tool)) return "waveform";
     if (qobject_cast<LayoutViewer*>(tool)) return "layout";
     if (qobject_cast<Verifier*>(tool)) return "verifier";
-    if (qobject_cast<FlowRunView*>(tool)) return "implement";
+    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) return "implement";
+    if (qobject_cast<FormalView*>(tool)) return "verify";
+    if (qobject_cast<PatternsView*>(tool)) return "test";
     if (qobject_cast<TestRunView*>(tool)) return "test";
     if (qobject_cast<SignoffView*>(tool)) return "verify";
     if (qobject_cast<RtlEditor*>(tool)) return "rtl";
@@ -74,6 +80,9 @@ QString tabTitle(QWidget* tool) {
     if (auto* r = qobject_cast<Verifier*>(tool)) return r->cell() + " " + r->view();
     if (auto* n = qobject_cast<NetlistView*>(tool)) return n->cell() + " " + n->view();
     if (auto* f = qobject_cast<FlowRunView*>(tool)) return f->run().replace('/', ' ');
+    if (auto* x = qobject_cast<ExploreView*>(tool)) return x->name().replace('/', ' ');
+    if (auto* v = qobject_cast<FormalView*>(tool)) return v->run().replace('/', ' ');
+    if (auto* v = qobject_cast<PatternsView*>(tool)) return v->run().replace('/', ' ') + " patterns";
     if (auto* v = qobject_cast<TestRunView*>(tool)) return v->run().replace('/', ' ');
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return QFileInfo(e->file()).fileName();
     if (auto* o = qobject_cast<SignoffView*>(tool)) return o->run().section('/', 0, 0) + (o->kind() == SignoffView::Kind::Timing ? " timing" : " power");
@@ -87,6 +96,9 @@ QString crumbOf(QWidget* tool) {
     if (auto* l = qobject_cast<LayoutViewer*>(tool)) return l->library() + "  ›  " + l->cell() + "  ›  " + l->view();
     if (auto* r = qobject_cast<Verifier*>(tool)) return r->library() + "  ›  " + r->cell() + "  ›  " + r->view();
     if (auto* n = qobject_cast<NetlistView*>(tool)) return n->library() + "  ›  " + n->cell() + "  ›  " + n->view();
+    if (auto* v = qobject_cast<PatternsView*>(tool)) return "Test  ›  " + v->run().section('/', 0, 0) + "  ›  manufacturing patterns  ›  " + v->run().section('/', 1);
+    if (auto* v = qobject_cast<FormalView*>(tool)) return "Verify  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
+    if (auto* x = qobject_cast<ExploreView*>(tool)) return "Implement  ›  " + x->name().section('/', 0, 0) + "  ›  " + x->name().section('/', 1);
     if (auto* f = qobject_cast<FlowRunView*>(tool)) return "Implement  ›  " + f->design() + "  ›  " + f->run().section('/', 1);
     if (auto* v = qobject_cast<TestRunView*>(tool)) return "Test  ›  " + v->run().section('/', 0, 0) + "  ›  " + v->run().section('/', 1);
     if (auto* e = qobject_cast<RtlEditor*>(tool)) return "RTL  ›  " + (e->design().isEmpty() ? QString() : e->design() + "  ›  ") + QFileInfo(e->file()).fileName();
@@ -161,12 +173,13 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     panels_->addWidget(rtl_);
     panels_->addWidget(simulate_);
     implement_ = new ImplementPanel(session_, {[this](const QString& run) {
-        session_.call("flow_view", {{"run", run}});
+        const bool explore = run.contains("/explore.");
+        session_.call(explore ? "flow_explore_view" : "flow_view", {{explore ? "explore" : "run", run}});
     }}, panels_);
     panels_->addWidget(implement_);
     verify_ = new VerifyPanel(session_, {[this](const QString& command) { runForm(command, context()); }}, panels_);
     panels_->addWidget(verify_);
-    test_ = new TestPanel(session_, {[this](const QString& run) { session_.call("test_view", {{"run", run}}); }, [this] { runForm("test_shmoo", {}); }}, panels_);
+    test_ = new TestPanel(session_, {[this](const QString& run) { session_.call(run.startsWith("patterns:") ? "dft_view" : "test_view", {{"run", run.section(':', -1)}}); }, [this] { runForm("test_shmoo", {}); }}, panels_);
     panels_->addWidget(test_);
 
     tabs_ = new QTabWidget(this);
@@ -523,6 +536,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     refreshIcons();
     refreshStart();
     rebuildMenus();
+    loadMenuItems();
     updateCrumb();
 }
 
@@ -578,7 +592,9 @@ void Shell::host(QWidget* tool) {
     connect(close, &QToolButton::clicked, this, [this, tool] { closeTab(tabs_->indexOf(tool)); });
     tabs_->tabBar()->setTabButton(index, QTabBar::RightSide, close);
     tabs_->setCurrentIndex(index);
-    if (qobject_cast<FlowRunView*>(tool)) showStage(stageIndex("implement"));
+    if (qobject_cast<FlowRunView*>(tool) || qobject_cast<ExploreView*>(tool)) showStage(stageIndex("implement"));
+    if (qobject_cast<FormalView*>(tool)) showStage(stageIndex("verify"));
+    if (qobject_cast<PatternsView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<TestRunView*>(tool)) showStage(stageIndex("test"));
     if (qobject_cast<RtlEditor*>(tool)) showStage(stageIndex("rtl"));
     if (auto* e = qobject_cast<ViewEditor*>(tool)) noteRecent(e->library() + "/" + e->cell() + "/" + e->view());
@@ -600,10 +616,118 @@ void Shell::rebuildMenus() {
     menuBar()->addMenu(fileMenu_);
     if (auto* m = qobject_cast<QMainWindow*>(current()))
         for (QAction* a : m->menuBar()->actions()) menuBar()->addAction(a);
+    for (const auto& m : ownMenus_) if (m) menuBar()->addMenu(m);
     menuBar()->addMenu(toolsMenu_);
     menuBar()->addMenu(optionsMenu_);
     menuBar()->addMenu(viewMenu_);
     menuBar()->addMenu(helpMenu_);
+}
+
+static QString menuFile(const QString& workspace) { return QFileInfo(workspace).absolutePath() + "/" + QFileInfo(workspace).completeBaseName() + ".menus.json"; }
+
+void Shell::loadMenuItems() {
+    QFile f(menuFile(session_.workspaceFile()));
+    if (!f.exists()) return;
+    QJsonParseError e;
+    const QJsonDocument d = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll(), &e) : QJsonDocument();
+    if (!d.isArray()) {
+        ciw_->note(f.fileName() + " does not read: your own menu items are not shown", true);
+        return;
+    }
+    menuItems_ = d.array();
+    addMenuItems();
+}
+
+void Shell::saveMenuItems() {
+    QSaveFile f(menuFile(session_.workspaceFile()));
+    const QByteArray text = QJsonDocument(menuItems_).toJson();
+    if (!f.open(QIODevice::WriteOnly) || f.write(text) != text.size() || !f.commit()) throw std::runtime_error("cannot write " + f.fileName().toStdString());
+}
+
+void Shell::addMenuItems() {
+    for (const auto& a : menuActions_) delete a.data();
+    menuActions_.clear();
+    std::vector<QPointer<QMenu>> before;
+    before.swap(ownMenus_);
+    const std::map<QString, QMenu*> ours = {{"File", fileMenu_}, {"Tools", toolsMenu_}, {"Options", optionsMenu_}, {"Window", viewMenu_}, {"Help", helpMenu_}};
+    for (const auto& v : menuItems_) {
+        const QJsonObject item = v.toObject();
+        const QString title = item["menu"].toString();
+        QMenu* menu = ours.count(title) ? ours.at(title) : nullptr;
+        for (const auto& m : ownMenus_) if (!menu && m->title() == title) menu = m;
+        if (!menu) {
+            menu = new QMenu(title, this);
+            ownMenus_.push_back(menu);
+        }
+        QAction* a = menu->addAction(item["text"].toString(), this, [this, item] { runMenuItem(item); });
+        a->setProperty("api", item["command"]);
+        a->setToolTip(item["command"].toString() + " " + QString::fromUtf8(QJsonDocument(item["arguments"].toObject()).toJson(QJsonDocument::Compact)));
+        if (!item["key"].toString().isEmpty()) a->setShortcut(QKeySequence(item["key"].toString()));
+        menuActions_.push_back(a);
+    }
+    rebuildMenus();
+    for (const auto& m : before) if (m) m->deleteLater();
+}
+
+void Shell::setMenuItem(const QJsonObject& item) {
+    const auto refuse = [](const QString& why) { throw std::invalid_argument(why.toStdString()); };
+    const QString menu = item["menu"].toString().trimmed(), text = item["text"].toString().trimmed(), key = item["key"].toString();
+    if (menu.isEmpty() || text.isEmpty()) refuse("an item needs its menu's title and its own text");
+    const cmd::Command* c = session_.registry().find(item["command"].toString());
+    if (!c) refuse("no command '" + item["command"].toString() + "'");
+    const QJsonObject known = c->params["properties"].toObject();
+    for (const QString& k : item["arguments"].toObject().keys())
+        if (!known.contains(k)) refuse(c->name + " takes no '" + k + "'");
+    if (!key.isEmpty() && (QKeySequence(key).isEmpty() || QKeySequence(key)[0].key() == Qt::Key_unknown)) refuse("'" + key + "' is not a key, as Ctrl+Shift+1");
+    QJsonArray next;
+    bool placed = false;
+    for (const auto& v : menuItems_) {
+        const QJsonObject o = v.toObject();
+        const bool same = o["menu"] == menu && o["text"] == text;
+        if (!same && !key.isEmpty() && QKeySequence(o["key"].toString()) == QKeySequence(key)) refuse("'" + key + "' is " + o["menu"].toString() + " > " + o["text"].toString() + "'s");
+        next.append(same ? item : o);
+        placed = placed || same;
+    }
+    if (!placed) next.append(item);
+    if (!key.isEmpty())
+        for (QAction* a : findChildren<QAction*>())
+            if (a->shortcut() == QKeySequence(key) && std::none_of(menuActions_.begin(), menuActions_.end(), [&](const auto& m) { return m == a; })) refuse("'" + key + "' is already " + QString(a->text()).remove('&') + "'s");
+    menuItems_ = next;
+    saveMenuItems();
+    addMenuItems();
+}
+
+void Shell::removeMenuItem(const QString& menu, const QString& text) {
+    QJsonArray next;
+    for (const auto& v : menuItems_)
+        if (v.toObject()["menu"] != menu || v.toObject()["text"] != text) next.append(v);
+    if (next.size() == menuItems_.size()) throw std::invalid_argument("no item of yours '" + (menu + " > " + text).toStdString() + "'");
+    menuItems_ = next;
+    saveMenuItems();
+    addMenuItems();
+}
+
+void Shell::runMenuItem(const QJsonObject& item) {
+    // {library}, {cell} and {view} are the open cellview's, or the navigator's selection
+    const QJsonObject here = context();
+    QJsonObject args = item["arguments"].toObject();
+    for (auto it = args.begin(); it != args.end(); ++it) {
+        if (!it.value().isString()) continue;
+        QString s = it.value().toString();
+        for (const char* k : {"library", "cell", "view"}) s.replace("{" + QString(k) + "}", here[k].toString());
+        it.value() = s;
+    }
+    const QString command = item["command"].toString();
+    const cmd::Command* c = session_.registry().find(command);
+    if (!c) return ciw_->note("no command '" + command + "'", true);
+    bool lacks = false;
+    for (const auto& r : c->params["required"].toArray()) lacks = lacks || !args.contains(r.toString()) || args[r.toString()] == "";
+    if (item["form"].toBool() || lacks) {
+        runForm(command, args);
+        return;
+    }
+    if (c->params["properties"].toObject().contains("wait") && !args.contains("wait")) args["wait"] = false;
+    if (!ciw_->runLine(command + " " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)))) showConsole(true);
 }
 
 void Shell::refreshIcons() {
@@ -732,6 +856,8 @@ bool Shell::runForm(const QString& command, const QJsonObject& prefill) {
         if (form.exec() != QDialog::Accepted) return false;
         QString error;
         if (!form.arguments(&args, &error)) return false;
+        // a run goes to the background (the Jobs tab follows it) unless the form says otherwise: waiting freezes the window
+        if (c->params["properties"].toObject().contains("wait") && !args.contains("wait")) args["wait"] = false;
     }
     const bool ok = ciw_->runLine(command + " " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
     if (!ok) showConsole(true);

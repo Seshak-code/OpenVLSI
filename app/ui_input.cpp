@@ -3,6 +3,7 @@
 // modal dialogs all run for real; tools/os_input does the same from outside the process with the OS's events (tools/ui_test.py).
 #include "app/canvas.h"
 #include "app/layout_viewer.h"
+#include "app/plot.h"
 #include "app/shell.h"
 #include "app/ui_commands.h"
 #include "app/view_editor.h"
@@ -24,6 +25,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QWindow>
 #include <qpa/qwindowsysteminterface.h>
@@ -177,7 +179,7 @@ void addInputCommands(Session& session, Shell& shell) {
     add({"ui_locate", "Where a control is on the screen, in global points, with its centre: kind rail (text a stage), console, menu (a menu bar title), menu_item (in the open menu), "
                       "button, tab, tab_close, tree_item (any visible list's row: exactly the text first, else holding it; or a path, \"cell > view\"), field (an input by its name: a text field, a selection box), option (an entry of the selection "
                       "list that is open), layout_point (x, y database units in the active layout), or editor_point (in the active schematic or symbol).",
-         cmd::object({{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"window", "rail", "console", "menu", "menu_item", "button", "tab", "tab_close", "tree_item", "field", "option", "layout_point", "editor_point"}}, {"description", "what to find"}}}},
+         cmd::object({{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"window", "rail", "console", "menu", "menu_item", "button", "tab", "tab_close", "tree_item", "field", "option", "plot", "layout_point", "editor_point"}}, {"description", "what to find"}}}},
                      {{"text", cmd::param("string", "its text")}, {"x", cmd::param("number", "x, database units")}, {"y", cmd::param("number", "y, database units")}}),
          [sh](cmd::Context&, const QJsonObject& a) {
              const QString kind = a["kind"].toString(), text = a["text"].toString();
@@ -208,6 +210,8 @@ void addInputCommands(Session& session, Shell& shell) {
              }
              if (kind == "button") {
                  for (QPushButton* b : top->findChildren<QPushButton*>())
+                     if (b->isVisible() && plain(b->text()) == text) return QJsonValue(globalRect(b, b->rect()));
+                 for (QToolButton* b : top->findChildren<QToolButton*>())  // a toolbar's
                      if (b->isVisible() && plain(b->text()) == text) return QJsonValue(globalRect(b, b->rect()));
                  refuse("no visible button '" + text + "'");
              }
@@ -268,6 +272,11 @@ void addInputCommands(Session& session, Shell& shell) {
                      }
                  }
                  refuse("no visible row holds '" + text + "'");
+             }
+             if (kind == "plot") {
+                 for (Plot* p : top->findChildren<Plot*>())
+                     if (p->isVisible()) return QJsonValue(globalRect(p, p->rect()));
+                 refuse("no visible waveform plot");
              }
              if (kind == "field") {
                  for (QWidget* w : top->findChildren<QWidget*>())

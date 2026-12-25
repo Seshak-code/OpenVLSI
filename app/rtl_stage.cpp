@@ -97,13 +97,17 @@ RtlEditor::RtlEditor(Session& session, const QString& file, const QString& desig
     status_->setAccessibleName("Status");
     auto* lintButton = new QPushButton("Check", central);
     auto* simulate = new QPushButton("Simulate…", central);
+    auto* prove = new QPushButton("Prove", central);
+    prove->setToolTip("Proves the design's assert statements for every input, or shows a waveform that breaks them");
     auto* implement = new QPushButton("Implement", central);
     top->addWidget(status_, 1);
     top->addWidget(lintButton);
     top->addWidget(simulate);
+    top->addWidget(prove);
     top->addWidget(implement);
     simulate->setEnabled(!design.isEmpty());
     implement->setEnabled(!design.isEmpty());
+    prove->setEnabled(!design.isEmpty());
     layout->addLayout(top);
     auto* split = new QSplitter(Qt::Vertical, central);
     editor_ = new QPlainTextEdit(split);
@@ -125,10 +129,11 @@ RtlEditor::RtlEditor(Session& session, const QString& file, const QString& desig
     QMenu* source = menuBar()->addMenu("&Source");
     source->addAction("Save", QKeySequence::Save, this, [this] { save(); });
     source->addAction("Check Syntax", QKeySequence("Ctrl+Shift+L"), this, [this] { lint(); });
-    bindActions(this, {{"Save", "rtl_write"}, {"Check Syntax", "rtl_lint"}, {"Check", "rtl_lint"}, {"Simulate…", "test_run"}, {"Implement", "flow_run"}});
+    bindActions(this, {{"Save", "rtl_write"}, {"Check Syntax", "rtl_lint"}, {"Check", "rtl_lint"}, {"Simulate…", "test_run"}, {"Prove", "formal_prove"}, {"Implement", "flow_run"}});
 
     connect(lintButton, &QPushButton::clicked, this, [this] { lint(); });
     connect(implement, &QPushButton::clicked, this, [this] { if (save()) emit implementRequested(design_); });
+    connect(prove, &QPushButton::clicked, this, [this] { if (save()) emit proveRequested(design_); });
     connect(simulate, &QPushButton::clicked, this, [this] { if (save()) emit simulateRequested(design_); });
     connect(problems_, &QListWidget::itemActivated, this, [this](QListWidgetItem* i) { goToLine(i->data(Qt::UserRole).toInt()); });
     connect(problems_, &QListWidget::itemClicked, this, [this](QListWidgetItem* i) { goToLine(i->data(Qt::UserRole).toInt()); });
@@ -147,6 +152,7 @@ QString RtlEditor::text() const { return editor_->toPlainText(); }
 void RtlEditor::setText(const QString& text) { editor_->setPlainText(text); editor_->document()->setModified(true); }
 bool RtlEditor::modified() const { return editor_->document()->isModified(); }
 QString RtlEditor::status() const { return status_->text(); }
+void RtlEditor::say(const QString& text) { status_->setText(text); }
 int RtlEditor::diagnosticCount() const { return problems_->count(); }
 int RtlEditor::currentLine() const { return editor_->textCursor().blockNumber() + 1; }
 

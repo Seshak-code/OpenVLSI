@@ -1087,7 +1087,7 @@ void addVerifyCommands(Registry& r) {
                                                                         "[netlist, schematic].each { |nl| nl.make_top_level_pins; nl.combine_devices; nl.each_circuit { |cc| cc.purge_nets_keep_pins }\n"
                                     "  loop { gone = nl.each_circuit.select { |cc| !cc.has_refs? && cc.name.downcase != $topcell.to_s.downcase }; break if gone.empty?; gone.each { |cc| nl.purge_circuit(cc) } } } if SIMPLIFY\n");
                    }
-                   std::ofstream(dir / "deck.lvs") << text;
+                   std::ofstream(dir / "deck.lvs") << flow::pinsByName(text);
                }
                QJsonObject rec{{"run", q(run)}, {"kind", "lvs"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))},
                                {"schematic", !hasSchematic && own && !a.contains("schematic") ? QJsonValue("cdl") : QJsonValue(q(schematicView))}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};

@@ -19,6 +19,7 @@ namespace {
 // SG13G2 front end, from sg13g2_maximal.lydrc
 const LayerKey kActiv{1, 0}, kGatPoly{5, 0}, kCont{6, 0}, kMetal1{8, 0}, kPsd{14, 0}, kNwell{31, 0};
 constexpr int64_t kContSize = 160;      // Cnt.a
+constexpr int64_t kActivSpace = 210;    // Act.b
 constexpr int64_t kContSpace = 180;     // Cnt.b
 constexpr int64_t kActivOverCont = 70;  // Cnt.c
 constexpr int64_t kContToGate = 110;    // Cnt.f
@@ -176,6 +177,73 @@ Generated mosCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng) {
     return g;
 }
 
+Generated mosPairCell(const Tech& t, bool pmos, int64_t w, int64_t l, int ng) {
+    if (t.name != "sg13g2") throw std::invalid_argument("no transistor generator for process " + t.name);
+    if (ng < 4 || ng % 4) throw std::invalid_argument("a matched pair needs fingers in fours (ng 4, 8, ...), to lie A B B A about one centre; ng is " + std::to_string(ng));
+    if (l < 130) throw std::invalid_argument("gate length " + std::to_string(l) + " nm is below the process's 130 nm (Gat.a)");
+    if (w % ng) throw std::invalid_argument("width " + std::to_string(w) + " nm does not divide over " + std::to_string(ng) + " fingers");
+    const int64_t wf = w / ng;
+    if (wf % t.grid || l % t.grid) throw std::invalid_argument("width per finger and length must be on the " + std::to_string(t.grid) + " nm grid");
+    const TechVia& via = t.vias[0];
+    const TechMetal& m2 = t.metals[1];
+    const int64_t rail = via.cut + 2 * via.endcapUpper, railPitch = rail + std::max(m2.minSpace, via.space);
+    const int rows = (int)std::max<int64_t>(1, (wf - 2 * kActivOverCont + kContSpace) / (kContSize + kContSpace));
+    const int64_t stack = rows * kContSize + (rows - 1) * kContSpace, stripHeight = stack + 2 * kMetalOverCont;
+    if (stripHeight < railPitch + via.cut + 2 * via.endcapLower)  // both drains' vias on one strip
+        throw std::invalid_argument("a finger of " + std::to_string(wf) + " nm is too narrow for a matched pair's two drain rails over it: use fewer, wider fingers");
+
+    Generated g;
+    auto add = [&](const LayerKey& k, const Rect& r) { g.shapes.push_back(rectShape(k, r)); };
+    const int fingers = 2 * ng;
+    const int64_t pitch = l + 2 * kContToGate + kContSize, firstGate = kActivOverCont + kContSize + kContToGate;
+    const int64_t activX1 = kActivOverCont + fingers * pitch + kContSize + kActivOverCont;
+    add(kActiv, {0, 0, activX1, wf});
+    const int64_t y0 = floorToGrid((wf - stack) / 2, t.grid), stripBottom = y0 - kMetalOverCont, stripTop = stripBottom + stripHeight;
+    const int64_t strapTop = std::min(-kGateEndcap, stripBottom - kMetalSpace), strapBottom = strapTop - kContSize - 2 * kMetalOverCont;
+    const auto column = [&](int c) { return kActivOverCont + c * pitch; };
+    const auto isB = [](int unit) { return unit % 4 == 1 || unit % 4 == 2; };  // A B B A
+    for (int c = 0; c <= fingers; ++c) {
+        for (int r = 0; r < rows; ++r) add(kCont, {column(c), y0 + r * (kContSize + kContSpace), column(c) + kContSize, y0 + r * (kContSize + kContSpace) + kContSize});
+        add(kMetal1, {column(c) - kMetalOverCont, c % 2 ? stripBottom : strapBottom, column(c) + kContSize + kMetalOverCont, stripTop});
+    }
+    const Rect strap{column(0) - kMetalOverCont, strapBottom, column(fingers) + kContSize + kMetalOverCont, strapTop};
+    add(kMetal1, strap);
+    g.terminals["S"].push_back({0, strap});
+
+    // A unit: two gates about a drain, joined in poly above it, one contact; its Metal1 rises to its own gate's rail
+    const int64_t contY = std::max(stripTop + kMetalSpace + kMetalOverCont, wf + kContOnPolyToActiv);
+    const int64_t drainVia[2] = {stripTop - via.endcapLower - via.cut, stripTop - via.endcapLower - via.cut - railPitch};
+    const int64_t gateViaA = std::max(contY + kContSize + kMetalOverCont, drainVia[0] + railPitch);
+    const int64_t gateVia[2] = {gateViaA, gateViaA + railPitch};
+    int64_t first[2] = {INT64_MAX, INT64_MAX}, last[2] = {0, 0};
+    for (int unit = 0; unit < fingers / 2; ++unit) {
+        const int b = isB(unit);
+        const int64_t x = column(2 * unit + 1), gate = firstGate + 2 * unit * pitch, vx = x + floorToGrid((kContSize - via.cut) / 2, t.grid);
+        for (int f = 0; f < 2; ++f) add(kGatPoly, {gate + f * pitch, -kGateEndcap, gate + f * pitch + l, contY - kPolyOverCont});
+        add(kGatPoly, {gate, contY - kPolyOverCont, gate + pitch + l, contY + kContSize + kPolyOverCont});
+        add(kCont, {x, contY, x + kContSize, contY + kContSize});
+        add(kMetal1, {x - kMetalOverCont, contY - kMetalOverCont, x + kContSize + kMetalOverCont, gateVia[b] + via.cut + via.endcapLower});
+        add({via.cutLayer, 0}, {vx, gateVia[b], vx + via.cut, gateVia[b] + via.cut});
+        add({via.cutLayer, 0}, {vx, drainVia[b], vx + via.cut, drainVia[b] + via.cut});
+        first[b] = std::min(first[b], vx), last[b] = std::max(last[b], vx + via.cut);
+    }
+    // the four rails are of one length, so each net's load is the other's
+    const int64_t railX0 = std::min(first[0], first[1]) - via.endcapUpper, railX1 = std::max(last[0], last[1]) + via.endcapUpper;
+    for (int b = 0; b < 2; ++b)
+        for (const auto& [name, y] : {std::pair{b ? "DB" : "DA", drainVia[b]}, std::pair{b ? "GB" : "GA", gateVia[b]}}) {
+            const Rect r{railX0, y - via.endcapUpper, railX1, y + via.cut + via.endcapUpper};
+            add({m2.layer, 0}, r);
+            g.terminals[name].push_back({1, r});
+        }
+    constexpr int64_t kPolyToActiv = 70;  // Gat.d
+    for (const int64_t x : {-kPolyToActiv - l, activX1 + kPolyToActiv}) add(kGatPoly, {x, -kGateEndcap, x + l, wf + kGateEndcap});
+    if (pmos) {
+        add(kPsd, {-kPsdOverActiv, -kPsdOverGate, activX1 + kPsdOverActiv, wf + kPsdOverGate});
+        add(kNwell, {-kNwellOverActiv, -kNwellOverActiv, activX1 + kNwellOverActiv, wf + kNwellOverActiv});
+    }
+    return g;
+}
+
 Generated resCell(const Tech& t, const std::string& kind, int64_t w, int64_t l) {
     if (t.name != "sg13g2") throw std::invalid_argument("no resistor generator for process " + t.name);
     const bool sil = kind == "rsil", high = kind == "rhigh";
@@ -258,6 +326,37 @@ Generated tapCell(const Tech& t, bool ntap) {
     if (ntap) add(kNwell, {-kNwellOverActiv, -kNwellOverActiv, activW + kNwellOverActiv, activH + kNwellOverActiv});
     else add(kPsd, {-kPsdOverActiv, -kPsdOverActiv, activW + kPsdOverActiv, activH + kPsdOverActiv});
     g.terminals["B"].push_back({0, metal});
+    return g;
+}
+
+Generated guardRing(const Tech& t, bool ntap, const Rect& inner) {
+    if (t.name != "sg13g2") throw std::invalid_argument("no guard ring generator for process " + t.name);
+    if (inner.x1 - inner.x0 < kActivSpace || inner.y1 - inner.y0 < kActivSpace) throw std::invalid_argument("a guard ring needs something to go around");
+    if (inner.x0 % t.grid || inner.y0 % t.grid || inner.x1 % t.grid || inner.y1 % t.grid) throw std::invalid_argument("a guard ring's edges are on the " + std::to_string(t.grid) + " nm grid");
+    Generated g;
+    // a ring of width w whose inner edge is `out` outside the box, as four strips, the horizontal ones through the corners
+    const auto ring = [&](const LayerKey& k, int64_t out, int64_t w) {
+        const Rect i{inner.x0 - out, inner.y0 - out, inner.x1 + out, inner.y1 + out};
+        std::vector<Rect> four = {{i.x0 - w, i.y0 - w, i.x1 + w, i.y0}, {i.x0 - w, i.y1, i.x1 + w, i.y1 + w}, {i.x0 - w, i.y0, i.x0, i.y1}, {i.x1, i.y0, i.x1 + w, i.y1}};
+        for (const Rect& r : four) g.shapes.push_back(rectShape(k, r));
+        return four;
+    };
+    ring(kActiv, 0, kGuardRingWidth);
+    for (const Rect& r : ring(kMetal1, kActivOverCont - kMetalOverCont, kContSize + 2 * kMetalOverCont)) g.terminals["B"].push_back({0, r});
+    // contacts at the corners, and between them as many as fit, evenly on the grid
+    const int64_t c = kActivOverCont, x0 = inner.x0 - kGuardRingWidth + c, y0 = inner.y0 - kGuardRingWidth + c, x1 = inner.x1 + c, y1 = inner.y1 + c;
+    const auto along = [&](int64_t from, int64_t to) {
+        std::vector<int64_t> at;
+        const int64_t n = (to - from) / (kContSize + kContSpace);
+        for (int64_t k = 0; k <= n; ++k) at.push_back(from + floorToGrid((to - from) * k / n, t.grid));
+        return at;
+    };
+    const auto cont = [&](int64_t x, int64_t y) { g.shapes.push_back(rectShape(kCont, {x, y, x + kContSize, y + kContSize})); };
+    for (const int64_t x : along(x0, x1)) cont(x, y0), cont(x, y1);
+    const std::vector<int64_t> up = along(y0, y1);
+    for (size_t k = 1; k + 1 < up.size(); ++k) cont(x0, up[k]), cont(x1, up[k]);
+    if (ntap) g.shapes.push_back(rectShape(kNwell, {inner.x0 - kGuardRingWidth - kNwellOverActiv, inner.y0 - kGuardRingWidth - kNwellOverActiv, inner.x1 + kGuardRingWidth + kNwellOverActiv, inner.y1 + kGuardRingWidth + kNwellOverActiv}));
+    else ring(kPsd, -kPsdOverActiv, kGuardRingWidth + 2 * kPsdOverActiv);
     return g;
 }
 

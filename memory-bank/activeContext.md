@@ -1,5 +1,46 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-24 — the suite, continued, on `rebuild/suite` (after #68, #69, merged): one PR, #70, kept growing**
+
+- **Owner (2026-12-24):** away; loop until the credits run out, everything in one PR for them to merge.
+- **Done, each with its check:**
+  - Characterization runs are jobs (`wait: false`, `lib_characterize_result`, `job_stop`, Stop Job); scan flip-flops, latches, minimum pulse widths, sequential leakage,
+    energy of edges that move no output (IHP's agree within 1-2 % per state).
+  - `flow_explore` / `_report` / `_list` (Cerebrus): a grid of settings, several runs at once, the best and the front of the trades; New run's Explore field; a tab with a chart.
+  - Formal, on the Yosys and ABC already here: `formal_equivalence` (RV32I in 2 s), `formal_prove`; `tests/test_formal`. Source editor's Prove, a run's Check Equivalence.
+  - `power_analyze`: a gate-level test's activity at its own clock, power by kind and cell, electromigration against the tech LEF's limits; `timing_analyze`'s `ocv`.
+  - DFT: `flow_run`'s `scan_chains`, `dft_patterns` (dft/atpg), `tests/test_dft` (exhaustive truth on 90 circuits); a run's Test Patterns.
+  - Layout: `layout_guard_ring` (Shift+G), `layout_chop` (Shift+S).
+  - S-parameters: TreeSPICE `.sp` (its PR from `mac/sp`: merge it first), analogLib's `port`, ADE's `sp`, the calculator's `SP`/`YP`/`ZP`/`SPN`, a Smith chart;
+    m2_gate step 9 (SG13G2 against ngspice to 1.4e-7), 40/40. `waveform_cursor`; the viewer's commands had never found a viewer once it was a tab (fixed).
+  - Matched pairs: `constraint_add` (Shift+M), drawn A B B A by `layout_generate` (`layout_pcell_pair`); m3_gate 92/92.
+  - LVS holds the top's pins to the schematic's by name (`flow::pinsByName`): the decks compare shape alone, so a pair with its inputs traded had matched.
+  - Hierarchy: `flow_run {block}` and `{blocks}`; a run's `6_macros.txt` (`flow::macrosOf`) says what else its timing, proof and gate-level test must read. m5_gate `--blocks` 8/8.
+  - `timing_analyze`: `crosstalk` (`flow/crosstalk`, checked on transistors by `tools/crosstalk_check.py` in m5_gate); reads a macro's Liberty at each corner;
+    each corner's slack is its worst path's (it was the first OpenSTA listed: the reset group's); half-cycle paths in the minimum period (OpenSTA leaves them out).
+  - `power_analyze {dynamic}` (`flow/dynamic`): the drop over time. `menu_item_set`: menu items from a script.
+- **Open, the session stopped at its usage limit:**
+  - The dynamic drop (87 mV on gcd at 5 ns, against 3.5 static) is NOT compared with the transistors: put write_pg_spice's grids inside test_spice's deck, each cell's VDD/VSS on its
+    own sink node, and compare the same `cycle`. Its new checks in m5_gate have not run.
+  - On the RV32I core (339,000 resistors) TreeSPICE died after 3.5 minutes (exit -1, no message); and that core's gate-level test at block level failed (its bench adapted from tb_chip.v): neither looked into.
+  - m5_gate with `--pdk --osdi` was stopped in its transistor steps (62 passed, none failed); m7_gate's liberate step needs a rerun (its latch and scan check was fixed, not run).
+  - Next: toggle coverage from the tests' recordings; clock gates in characterization.
+- **Learned:**
+  - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
+  - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.
+    An uninitialized register is not a don't-care: `formalff -ff2anyinit` before `xprop`.
+  - OpenROAD bfac054 crashes in timing-driven placement on a netlist with scan chains (`GPL_TIMING_DRIVEN=0`).
+  - A flip-flop's leakage falls like 1/t: 100 ns reads double; it settles by 10 us.
+  - ngspice steps `.sp` and `.noise` by exact decades but refits `.ac`'s: compare by frequency, not by index. Its noise figure's reference is the
+    circuit's temperature (ours is 290 K, the definition): they agree at 16.85 C.
+  - OpenSTA: `get_property ... arrival_*` crashes before a timing update; `drive_resistance` is in the library's unit (kohm). A cell holding still has 0.32-0.5 of it.
+  - ORFS's IHP config sets FILL_CONFIG after a design's: only make's `override` stands. A block must not fill the top metals its parent fills.
+  - IHP's NW.d reports a row end on a supply rail beside a macro by 0.14 nm: seat the macro so the cut ends on ground rails.
+- **Not run with real mouse events yet:** the new tabs and buttons (offscreen tests only).
+- **Next:** docs/rebuild.md, "Order".
+
+---
+
 **Last session: Claude Code (dev), 2026-12-24 — power, layout and flip-flops in characterization, on `rebuild/liberate-seq` (after #67, merged)**
 
 - **Owed checks, all passed:** ctest 25/25 (`ctest -j4`: 79 s against 13 minutes), m7_gate `liberate` (November's five had really failed its path

@@ -13,6 +13,7 @@ Steps:
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,6 +104,142 @@ class Mcp:
             return text
 
 
+GCD3 = """// The greatest common divisor of three numbers: one gcd block's result, with the third number, into another
+module gcd3 (input clk, input reset, input [15:0] a, input [15:0] b, input [15:0] c, input start, output busy, output [15:0] y, output done);
+  reg [15:0] held;
+  reg waiting;
+  wire rdy1, rdy2, val1;
+  wire [15:0] mid;
+  gcd first  (.clk(clk), .reset(reset), .req_msg({a, b}), .req_val(start & ~waiting), .req_rdy(rdy1), .resp_msg(mid), .resp_val(val1), .resp_rdy(rdy2));
+  gcd second (.clk(clk), .reset(reset), .req_msg({mid, held}), .req_val(val1), .req_rdy(rdy2), .resp_msg(y), .resp_val(done), .resp_rdy(1'b1));
+  always @(posedge clk)
+    if (reset) waiting <= 1'b0;
+    else if (start & rdy1 & ~waiting) begin held <= c; waiting <= 1'b1; end
+    else if (done) waiting <= 1'b0;
+  assign busy = waiting;
+endmodule
+"""
+GCD3_TB = """`timescale 1ns/1ps
+module tb;
+  reg clk = 0, reset = 1, start = 0;
+  reg [15:0] a = 0, b = 0, c = 0;
+  wire busy, done;
+  wire [15:0] y;
+  integer errors = 0;
+  gcd3 dut (.clk(clk), .reset(reset), .a(a), .b(b), .c(c), .start(start), .busy(busy), .y(y), .done(done));
+  always #(`PERIOD / 2.0) clk = ~clk;
+  task check(input [15:0] p, input [15:0] q, input [15:0] r, input [15:0] expected);
+    integer waited;
+    begin
+      @(negedge clk); a = p; b = q; c = r; start = 1;
+      @(negedge clk); start = 0; waited = 0;
+      while (done !== 1'b1 && waited < 2000) begin @(negedge clk); waited = waited + 1; end
+      if (done !== 1'b1 || y !== expected) begin $display("mismatch: gcd(%0d, %0d, %0d) gave %0d, wanted %0d", p, q, r, y, expected); errors = errors + 1; end
+      repeat (3) @(negedge clk);
+    end
+  endtask
+  initial begin
+    repeat (5) @(negedge clk);
+    reset = 0;
+    check(12, 18, 27, 3);
+    check(1071, 462, 98, 7);
+    check(360, 840, 600, 120);
+    if (errors == 0) $display("PASS"); else $display("FAIL");
+    $finish;
+  end
+endmodule
+"""
+
+
+def step_blocks(m, a, gcd, work):
+    """Hierarchy: the design built as a block, and a design that places two: clean, timed, proven and simulated through them."""
+    print("A block, and a design that places two", flush=True)
+    block = m("flow_run", design="gcd_block", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=4.0, block=True)
+    rep = m("flow_report", run=block["run"])
+    base = os.path.join(block["dir"], "results", a.platform, "gcd_block", "base")
+    views = [f for f in ("gcd.lef", "gcd_slow.lib", "gcd_typ.lib", "gcd_fast.lib") if os.path.isfile(os.path.join(base, f))]
+    check(rep["clean"] and len(views) == 4, f"{block['run']}, built as a block, is clean {rep['not_clean']}, and has its outline and its timing at three corners: {views}")
+    top, tb = os.path.join(work, "gcd3.v"), os.path.join(work, "gcd3_tb.v")
+    open(top, "w").write(GCD3)
+    open(tb, "w").write(GCD3_TB)
+    args = dict(design="gcd3", top="gcd3", platform=a.platform, clock_period_ns=5.0)
+    plain = next((r["run"] for r in m("flow_list") if r["design"] != "gcd_block" and not r.get("block")), None)
+    def refused(**more):
+        try:
+            m("flow_run", verilog=[top], **more, **args)
+        except RuntimeError as e:
+            return str(e)
+        return ""
+    if plain:
+        check("not built as a block" in refused(blocks=[plain]), f"{plain}, not built as a block, cannot be placed as one")
+    # the block's own source is there too: what is placed is the block as built
+    chip = m("flow_run", verilog=[top, gcd], blocks=[block["run"]], **args)
+    rep = m("flow_report", run=chip["run"])
+    synth = next(s for s in rep["stages"] if s["stage"] == "synth")
+    check(rep["clean"], f"{chip['run']}: two blocks and the logic between them: timing met, DRC clean, LVS matched, no ERC finding {rep['not_clean']} {chip.get('error', '')}")
+    netlist = open(os.path.join(chip["dir"], "results", a.platform, "gcd3", "base", "6_final.v")).read()
+    check(len(re.findall(r"^ gcd \w+ \(", netlist, re.M)) == 2, "its netlist holds two gcd instances, not their cells")
+    t = m("timing_analyze", run=chip["run"])
+    libs = {c["corner"]: c["liberty"] for c in t["corners"]}
+    through = [p for p in t["setup"] if any(s["cell"] == "gcd" for s in p.get("steps", []))]
+    check(set(libs) == {"slow", "typ", "fast"} and all(f"gcd_{k}.lib" in v for k, v in libs.items()) and through,
+          f"timing at three corners reads the block's own at each; {len(through)} of its worst paths go through a block")
+    e = m("formal_equivalence", flow_run=chip["run"])
+    check(e["equivalent"] and e["points"] > 0, f"the routed netlist is proven to do what gcd3 says, the blocks by their pins: {e['points']} points {e['differ'][:2]}")
+    swapped = os.path.join(work, "gcd3_swapped.v")
+    at = netlist.index(" gcd second")
+    body = netlist[at:netlist.index(");", at)]
+    bits = re.search(r"\.req_msg\(\{(.*?)\}\)", body, re.S).group(1)
+    first, second, rest = bits.split(",", 2)
+    open(swapped, "w").write(netlist[:at] + body.replace(bits, ",".join([second, first, rest])) + netlist[at + len(body):])
+    wrong = m("formal_equivalence", flow_run=chip["run"], netlist=swapped)
+    check(not wrong["equivalent"] and wrong["differ"] == ["second.req_msg"], f"and with two wires into a block traded it is not: {wrong['differ']}")
+    good = m("test_run", name="gcd3", testbench=[tb], top="tb", dut="tb.dut", level="gate", flow_run=chip["run"], defines=["PERIOD=8.0"])
+    check(good["passed"], f"simulated with the layout's delays, the blocks' own inside them, it gives the right answers at 8 ns {good.get('error', '')}")
+    bad = m("test_run", name="gcd3", testbench=[tb], top="tb", dut="tb.dut", level="gate", flow_run=chip["run"], defines=["PERIOD=1.6"])
+    check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
+
+
+def step_crosstalk(m, a, run, work):
+    """What neighbouring wires do, in the run's timing; with the PDK's models, its predictions against the cells' transistors on the extracted wires."""
+    print("Crosstalk", flush=True)
+    alone = {c["corner"]: c for c in m("timing_analyze", run=run)["corners"]}
+    t = m("timing_analyze", run=run, crosstalk=True)
+    by = {c["corner"]: c for c in t["corners"]}
+    cost = {k: (c["crosstalk"]["setup_slack_without_ns"] - c["setup_slack_ns"], c["crosstalk"]["hold_slack_without_ns"] - c["hold_slack_ns"]) for k, c in by.items()}
+    check(set(by) == {"slow", "typ", "fast"} and all(s > 0 and h > -1e-3 for s, h in cost.values()) and all(abs(c["crosstalk"]["setup_slack_without_ns"] - alone[k]["setup_slack_ns"]) < 0.02 for k, c in by.items()),
+          "counting the neighbours takes from both checks at every corner, from what the plain analysis gives: " + ", ".join(f"{k} setup {s * 1e3:.0f} ps, hold {h * 1e3:.1f} ps" for k, (s, h) in cost.items()))
+    x = by["typ"]["crosstalk"]
+    check(0.1 < x["coupled_part"] < 0.9 and 1 < x["most_loaded"]["factor"] <= 3 and x["noise"]["worst"], f"{x['coupled_part']:.0%} of the wires' capacitance is to neighbours; {x['most_loaded']['net']} may see {x['most_loaded']['factor']:.2f} times its own; "
+          f"the largest bump, on {x['noise']['worst'][0]['net']}, {x['noise']['worst'][0]['peak']:.2f} of the supply")
+    strict = m("timing_analyze", run=run, crosstalk=True, corners=["typ"], noise_limit=0.05)["corners"][0]["crosstalk"]["noise"]["over"]
+    check(strict > x["noise"]["over"], f"a limit of 5 % flags more of them: {strict} against {x['noise']['over']}")
+    if not (a.pdk and a.osdi):
+        return
+    import crosstalk_check
+    if "sg13g2" not in m("workspace_libraries"):
+        m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
+    if "sg13g2_stdcell" not in m("workspace_libraries"):
+        m("pdk_install_cells", set="stdcell")
+    design, _ = run.split("/")
+    extracted = os.path.join(work, "implementation", run, "results", a.platform, design, "base", "6_final.spef")
+    names, nets, _ = crosstalk_check.spef(extracted)
+    held = {i: crosstalk_check.driver(n) for i, n in nets.items()}
+    # the nets with most of their load on neighbours, and a few from the middle
+    ranked = sorted((i for i in nets if held[i] and nets[i]["cap"]), key=lambda i: -sum(c for _, b, c in nets[i]["cap"] if b) / float(held[i][1].rsplit("_", 1)[1]))
+    pick = [names[i] for i in ranked[:5] + ranked[len(ranked) // 4:len(ranked) // 4 + 3]]
+    ohm = {names[i]: 3009 / float(held[i][1].rsplit("_", 1)[1]) for i in ranked}  # an inverter's, pulling down, in the typical Liberty
+    models = [".param mc_mismatch=0", f'.osdi "{os.path.abspath(a.osdi)}"', f'.lib "{work}/sg13g2_lv.lib" mos_tt', ".temp 25"]
+    got = crosstalk_check.check(extracted, os.path.join(work, "sg13g2_stdcell.sp"), models, os.path.join(a.flowdir, "platforms", a.platform, "lib/sg13g2_stdcell_typ_1p20V_25C.lib"),
+                                os.path.join(os.path.dirname(os.path.abspath(a.mcp)), "treespice"), pick, resistance=ohm)
+    for g in got:
+        print(f"    {g['net']}: {g['quiet']:.0f} ps alone, {g['against']:.0f} with its neighbours against it, {g['bound']:.0f} predicted; bump {g['bump']:.3f}, {g['bump_model']:.3f} predicted", flush=True)
+    off = [g["bound"] / g["against"] - 1 for g in got]
+    check(all(-0.05 < o < 0.10 for o in off) and max(g["against"] / g["quiet"] for g in got) > 1.1, f"the transistors, their neighbours switching at the worst moment, are as late as predicted: {min(off):+.1%} to {max(off):+.1%}, where the neighbours add up to {max(g['against'] / g['quiet'] - 1 for g in got):.0%}")
+    over = [g["bump_model"] / g["bump"] for g in got if g["bump"] > 0.02]
+    check(over and all(1 <= o < 2.2 for o in over), f"and a quiet net is bumped less than predicted: {min(over):.2f} to {max(over):.2f} times the transistors'")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mcp", required=True)
@@ -115,6 +252,8 @@ def main():
     p.add_argument("--spice-ns", type=float, default=300.0)
     p.add_argument("--spice-fail-ns", type=float, default=18.0)
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
+    p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
+    p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
     gcd = os.path.join(a.flowdir, "designs/src/gcd/gcd.v")
@@ -255,6 +394,25 @@ def main():
     below = test("gate_below", "gate", round(min_period * 0.4, 3))
     check(not below["passed"], f"and fails at 0.4 x it, {min_period * 0.4:.2f} ns: simulation and STA tell one story")
 
+    base = {c["corner"]: c for c in t["corners"]}
+    varied = m("timing_analyze", run=run, corners=["slow"], ocv={"slow": {"early": 0.95, "late": 1.05}})["corners"][0]
+    check(varied["setup_slack_ns"] < base["slow"]["setup_slack_ns"] and varied["hold_slack_ns"] < base["slow"]["hold_slack_ns"],
+          f"on-chip variation of 5 % takes from both checks: setup {base['slow']['setup_slack_ns']:.3f} to {varied['setup_slack_ns']:.3f} ns, hold {base['slow']['hold_slack_ns']:.3f} to {varied['hold_slack_ns']:.3f} ns")
+    check("early, above 0 to 1" in refusal(ocv={"slow": {"early": 1.2}}), "an early path that is slower than nominal is refused")
+    m("timing_analyze", run=run)
+
+    print("Formal: the routed netlist against the RTL", flush=True)
+    same = m("formal_equivalence", flow_run=run)
+    check(same["equivalent"] and same["registers_matched"] == 32, f"the routed netlist is proven to do what the RTL says: {same['points']} points, {same['registers_matched']} registers matched, {same['registers_followed']} followed from reset")
+    routed = next(f for f in m("flow_artifacts", run=run)["results"] if f.endswith("6_final.v"))
+    text = open(routed).read()
+    first = text.index("sg13g2_nand2_1 ")
+    wrong = os.path.join(work, "wrong.v")
+    with open(wrong, "w") as f:
+        f.write(text[:first] + "sg13g2_nor2_1 " + text[first + len("sg13g2_nand2_1 "):])
+    broken = m("formal_equivalence", flow_run=run, netlist=wrong)
+    check(not broken["equivalent"] and broken["differ_count"] > 0, f"with one NAND2 turned into a NOR2 it is not: {broken['differ'][:3]}")
+
     p_ = m("power_analyze", run=run)
     check(p_["state"] == "done" and len(p_.get("nets", [])) == 2, f"power_analyze: both rails {p_.get('error', '')}")
     vdd = next(n for n in p_["nets"] if n["net"] == "VDD")
@@ -262,6 +420,37 @@ def main():
     check(vdd["average_drop_mv"] <= vdd["worst_drop_mv"], "the average is under the worst")
     mp = m("power_map", run=run, net="VDD")
     check(abs(max(n[2] for n in mp["nodes"]) - vdd["worst_drop_mv"]) < 1e-6 and len(mp["nodes"]) == vdd["nodes"], "power_map holds the same nodes and the same worst")
+    busy = m("power_analyze", run=run, test=gate["run"])
+    est, real = p_["power"]["total"]["total_mw"], busy["power"]["total"]["total_mw"]
+    check(busy["state"] == "done" and busy["pins_from_test"] > 0.8 and 0 < real < est and abs(busy["clock_period_ns"] - 10) < 0.01,
+          f"with the gate-level test's activity ({busy.get('pins_from_test', 0):.0%} of the pins) it takes {real:.3f} mW, at the test's {busy['clock_period_ns']:g} ns clock, not the {est:.3f} estimated {busy.get('error', '')}")
+    em = [n["em"] for n in busy["nets"]]
+    check(all(0 < e["worst_of_limit"] < 1 and e["over_limit"] == 0 and e["judged"] > 1000 for e in em), f"electromigration: at most {max(e['worst_of_limit'] for e in em):.1%} of the process's limits, {sum(e['judged'] for e in em):.0f} wires and vias judged")
+    try:
+        m("power_analyze", run=run, test=rtl["run"])
+        why = ""
+    except RuntimeError as e:
+        why = str(e)
+    check("not a gate-level test" in why, "an RTL test's activity is refused: its names are not the netlist's")
+    try:
+        m("power_analyze", run=run, dynamic=True)
+        why = ""
+    except RuntimeError as e:
+        why = str(e)
+    check("needs a gate-level test" in why, "a drop over time without a test is refused")
+    coarse = m("power_analyze", run=run, test=gate["run"], dynamic=True)
+    fine = m("power_analyze", run=run, test=gate["run"], dynamic=True, step_ps=4)
+    d, f_ = coarse.get("dynamic", {}), fine.get("dynamic", {})
+    check(d and f_, f"power_analyze over time: {coarse.get('error', '')} {fine.get('error', '')}")
+    # the charge its cycles draw is the power OpenSTA reports, less the leakage, at the test's clock
+    watts = sum(g["internal_mw"] + g["switching_mw"] for k, g in coarse["power"].items() if k == "total")
+    drawn = d["average_cycle_pc"] * coarse["supply_v"] / coarse["clock_period_ns"]
+    check(abs(drawn / watts - 1) < 0.05, f"its cells draw {d['average_cycle_pc']:.2f} pC a cycle, {drawn:.3f} mW: the {watts:.3f} mW of the power report")
+    still = max(n["worst_drop_mv"] for n in coarse["nets"])
+    check(d["cycle_pc"] > d["average_cycle_pc"] and d["worst_drop_mv"] > 5 * still and abs(d["worst_drop_mv"] / f_["worst_drop_mv"] - 1) < 0.08,
+          f"in cycle {d['cycle']:.0f} of {d['cycles']:.0f}, the busiest, {d['worst_instance']} loses {d['worst_drop_mv']:.1f} mV for a moment ({f_['worst_drop_mv']:.1f} at a 4 ps step), where the average current costs {still:.2f}")
+    around = m("power_map", run=run, net="dynamic")
+    check(len(around["nodes"]) > 500 and abs(around["worst_mv"] - f_["worst_drop_mv"]) < 0.1, f"and each of {len(around['nodes'])} cells' worst moment is on the map")
     files = m("flow_artifacts", run=run)
     check(any(f.endswith("6_final.gds") for f in files["results"]) and any(f.endswith("6_final.spef") for f in files["results"]), "flow_artifacts lists the GDS and the SPEF")
 
@@ -277,6 +466,26 @@ def main():
     check(counts["place"]["shapes"] < counts["route"]["shapes"], f"routing adds its wires: place {counts['place']['shapes']} shapes, route {counts['route']['shapes']}")
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
+    step_crosstalk(m, a, run, work)
+    if a.blocks:
+        step_blocks(m, a, gcd, work)
+    if a.scan:
+        print("Manufacturing test: the design with a scan chain, and patterns for its stuck-at faults", flush=True)
+        scan = m("flow_run", design="gcd_scan", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, scan_chains=1)
+        sr = m("flow_report", run=scan["run"])
+        check(sr["clean"], f"{scan['run']} with scan registers is clean {sr['not_clean']} {scan.get('error', '')}")
+        off = m("formal_equivalence", flow_run=scan["run"])
+        check(off["equivalent"], f"with the scan enable off it is proven to do what the RTL says {off['differ'][:3]}")
+        p = m("dft_patterns", run=scan["run"], sample=200)
+        check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.95 and p["undecided"] == 0,
+              f"{p['patterns']} patterns show {p['detected']} of {p['faults']} faults, the chain {p['by_chain_test']} more; {p['untestable']} are proven to be beyond any pattern: {p['fault_coverage']:.1%} of all")
+        check(p["checked"].get("faults_seen") == 200, "in Icarus, on the routed netlist, the patterns pass, and fail with each of 200 faults forced")
+        try:
+            m("dft_patterns", run=run)
+            why = ""
+        except RuntimeError as e:
+            why = str(e)
+        check("no scan input" in why, "a run without scan is refused")
     if a.settings_run:
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")

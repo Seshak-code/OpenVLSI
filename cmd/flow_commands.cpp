@@ -4,6 +4,7 @@
 // read back comes from those files, so runs survive the app. flow_report reads ORFS's per-stage metrics files and the
 // decks' reports; what is not there is an error in that stage's entry.
 #include "cmd/registry.h"
+#include "cmd/run_record.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
@@ -14,6 +15,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -21,7 +23,9 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #ifdef _WIN32
 #include <windows.h>
@@ -105,6 +109,13 @@ QJsonObject readRecord(const fs::path& dir) {
         rec["stages"] = stages;
     }
     return rec;
+}
+
+QJsonObject readJson(const fs::path& file) {
+    std::ifstream f(file);
+    const QJsonObject o = QJsonDocument::fromJson(QByteArray::fromStdString(std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()))).object();
+    if (o.isEmpty()) throw std::runtime_error("no readable record " + file.string());
+    return o;
 }
 
 // The record as the commands show it: elapsed seconds in place of start and end times
@@ -333,6 +344,226 @@ QJsonObject report(const fs::path& dir, const QJsonObject& rec) {
             {"clean", notClean.isEmpty()}, {"not_clean", notClean}};
 }
 
+// flow_run's parameters as a run's configuration; throws what is wrong with them before anything starts
+RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlowTools& tools) {
+    RtlFlowConfig cfg;
+    const QJsonObject settings = a["settings"].toObject();
+    for (auto it = settings.begin(); it != settings.end(); ++it) {
+        if (!it.value().isString() && !it.value().isDouble()) throw std::invalid_argument("flow setting " + it.key().toStdString() + " must be a string or number");
+        cfg.settings[it.key().toStdString()] = it.value().toVariant().toString().toStdString();
+    }
+    cfg.design = s(a, "design");
+    cfg.top = s(a, "top");
+    cfg.platform = s(a, "platform");
+    cfg.clockPeriodNs = a["clock_period_ns"].toDouble();
+    if (a.contains("clock_port")) cfg.clockPort = s(a, "clock_port");
+    if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
+    cfg.scanChains = a["scan_chains"].toInt();
+    cfg.block = a["block"].toBool();
+    for (const auto& v : a["blocks"].toArray()) {
+        static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+        const std::string run = v.toString().toStdString();
+        if (!name.match(v.toString()).hasMatch() || !fs::is_directory(root / run)) throw std::invalid_argument("no implementation run '" + run + "' to place as a block");
+        const QJsonObject rec = readRecord(root / run);
+        if (s(rec, "platform") != cfg.platform) throw std::invalid_argument("the block " + run + " is on " + s(rec, "platform") + ", not " + cfg.platform);
+        if (!rec["block"].toBool()) throw std::invalid_argument(run + " was not built as a block: run it again with block");
+        // a parent compares a block by its pins alone, so what is wrong inside it would go unseen
+        const QJsonObject its = report(root / run, rec);
+        if (!its["clean"].toBool()) throw std::invalid_argument("the block " + run + " is not clean (" + its["not_clean"].toArray()[0].toString().toStdString() + ")");
+        cfg.blocks.push_back({s(rec, "top"), fs::absolute(root / run / "results" / cfg.platform / s(rec, "design") / "base").string()});
+    }
+    for (const auto& v : a["verilog"].toArray()) cfg.verilog.push_back(v.toString().toStdString());
+    cfg.workDir = (root / "x").string();  // as the run's will be, for the check (it gets its name once the design's is known good)
+    if (const std::string e = rtlFlowConfigError(cfg, tools); !e.empty()) throw std::invalid_argument(e);
+    return cfg;
+}
+
+// A run about to start: its directory and its record in it
+struct Run {
+    fs::path dir;
+    QJsonObject rec;
+    RtlFlowConfig cfg;
+};
+Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
+    const flow::Platform& pdk = *flow::findPlatform(cfg.platform);
+    const auto [dir, n] = numberedDirectory(root / cfg.design, "run.");
+    cfg.workDir = dir.string();
+    QJsonArray stages, verilog;
+    for (int i = 0; i < (int)std::size(kStages); ++i) {
+        QJsonObject st{{"name", kStages[i]}, {"state", "pending"}};
+        if (i == kLvs && pdk.lvsDeck.empty()) st = {{"name", kStages[i]}, {"state", "unavailable"}, {"note", q(pdk.noLvs)}};
+        stages.append(st);
+    }
+    for (const auto& v : cfg.verilog) verilog.append(q(v));
+    const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
+                          {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
+                          {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
+                          {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
+    if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
+    return {dir, rec, cfg};
+}
+
+// An exploration: one design at every combination of the values given, each an ordinary run. Its record, <design>/explore.N/run.json,
+// lists the points: the values, the run, how it went.
+constexpr size_t kMostPoints = 64;
+
+// a with a point's values in place: the clock and the utilization are flow_run's own parameters, the rest ORFS variables
+QJsonObject atPoint(QJsonObject a, const QJsonObject& values) {
+    QJsonObject settings = a["settings"].toObject();
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        if (it.key() == "clock_period_ns" || it.key() == "core_utilization") {
+            if (!it.value().isDouble()) throw std::invalid_argument(it.key().toStdString() + "'s values are numbers");
+            a[it.key()] = it.value();
+        } else {
+            settings[it.key()] = it.value();
+        }
+    }
+    a["settings"] = settings;
+    return a;
+}
+
+std::vector<QJsonObject> grid(const QJsonObject& sweep) {
+    std::vector<QJsonObject> points{{}};
+    for (auto it = sweep.begin(); it != sweep.end(); ++it) {
+        const QJsonArray values = it.value().toArray();
+        if (values.isEmpty()) throw std::invalid_argument("sweep " + it.key().toStdString() + " needs a list of values");
+        std::vector<QJsonObject> more;
+        for (const QJsonObject& p : points)
+            for (const auto& v : values) {
+                QJsonObject one = p;
+                one[it.key()] = v;
+                more.push_back(one);
+            }
+        points = std::move(more);
+        if (points.size() > kMostPoints) throw std::invalid_argument("the sweep has over " + std::to_string(kMostPoints) + " points: fewer values, or several explorations");
+    }
+    if (sweep.isEmpty()) throw std::invalid_argument("sweep names at least one setting and its values");
+    return points;
+}
+
+// Runs the points, `parallel` at a time, each tool chain on its share of the machine
+void explore(const fs::path& root, const fs::path& dir, QJsonObject rec, const QJsonObject& a, const RtlFlowTools& tools, int parallel, const std::atomic<bool>* cancel) {
+    std::mutex m;
+    std::ofstream log(dir / "flow.log", std::ios::app);
+    const auto patch = [&](int k, const QJsonObject& more) {
+        std::lock_guard<std::mutex> lock(m);
+        QJsonArray points = rec["points"].toArray();
+        QJsonObject p = points[k].toObject();
+        for (auto it = more.begin(); it != more.end(); ++it) p[it.key()] = it.value();
+        points[k] = p;
+        rec["points"] = points;
+        writeRecord(dir, rec);
+        log << p["run"].toString().toStdString() << " " << QJsonDocument(p["values"].toObject()).toJson(QJsonDocument::Compact).toStdString() << " " << p["state"].toString().toStdString()
+            << (p["error"].isString() ? ": " + p["error"].toString().toStdString() : "") << std::endl;
+    };
+    std::atomic<int> next{0};
+    const int count = int(rec["points"].toArray().size());
+    std::vector<std::thread> workers;
+    for (int w = 0; w < std::min(parallel, count); ++w)
+        workers.emplace_back([&] {
+            for (int k; (k = next++) < count;) {
+                if (cancel && *cancel) return patch(k, {{"state", "stopped"}});
+                try {
+                    const QJsonObject args = atPoint(a, a["points"].toArray()[k].toObject());
+                    RtlFlowConfig cfg = configOf(root, args, tools);
+                    cfg.threads = std::max(1, (int(std::thread::hardware_concurrency()) - 2) / parallel);
+                    const Run run = newRun(root, args, cfg);
+                    patch(k, {{"run", run.rec["run"]}, {"state", "running"}});
+                    execute(run.dir, run.rec, run.cfg, tools, cancel);
+                    const QJsonObject done = readRecord(run.dir);
+                    QJsonObject more{{"state", done["state"]}};
+                    if (done["error"].isString()) more["error"] = done["error"];
+                    patch(k, more);
+                } catch (const std::exception& e) {
+                    patch(k, {{"state", "failed"}, {"error", e.what()}});
+                }
+            }
+        });
+    for (auto& w : workers) w.join();
+    QJsonArray points = rec["points"].toArray();
+    for (int k = 0; k < points.size(); ++k)
+        if (QJsonObject p = points[k].toObject(); p["state"] == "pending") {
+            p["state"] = "stopped";
+            points[k] = p;
+        }
+    rec["points"] = points;
+    rec["state"] = cancel && *cancel ? "stopped" : "done";
+    rec["finished"] = now();
+    writeRecord(dir, rec);
+}
+
+// An exploration's points side by side, from each run's own report. A point passes when its timing is met, its DRC is clean and its LVS, where the
+// platform has a deck, matches; of those, `best` names the fastest, the smallest and the one of least energy a cycle, and `front` says that no
+// other passing point is as good in all three (power follows the clock, so points at different clocks are compared by energy).
+QJsonObject comparison(const fs::path& root, const QJsonObject& rec) {
+    struct Cost {
+        int point;
+        double value[3];  // the shortest period (ns), die area (um2: what a chip costs), energy a cycle (pJ)
+    };
+    std::vector<Cost> passing;
+    QJsonArray points = rec["points"].toArray();
+    for (int k = 0; k < points.size(); ++k) {
+        QJsonObject p = points[k].toObject();
+        p["passes"] = false;
+        try {
+            if (!p["run"].isString()) continue;
+            const fs::path dir = root / p["run"].toString().toStdString();
+            const QJsonObject run = readRecord(dir);
+            p["state"] = run["state"];
+            if (run["state"] == "running") p["stage"] = run["stage"];
+            if (run["state"] == "done") {
+                const QJsonObject rep = report(dir, run);
+                std::map<QString, QJsonObject> of;
+                for (const auto& st : rep["stages"].toArray()) of[st.toObject()["stage"].toString()] = st.toObject()["metrics"].toObject();
+                const QJsonObject& finish = of["finish"];
+                for (const char* key : {"setup_slack_ns", "hold_slack_ns", "area_um2", "die_area_um2", "utilization", "power_w"})
+                    if (!finish[key].isDouble()) throw std::runtime_error(std::string("its report has no ") + key);
+                    else p[key] = finish[key];
+                p["wirelength_um"] = of["route"]["wirelength_um"];
+                p["drc_violations"] = of["drc"]["violations"];
+                p["lvs"] = !of["lvs"].contains("matched") ? "not checked" : of["lvs"]["matched"].toBool() ? "matched" : "does not match";
+                const double clock = run["clock_period_ns"].toDouble(), shortest = clock - finish["setup_slack_ns"].toDouble();
+                p["clock_period_ns"] = clock;
+                p["shortest_period_ns"] = shortest;
+                p["fmax_mhz"] = 1e3 / shortest;
+                p["energy_pj"] = finish["power_w"].toDouble() * clock * 1e3;
+                const bool deck = !flow::findPlatform(run["platform"].toString().toStdString())->lvsDeck.empty();
+                p["passes"] = finish["setup_slack_ns"].toDouble() >= 0 && finish["hold_slack_ns"].toDouble() >= 0 && of["drc"]["violations"].isDouble() && of["drc"]["violations"].toDouble() == 0 &&
+                              (deck ? p["lvs"] == "matched" : true);
+                p["not_clean"] = rep["not_clean"];
+                if (p["passes"].toBool()) passing.push_back({k, {shortest, finish["die_area_um2"].toDouble(), p["energy_pj"].toDouble()}});
+            }
+        } catch (const std::exception& e) {
+            p["error"] = e.what();
+        }
+        points[k] = p;
+    }
+    QJsonObject best;
+    const char* names[] = {"fastest", "smallest", "least_energy"};
+    for (int m = 0; m < 3 && !passing.empty(); ++m)
+        best[names[m]] = points[std::min_element(passing.begin(), passing.end(), [m](const Cost& a, const Cost& b) { return a.value[m] < b.value[m]; })->point].toObject()["run"];
+    for (const Cost& c : passing) {
+        const bool beaten = std::any_of(passing.begin(), passing.end(), [&](const Cost& o) {
+            bool better = false;
+            for (int m = 0; m < 3; ++m) {
+                if (o.value[m] > c.value[m]) return false;
+                better = better || o.value[m] < c.value[m];
+            }
+            return better;
+        });
+        QJsonObject p = points[c.point].toObject();
+        p["front"] = !beaten;
+        points[c.point] = p;
+    }
+    QJsonObject out = rec;
+    out.remove("pid");
+    if (out["state"] == "running" && !processAlive(rec["pid"].toInteger())) out["state"] = "interrupted";
+    out["points"] = points;
+    out["best"] = best;
+    return out;
+}
+
 // A tool's version line, or why there is none
 void addVersion(QJsonObject& entry, const std::string& exe, const std::vector<std::string>& args) {
     acutesim::orchestration::Subprocess p(exe, args);
@@ -402,57 +633,92 @@ void addFlowCommands(Registry& r) {
                    {"clock_period_ns", param("number", "the clock's period in ns, on every platform")}},
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "percent of the core the cells fill, within (0, 100) (default 40)")},
+                   {"scan_chains", param("integer", "above 0: scan registers in this many chains, for manufacturing test (dft_patterns)")},
+                   {"block", param("boolean", "true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept")},
+                   {"blocks", QJsonObject{{"type", "array"}, {"description", "finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module"}, {"items", QJsonObject{{"type", "string"}}}}},
                    {"settings", param("object", "more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings")},
                    {"wait", param("boolean", "wait for the run (default true)")}}),
            [](Context& c, const QJsonObject& a) {
-               RtlFlowConfig cfg;
-               const QJsonObject settings = a["settings"].toObject();
-               for (auto it = settings.begin(); it != settings.end(); ++it) {
-                   if (!it.value().isString() && !it.value().isDouble()) throw std::invalid_argument("flow setting " + it.key().toStdString() + " must be a string or number");
-                   cfg.settings[it.key().toStdString()] = it.value().toVariant().toString().toStdString();
-               }
-               cfg.design = s(a, "design");
-               cfg.top = s(a, "top");
-               cfg.platform = s(a, "platform");
-               cfg.clockPeriodNs = a["clock_period_ns"].toDouble();
-               if (a.contains("clock_port")) cfg.clockPort = s(a, "clock_port");
-               if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
-               for (const auto& v : a["verilog"].toArray()) cfg.verilog.push_back(v.toString().toStdString());
                const RtlFlowTools tools = RtlFlowTools::detect();
-               cfg.workDir = (root(c) / "x").string();  // as the run's will be, for the check (it gets its name once the design's is known good)
-               if (const std::string e = rtlFlowConfigError(cfg, tools); !e.empty()) throw std::invalid_argument(e);
-               const flow::Platform& pdk = *flow::findPlatform(cfg.platform);
-
-               const fs::path base = root(c) / cfg.design;
-               fs::create_directories(base);
-               int n = 0;
-               for (const auto& e : fs::directory_iterator(base)) {
-                   const std::string name = e.path().filename().string();
-                   if (name.rfind("run.", 0) == 0) n = std::max(n, std::atoi(name.c_str() + 4));
-               }
-               while (!fs::create_directory(base / ("run." + std::to_string(++n)))) {}  // another process may take a number too
-               const fs::path dir = base / ("run." + std::to_string(n));
-               cfg.workDir = dir.string();
-
-               QJsonArray stages, verilog;
-               for (int i = 0; i < (int)std::size(kStages); ++i) {
-                   QJsonObject st{{"name", kStages[i]}, {"state", "pending"}};
-                   if (i == kLvs && pdk.lvsDeck.empty()) st = {{"name", kStages[i]}, {"state", "unavailable"}, {"note", q(pdk.noLvs)}};
-                   stages.append(st);
-               }
-               for (const auto& v : cfg.verilog) verilog.append(q(v));
-               const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
-                                     {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                                     {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", settings}, {"dir", q(dir.string())},
-                                     {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
-                                     {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
-               if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
+               const RtlFlowConfig cfg = configOf(root(c), a, tools);
+               const Run run = newRun(root(c), a, cfg);
                if (!a.contains("wait") || a["wait"].toBool()) {
-                   execute(dir, rec, cfg, tools, nullptr);
-                   return QJsonValue(shown(readRecord(dir)));
+                   execute(run.dir, run.rec, run.cfg, tools, nullptr);
+                   return QJsonValue(shown(readRecord(run.dir)));
                }
-               jobs(c).start(dir.string(), [dir, rec, cfg, tools](const std::atomic<bool>& cancel) { execute(dir, rec, cfg, tools, &cancel); });
-               return QJsonValue(shown(rec));
+               jobs(c).start(run.dir.string(), [run, tools](const std::atomic<bool>& cancel) { execute(run.dir, run.rec, run.cfg, tools, &cancel); });
+               return QJsonValue(shown(run.rec));
+           },
+           true});
+    r.add({"flow_explore", "Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). "
+                           "Returns the finished comparison (flow_explore_report), or with wait false starts it in the background and returns its record.",
+           object({{"design", param("string", "the runs' design name: letters, digits, _")},
+                   {"verilog", QJsonObject{{"type", "array"}, {"description", "the Verilog sources: absolute paths"}, {"items", QJsonObject{{"type", "string"}}}}},
+                   {"top", param("string", "the top module")},
+                   {"platform", param("string", "a platform of flow_platforms")},
+                   {"clock_period_ns", param("number", "the clock's period in ns, where the sweep does not name it")},
+                   {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations")}},
+                  {{"clock_port", param("string", "the clock's port (default clk)")},
+                   {"core_utilization", param("number", "as flow_run's (default 40)")},
+                   {"scan_chains", param("integer", "as flow_run's")},
+                   {"block", param("boolean", "as flow_run's")},
+                   {"blocks", QJsonObject{{"type", "array"}, {"description", "as flow_run's"}, {"items", QJsonObject{{"type", "string"}}}}},
+                   {"settings", param("object", "ORFS variables every run has")},
+                   {"parallel", param("integer", "runs at once (default 3): each gets its share of the cores")},
+                   {"wait", param("boolean", "wait for them all (default true)")}}),
+           [](Context& c, const QJsonObject& given) {
+               QJsonObject a = given;
+               const std::vector<QJsonObject> points = grid(a["sweep"].toObject());
+               const int parallel = a["parallel"].toInt(3);
+               if (parallel < 1) throw std::invalid_argument("parallel is at least 1");
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               QJsonArray list, records;
+               for (const QJsonObject& p : points) {  // every point is checked before any starts
+                   configOf(root(c), atPoint(a, p), tools);
+                   list.append(p);
+                   records.append(QJsonObject{{"values", p}, {"state", "pending"}});
+               }
+               a["points"] = list;
+               const auto [dir, n] = numberedDirectory(root(c) / s(a, "design"), "explore.");
+               const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]},
+                                     {"points", records}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
+               if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the exploration's record in " + dir.string());
+               if (a["wait"].toBool(true)) {
+                   explore(root(c), dir, rec, a, tools, parallel, nullptr);
+                   return QJsonValue(comparison(root(c), readJson(dir / "run.json")));
+               }
+               jobs(c).start(dir.string(), [root = root(c), dir = dir, rec, a, tools, parallel](const std::atomic<bool>& cancel) { explore(root, dir, rec, a, tools, parallel, &cancel); });
+               return QJsonValue(rec);
+           },
+           true});
+    r.add({"flow_explore_report", "An exploration's points side by side: each one's values, run, state, and from its report the shortest clock period and top frequency, slacks, cell and die area, power, "
+                                  "energy a cycle, DRC and LVS; whether it passes; `front` where no other passing point is as good in speed, die area and energy; and the best of each.",
+           object({{"explore", param("string", "an exploration: <design>/explore.N")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/explore\\.[0-9]+$");
+               if (!name.match(a["explore"].toString()).hasMatch()) throw std::invalid_argument("an exploration is named <design>/explore.N");
+               const fs::path dir = root(c) / s(a, "explore");
+               if (!fs::is_directory(dir)) throw std::invalid_argument("no exploration " + s(a, "explore"));
+               return QJsonValue(comparison(root(c), readJson(dir / "run.json")));
+           },
+           true});
+    r.add({"flow_explore_list", "The explorations on disk, per design oldest first: each one's name, platform, sweep and state.", object({}),
+           [](Context& c, const QJsonObject&) {
+               std::vector<std::pair<std::string, int>> found;
+               if (fs::is_directory(root(c)))
+                   for (const auto& d : fs::directory_iterator(root(c)))
+                       if (d.is_directory())
+                           for (const auto& e : fs::directory_iterator(d.path()))
+                               if (const std::string n = e.path().filename().string(); n.rfind("explore.", 0) == 0) found.emplace_back(d.path().filename().string(), std::atoi(n.c_str() + 8));
+               std::sort(found.begin(), found.end());
+               QJsonArray out;
+               for (const auto& [design, n] : found) {
+                   const QJsonObject rec = readJson(root(c) / design / ("explore." + std::to_string(n)) / "run.json");
+                   const bool gone = rec["state"] == "running" && !processAlive(rec["pid"].toInteger());
+                   out.append(QJsonObject{{"explore", q(design + "/explore." + std::to_string(n))}, {"platform", rec["platform"]}, {"sweep", rec["sweep"]}, {"state", gone ? QJsonValue("interrupted") : rec["state"]},
+                                          {"points", rec["points"].toArray().size()}});
+               }
+               return QJsonValue(out);
            },
            true});
     r.add({"flow_status", "Returns a run's state (running, done, failed, stopped, interrupted), current stage, each stage's state and elapsed seconds, and its log's tail.",

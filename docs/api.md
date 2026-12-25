@@ -26,6 +26,32 @@ Every command: its name, description, parameters as a JSON schema, whether it on
 
 ## The window (*app*)
 
+### `menu_item_remove`
+
+Takes an item of yours out of the menus; returns those left.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `menu` | string | yes | the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools) |
+| `text` | string | yes | what the item says |
+
+### `menu_item_set`
+
+Adds an item of yours to the window's menus, or replaces the one of that menu and text: it runs a command, or a script (console_eval with your code). Kept beside the workspace.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `arguments` | object |  | its arguments; {library}, {cell} and {view} in a string are the open cellview's. With a required one missing, the item opens the command's form |
+| `command` | string | yes | the command it runs |
+| `form` | boolean |  | true: always open the command's form, filled with the arguments |
+| `key` | string |  | a keyboard shortcut, as Ctrl+Shift+1 |
+| `menu` | string | yes | the menu's title: File, Tools, Options, Window, Help, or one of your own (made before Tools) |
+| `text` | string | yes | what the item says |
+
+### `menu_items`
+
+Your own menu items.
+
 ### `ui_actions`
 
 Every menu item and button of the active tab, with the command that does the same.
@@ -322,7 +348,7 @@ Deletes a view.
 
 ### `view_get`
 
-Returns a schematic's or symbol's objects: pins, instances, wires, labels, shapes.
+Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -383,6 +409,39 @@ Undoes the library's last change; returns what it undid.
 | `library` | string | yes | library name |
 
 ## Schematics
+
+### `constraint_add`
+
+Adds a layout constraint to a schematic's instances; layout_generate draws by it.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instances` | array | yes | the instances' names |
+| `library` | string | yes | library name |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A |
+| `view` | string | yes | view name |
+
+### `constraint_delete`
+
+Takes away the layout constraints that name any of these instances; returns those left.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `instances` | array | yes | the instances' names |
+| `library` | string | yes | library name |
+| `view` | string | yes | view name |
+
+### `constraint_list`
+
+A schematic's layout constraints: [{type, instances}].
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `view` | string | yes | view name |
 
 ### `instance_add`
 
@@ -763,6 +822,16 @@ Removes every trace from a run's viewer.
 |---|---|---|---|
 | `run` | string | yes | a run directory (simulate's run, an ADE point's dir) |
 
+### `waveform_cursor`
+
+Places a waveform viewer's cursor A or B at x (a click, or a shift-click, on the plot); waveform_state reads it.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cursor` | string | yes | which |
+| `run` | string | yes | a run directory |
+| `x` | number | yes | the time, frequency or sweep value |
+
 ### `waveform_fit`
 
 Fits a waveform viewer's traces.
@@ -808,9 +877,18 @@ Selects a trace, cross-probing its net in the schematic.
 | `index` | integer | yes | from 0 |
 | `run` | string | yes | a run directory |
 
+### `waveform_smith`
+
+Shows a waveform viewer's traces on a Smith chart (reflections, as SP(1, 1)), or against their scale again.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `on` | boolean | yes | true: the Smith chart |
+| `run` | string | yes | a run directory |
+
 ### `waveform_state`
 
-A waveform viewer's traces, and the readout of its cursors.
+A waveform viewer's traces, and the readout of its cursors: a row for x and for each trace, as [name, at A, at B, B - A].
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -1301,13 +1379,13 @@ Draws a timing path of an implementation run over its layout: run and index into
 
 ### `layout_view_power`
 
-Draws a power net's IR map from an implementation run's analysis over its layout. Returns the worst drop in mV.
+Draws a power net's IR map from an implementation run's analysis over its layout, or (dynamic) each cell's worst moment. Returns the worst drop in mV.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
-| `net` | string | yes | VDD or VSS |
+| `net` | string | yes | VDD, VSS or dynamic |
 | `run` | string | yes | an implementation run |
 | `view` | string | yes | the view |
 
@@ -1397,6 +1475,18 @@ Zooms a layout's viewer about its centre: 2 is twice as close.
 
 ## Layout
 
+### `layout_chop`
+
+Cuts a window out of rectangles and straight paths, as Chop does: what is left of each becomes new rectangles. Returns the new shapes' ids (one undo step).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `shapes` | array | yes | object ids (layout_objects_get) |
+| `view` | string |  | the layout view (default "layout") |
+| `window` | array | yes | x0, y0, x1, y1, database units |
+
 ### `layout_connectivity`
 
 How much of a generated layout is wired: per net its terminals, separately wired groups and the flight lines still to route; and any nets the wiring shorts. Bounding boxes only: sign-off is LVS.
@@ -1438,6 +1528,22 @@ Generates a layout view from a schematic: a master per transistor, poly resistor
 | `library` | string | yes | library name |
 | `schematic` | string |  | the schematic view (default "schematic") |
 | `view` | string |  | the layout view (default "layout") |
+
+### `layout_guard_ring`
+
+Draws a guard ring around shapes and instances of a layout view: a closed ring of substrate ties (ptap), or of well ties in an NWell that fills it (ntap), with contacts and Metal1 all round; other wires leave over Metal2. net records what it is tied to, for layout_connectivity; wire it to that supply. Returns the ring's instance and its box.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `gap` | number |  | from what it encloses to the ring's Activ, database units (default 360: the implants' spacing) |
+| `instances` | array |  | object ids (layout_objects_get) |
+| `library` | string | yes | library name |
+| `net` | string |  | the net it is tied to, as vss |
+| `shapes` | array |  | object ids (layout_objects_get) |
+| `type` | string | yes | ptap around n-devices, ntap around p-devices |
+| `view` | string |  | the layout view (default "layout") |
+| `window` | array |  | or around this box: x0, y0, x1, y1, database units |
 
 ### `layout_import_gds`
 
@@ -1574,6 +1680,18 @@ Generates a transistor master from the process's rules (once per size) and retur
 | `type` | string | yes | nmos or pmos |
 | `w` | number | yes | total width, database units |
 
+### `layout_pcell_pair`
+
+Generates the master of a matched pair (once per size) and returns its cell's name: two transistors of one size sharing their source in one diffusion, their fingers A B B A about one centre, poly strips past both ends; terminals S on Metal1, DA, DB, GA and GB on Metal2.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `l` | number | yes | gate length, database units |
+| `library` | string | yes | library name |
+| `ng` | integer | yes | each one's fingers: 4, 8, ... |
+| `type` | string | yes | both transistors' kind |
+| `w` | number | yes | each one's total width, database units |
+
 ### `layout_pcell_res`
 
 Generates a poly resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on Metal1 at its ends.
@@ -1691,6 +1809,14 @@ Adds a via between a metal and the next one up at a point: its cuts and both met
 
 ## Implement (*app*)
 
+### `flow_explore_view`
+
+Opens an exploration as a tab: its points on a chart and in a table (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `explore` | string | yes | an exploration: <design>/explore.N |
+
 ### `flow_open_layout`
 
 Imports a run's GDS if need be and opens its layout (the GUI's command); returns the library, cell and view.
@@ -1724,6 +1850,39 @@ The files an implementation run made, stage by stage: netlists, databases, const
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
+
+### `flow_explore`
+
+Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). Returns the finished comparison (flow_explore_report), or with wait false starts it in the background and returns its record.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `block` | boolean |  | as flow_run's |
+| `blocks` | array |  | as flow_run's |
+| `clock_period_ns` | number | yes | the clock's period in ns, where the sweep does not name it |
+| `clock_port` | string |  | the clock's port (default clk) |
+| `core_utilization` | number |  | as flow_run's (default 40) |
+| `design` | string | yes | the runs' design name: letters, digits, _ |
+| `parallel` | integer |  | runs at once (default 3): each gets its share of the cores |
+| `platform` | string | yes | a platform of flow_platforms |
+| `scan_chains` | integer |  | as flow_run's |
+| `settings` | object |  | ORFS variables every run has |
+| `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations |
+| `top` | string | yes | the top module |
+| `verilog` | array | yes | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for them all (default true) |
+
+### `flow_explore_list`
+
+The explorations on disk, per design oldest first: each one's name, platform, sweep and state.
+
+### `flow_explore_report`
+
+An exploration's points side by side: each one's values, run, state, and from its report the shortest clock period and top frequency, slacks, cell and die area, power, energy a cycle, DRC and LVS; whether it passes; `front` where no other passing point is as good in speed, die area and energy; and the best of each.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `explore` | string | yes | an exploration: <design>/explore.N |
 
 ### `flow_import_layout`
 
@@ -1769,11 +1928,14 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `block` | boolean |  | true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept |
+| `blocks` | array |  | finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module |
 | `clock_period_ns` | number | yes | the clock's period in ns, on every platform |
 | `clock_port` | string |  | the clock's port (default clk) |
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |
 | `design` | string | yes | the run's design name: letters, digits, _ |
 | `platform` | string | yes | a platform of flow_platforms |
+| `scan_chains` | integer |  | above 0: scan registers in this many chains, for manufacturing test (dft_patterns) |
 | `settings` | object |  | more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings |
 | `top` | string | yes | the top module |
 | `verilog` | array | yes | the Verilog sources: absolute paths |
@@ -1809,7 +1971,97 @@ Stops a background run this session started, killing its tools' process group; t
 
 Returns each tool a flow run needs: found or missing, its path and version, and the variable that overrides it.
 
+## Test (*app*)
+
+### `dft_view`
+
+Opens a pattern run as a tab: its coverage, how it grows, and the faults it does not show (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a pattern run: <design>/run.N, as dft_list names it |
+
+### `test_view`
+
+Opens a test's run as a tab, with its waveforms (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+### `test_view_cursor`
+
+Moves a test tab's cursor to a time, in the dump's units.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+| `time` | number | yes | the time |
+
+### `test_view_fit`
+
+Fits a test tab's waveforms to the whole run.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+### `test_view_signal`
+
+Shows or hides a recorded signal in a test tab's waveforms.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+| `signal` | string | yes | its full name |
+| `visible` | boolean | yes | shown or not |
+
+### `test_view_state`
+
+A test tab's state: its verdict, the signals shown, the cursor's time and each signal's value there.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+## Manufacturing test
+
+### `dft_list`
+
+The pattern runs on disk, per design: each one's run, the implementation run it is for, its state, coverage and number of patterns.
+
+### `dft_patterns`
+
+Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `backtracks` | integer |  | how long to search for one fault before it goes to the SAT solver (default 200) |
+| `check` | boolean |  | run them on the netlist in Icarus (default true) |
+| `clock` | string |  | the clock input (default the run's) |
+| `random_blocks` | integer |  | at most this many blocks of 64 random patterns (default 32) |
+| `run` | string | yes | an implementation run with scan: <design>/run.N |
+| `sample` | integer |  | faults to force in that check (default 24) |
+| `scan_enable` | string |  | the scan enable input (default scan_enable_0, the flow's) |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, dft_result, job_stop) |
+
+### `dft_result`
+
+A pattern run's record: its state and, once done, what dft_patterns returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <design>/run.N, as dft_patterns and dft_list name it |
+
 ## Verify (*app*)
+
+### `formal_view`
+
+Opens a formal run as a tab: its properties and the waveform of what breaks them, or what differs (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a formal run: <design>/properties.N or <design>/equivalence.N |
 
 ### `verify_view`
 
@@ -1818,6 +2070,110 @@ Opens a verification run as the Verify stage does: a DRC on its layout with its 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | a verification run |
+
+## Formal verification
+
+### `formal_equivalence`
+
+Proves that a netlist does what its RTL says, for every input and without a testbench (Conformal's job): an implementation run's routed netlist against its sources, or any two given. Returns whether they are equivalent, how many points were compared, and the outputs and registers (name.d: its next state) that differ or are undecided.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `clock` | string |  | the clock input (default the run's, or one of a usual name) |
+| `flow_run` | string |  | an implementation run: <design>/run.N |
+| `liberty` | array |  | the netlist's cells, without a run: Liberty files |
+| `macros` | array |  | black boxes both sides place, as memories: their Liberty files |
+| `netlist` | string |  | the netlist, in place of the run's (one edited by hand, say): an absolute path |
+| `recoded` | array |  | registers synthesis encoded anew, as ctrl.state (found by themselves when small) |
+| `reset` | string |  | the reset input, !name when active low (default: one of a usual name); "" none: any starting state |
+| `tie` | object |  | inputs only the netlist has, and the value each is held at, as {"scan_enable_0": 0} (a run with scan chains: done by itself) |
+| `timeout_s` | integer |  | per point that needs following through time (default 30) |
+| `top` | string |  | the top module, without a run |
+| `verilog` | array |  | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, formal_result, job_stop) |
+
+### `formal_list`
+
+The formal runs on disk, per design: each one's run, kind, state and outcome.
+
+### `formal_prove`
+
+Proves the assert statements in a design's RTL for every input and for ever, or breaks them with a waveform, and finds a way to each cover statement (Jasper's job). They are read with FORMAL defined. Each property comes back proven, fails, vacuous (its condition never happens), covered, unreachable, or undecided in the time given.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `clock` | string |  | the clock input (default: one of a usual name) |
+| `design` | string |  | a digital design (rtl_design_set): its sources and top |
+| `properties` | array |  | only these, by name (default all) |
+| `reset` | string |  | the reset input, !name when active low (default: one of a usual name); "" none: any starting state |
+| `timeout_s` | integer |  | per property (default 60) |
+| `top` | string |  | the top module |
+| `verilog` | array |  | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, formal_result, job_stop) |
+
+### `formal_result`
+
+A formal run's record: its state and, once done, what formal_equivalence or formal_prove returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <design>/equivalence.N or <design>/properties.N |
+
+## Characterization
+
+### `lib_characterize`
+
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
+| `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
+| `library` | string | yes | the cell's library (pdk_install_cells) |
+| `loads` | array |  | output loads, pF, instead of the reference's |
+| `predriver` | string |  | the inverter of the library that drives inputs, as characterization tools do (default its *inv_4); ramp: a linear ramp |
+| `reference` | string |  | a Liberty file to take the indices from and compare with (default: the platform's at the corner) |
+| `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
+| `timeout_s` | integer |  | per simulation (default 600) |
+| `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, lib_characterize_result, job_stop) |
+| `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
+
+### `lib_characterize_result`
+
+A characterization run's result, as lib_characterize returned it when it finished; an error says why there is none (still running, failed).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
+
+## Jobs
+
+### `job_log`
+
+What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `from` | integer |  | the offset the last call returned as next |
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
+### `job_stop`
+
+Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
+### `jobs_list`
+
+The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer |  | at most this many (default 50) |
+| `running` | boolean |  | only those running (default false) |
 
 ## Verify
 
@@ -1900,51 +2256,6 @@ A verification run's state and findings, with its log's tail.
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | a verification run: <library>_<cell>/drc.N or lvs.N |
-
-## Test (*app*)
-
-### `test_view`
-
-Opens a test's run as a tab, with its waveforms (the GUI's command).
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-
-### `test_view_cursor`
-
-Moves a test tab's cursor to a time, in the dump's units.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-| `time` | number | yes | the time |
-
-### `test_view_fit`
-
-Fits a test tab's waveforms to the whole run.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-
-### `test_view_signal`
-
-Shows or hides a recorded signal in a test tab's waveforms.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-| `signal` | string | yes | its full name |
-| `visible` | boolean | yes | shown or not |
-
-### `test_view_state`
-
-A test tab's state: its verdict, the signals shown, the cursor's time and each signal's value there.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
 
 ## Test
 
@@ -2101,49 +2412,20 @@ Opens a script console as a tab: Tcl (every command as `name -param value`, resu
 |---|---|---|---|
 | `language` | string | yes | tcl or python |
 
-### `job_log`
-
-What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `from` | integer |  | the offset the last call returned as next |
-| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
-
-### `jobs_list`
-
-The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `limit` | integer |  | at most this many (default 50) |
-| `running` | boolean |  | only those running (default false) |
-
-### `lib_characterize`
-
-Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's setup, hold, recovery and removal; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `cell` | string | yes | a gate, or a flip-flop without scan, with a spice property |
-| `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
-| `library` | string | yes | the cell's library (pdk_install_cells) |
-| `loads` | array |  | output loads, pF, instead of the reference's |
-| `predriver` | string |  | the inverter of the library that drives inputs, as characterization tools do (default its *inv_4); ramp: a linear ramp |
-| `reference` | string |  | a Liberty file to take the indices from and compare with (default: the platform's at the corner) |
-| `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
-| `timeout_s` | integer |  | per simulation (default 600) |
-| `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
-| `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
-
 ### `power_analyze`
 
-IR drop and electromigration of a run's power grid through OpenROAD's PSM, net by net: worst and average drop, where it is worst, the largest current in a grid resistor. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).
+A run's power, and what its power grid makes of it. The power by kind of cell and the cells that take most, with the activity of a gate-level test when one is given (its recording, its clock as the test ran it), else OpenSTA's estimate. Through OpenROAD's PSM, net by net: worst and average IR drop and where; the largest current, and electromigration: each wire's and via's current against the process's limit for its width or cuts. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `corner` | string |  | a corner's Liberty (default the platform's nominal) |
+| `cycle` | integer |  | with dynamic: the clock cycle of the test to look at, from 0, instead of its busiest |
+| `dut` | string |  | the design's instance in that test, as tb.dut (default: as the test was run) |
+| `dynamic` | boolean |  | with a test: also the drop over time, each cell drawing its current as the test says it switched, in TreeSPICE, over the test's busiest clock cycle |
 | `run` | string | yes | an implementation run: <design>/run.N |
+| `step_ps` | number |  | with dynamic: the time step (default 10) |
 | `supply_v` | number |  | the supply, in volts |
+| `test` | string |  | a gate-level test of this run, <name>/run.N: its activity |
 | `wait` | boolean |  | wait for it (default true) |
 
 ### `power_map`
@@ -2152,7 +2434,7 @@ The voltage drop at every node of a power net, for a map: [x, y, drop] in micron
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
-| `net` | string | yes | VDD or VSS |
+| `net` | string | yes | VDD or VSS; or dynamic, each cell's worst moment between the two |
 | `run` | string | yes | an implementation run: <design>/run.N |
 
 ### `power_report`
@@ -2311,12 +2593,15 @@ A timing or power tab's summary and rows.
 
 ### `timing_analyze`
 
-Static timing of a run's routed design through OpenSTA, in every mode at every corner of its platform (or those named), with its extracted parasitics: per mode and corner (the entries of corners) WNS, TNS, each clock's minimum period and whether it is met; overall the worst of them, and the worst setup and hold paths across them step by step, each saying its mode and corner. A mode is a set of constraints (an SDC file); with none given there is one, func, the run's own. rc derates the extracted resistance and capacitance at a corner. analysis in the result is what was asked, to run it again. Waits and returns it, or with wait false starts it in the background (poll timing_report).
+Static timing of a run's routed design through OpenSTA, in every mode at every corner of its platform (or those named), with its extracted parasitics: per mode and corner (the entries of corners) WNS, TNS, each clock's minimum period and whether it is met; overall the worst of them, and the worst setup and hold paths across them step by step, each saying its mode and corner. A mode is a set of constraints (an SDC file); with none given there is one, func, the run's own. rc derates the extracted resistance and capacitance at a corner, ocv the delays of early and late paths. analysis in the result is what was asked, to run it again. Waits and returns it, or with wait false starts it in the background (poll timing_report).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `corners` | array |  | corner names, as slow, typ, fast (default all the platform has) |
+| `crosstalk` | boolean |  | count what neighbouring wires do: arrivals later (earlier for hold) by the neighbours that can switch against (with) each net at the same time; and, as a screen on the high side, the bump on each quiet net (crosstalk.noise). Needs the extracted parasitics |
 | `modes` | array |  | the modes, as [{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]; sdc left out is the run's own constraints |
+| `noise_limit` | number |  | with crosstalk: the largest bump allowed on a quiet net, as a part of the supply (default 0.5) |
+| `ocv` | object |  | on-chip variation: per corner, what early and late path delays are multiplied by, as {"slow": {"early": 0.95, "late": 1.05}}; the clock path both share is counted once |
 | `paths` | integer |  | how many paths per group (default 20) |
 | `rc` | object |  | per corner, what to multiply the extracted resistance and capacitance by, as {"slow": {"r": 1.15, "c": 1.1}}; a corner not named keeps what was extracted |
 | `run` | string | yes | an implementation run: <design>/run.N |

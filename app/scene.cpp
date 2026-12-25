@@ -165,6 +165,10 @@ QString Scene::load(Session& session, const QString& lib, const QString& cell, c
         const QStringList m = i["master"].toString().split('/');
         items_.push_back(placed(session, m.value(0), m.value(1), m.value(2), pt(i["at"]), i["orient"].toString(),
                                 i["name"].toString(), i["params"].toObject()));
+        if (i.contains("matched")) {
+            Item& it = items_.back();
+            it.geometry.texts.push_back({QPointF(it.box.center().x(), std::max(it.box.top(), it.box.bottom()) + 10), "matched with " + i["matched"].toString(), "lowerCenter", Role::Annotate});
+        }
         if (const QJsonObject* mo = master(session, m.value(0), m.value(1), m.value(2)))
             for (const auto& p : (*mo)["pins"].toArray()) {
                 const QPointF q = pt(p.toObject()["at"]);

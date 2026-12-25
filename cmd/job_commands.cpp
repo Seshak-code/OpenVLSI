@@ -2,6 +2,7 @@
 // and what its tools printed, so this reads those and needs no register of its own.
 #include "cmd/registry.h"
 #include "oadb/oadb.h"
+#include "sim/ade.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -58,14 +59,14 @@ std::vector<Found> runs(const fs::path& ws) {
             ec.clear();
         }
     };
-    for (const char* root : {"implementation", "verification", "testing", "characterization"}) look(ws / root, 1, "run.json");
+    for (const char* root : {"implementation", "verification", "testing", "characterization", "formal", "patterns"}) look(ws / root, 1, "run.json");
     look(ws / "simulation", 3, "history.json");
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.touched > b.touched; });
     return out;
 }
 
 const char* logOf(const std::string& root) {
-    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : "";
+    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : root == "formal" ? "formal.log" : root == "patterns" ? "patterns.log" : "";
 }
 
 double seconds(const QJsonValue& v) {  // a time as the records keep it: seconds since 1970, or ADE's ISO date
@@ -89,7 +90,13 @@ QJsonObject job(const fs::path& ws, const Found& f) {
     if (state == "running" && rec.contains("pid") && !alive(rec["pid"].toInteger())) state = "interrupted";
     const QString kind = rec["kind"].toString();
     out["state"] = state;
-    if (root == "implementation") {
+    if (root == "implementation" && kind == "explore") {
+        out["kind"] = "Exploration";
+        out["name"] = rec["design"].toString() + " on " + rec["platform"].toString();
+        const QJsonArray points = rec["points"].toArray();
+        const int over = int(std::count_if(points.begin(), points.end(), [](const QJsonValue& p) { return p.toObject()["state"] != "pending" && p.toObject()["state"] != "running"; }));
+        out[state == "running" ? "stage" : "result"] = QString::number(over) + " of " + QString::number(points.size()) + " runs";
+    } else if (root == "implementation") {
         out["kind"] = "Implementation";
         out["name"] = rec["design"].toString() + " on " + rec["platform"].toString();
         for (const auto& v : rec["stages"].toArray())
@@ -103,6 +110,17 @@ QJsonObject job(const fs::path& ws, const Found& f) {
         out["kind"] = "Test";
         out["name"] = rec["name"];
         if (rec.contains("passed")) out["result"] = rec["passed"].toBool() ? "passed" : "failed";
+    } else if (root == "formal") {
+        out["kind"] = kind == "equivalence" ? "Equivalence" : "Properties";
+        out["name"] = rec["design"];
+        if (rec.contains("equivalent")) out["result"] = rec["equivalent"].toBool() ? "equivalent" : rec["differ_count"].toInt() ? "differs" : "undecided";
+        if (rec.contains("passed")) out["result"] = rec["passed"].toBool() ? "passed" : "failed";
+        if (state == "running") out["stage"] = rec["stage"];
+    } else if (root == "patterns") {
+        out["kind"] = "Test patterns";
+        out["name"] = rec["flow_run"];
+        if (rec.contains("fault_coverage")) out["result"] = QString("%1 % coverage, %2 patterns").arg(rec["fault_coverage"].toDouble() * 100, 0, 'f', 1).arg(rec["patterns"].toInt());
+        if (state == "running") out["stage"] = rec["stage"];
     } else if (root == "characterization") {
         out["kind"] = "Characterization";
         out["name"] = rec["library"].toString() + "/" + rec["cell"].toString();
@@ -128,9 +146,28 @@ QJsonObject job(const fs::path& ws, const Found& f) {
     return out;
 }
 
+fs::path directory(Context& c, const QString& id) {
+    static const QRegularExpression name("^(implementation|verification|testing|characterization|formal|patterns|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
+    if (!name.match(id).hasMatch() || id.contains("..")) throw std::invalid_argument("a job is named as jobs_list does, not '" + id.toStdString() + "'");
+    const fs::path dir = base(c) / id.toStdString();
+    if (!fs::is_directory(dir)) throw std::invalid_argument("no job " + id.toStdString());
+    return dir;
+}
+
 }  // namespace
 
 void addJobCommands(Registry& r) {
+    r.add({"job_stop", "Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).",
+           object({{"job", param("string", "a job, as jobs_list names it: implementation/gcd/run.1")}}),
+           [](Context& c, const QJsonObject& a) {
+               const fs::path dir = directory(c, a["job"].toString());
+               const QJsonObject j = job(base(c), {dir, dir / (fs::exists(dir / "history.json") ? "history.json" : "run.json"), {}});
+               if (j["state"] != "running") throw std::invalid_argument(a["job"].toString().toStdString() + " is not running (" + j["state"].toString().toStdString() + ")");
+               // ponytail: the cancel flag lives in the process running it; stopping another process's job needs a request on disk
+               if (!c.jobs || !c.jobs->cancel(dir.string())) throw std::invalid_argument(a["job"].toString().toStdString() + " was started by another process, or in the foreground: stop it there");
+               return QJsonValue(QJsonObject{{"job", a["job"]}, {"state", "stopping"}});
+           },
+           true});
     r.add({"jobs_list", "The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what "
                         "it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.",
            object({}, {{"running", param("boolean", "only those running (default false)")}, {"limit", param("integer", "at most this many (default 50)")}}),
@@ -149,11 +186,8 @@ void addJobCommands(Registry& r) {
     r.add({"job_log", "What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.",
            object({{"job", param("string", "a job, as jobs_list names it: implementation/gcd/run.1")}}, {{"from", param("integer", "the offset the last call returned as next")}}),
            [](Context& c, const QJsonObject& a) {
-               static const QRegularExpression name("^(implementation|verification|testing|characterization|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
                const QString id = a["job"].toString();
-               if (!name.match(id).hasMatch() || id.contains("..")) throw std::invalid_argument("a job is named as jobs_list does, not '" + id.toStdString() + "'");
-               const fs::path dir = base(c) / id.toStdString();
-               if (!fs::is_directory(dir)) throw std::invalid_argument("no job " + id.toStdString());
+               const fs::path dir = directory(c, id);
                const std::string log = logOf(id.section('/', 0, 0).toStdString());
                if (log.empty()) throw std::invalid_argument("an ADE run keeps no log of its own: its points do (ade_history_get)");
                std::ifstream f(dir / log, std::ios::binary | std::ios::ate);

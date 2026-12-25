@@ -72,11 +72,21 @@ QJsonObject viewJson(oadb::Library& l, const std::string& cell, const std::strin
     QJsonArray pins, insts, wires, labels, shapes;
     for (const auto& p : l.pins(cell, view))
         pins.append(QJsonObject{{"id", (double)p.id}, {"name", q(p.name)}, {"direction", q(p.direction)}, {"at", json({p.at})[0]}});
+    std::map<QString, QJsonValue> matched;  // by a layout constraint: with whom
+    for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, view, "constraints").value_or("[]"))).array()) {
+        const QJsonArray two = v.toObject()["instances"].toArray();
+        matched[two[0].toString()] = two[1], matched[two[1].toString()] = two[0];
+    }
     for (const auto& i : l.instances(cell, view)) {
         QJsonObject params;
         for (const auto& [k, v] : i.params) params[q(k)] = q(v);
         insts.append(QJsonObject{{"name", q(i.name)}, {"master", q(i.lib + "/" + i.cell + "/" + i.view)}, {"at", json({i.at})[0]},
                                  {"orient", q(i.orient)}, {"params", params}});
+        if (const auto m = matched.find(q(i.name)); m != matched.end()) {
+            QJsonObject o = insts.last().toObject();
+            o["matched"] = m->second;
+            insts.replace(insts.size() - 1, o);
+        }
     }
     for (const auto& w : l.wires(cell, view)) wires.append(QJsonObject{{"id", (double)w.id}, {"points", json(w.points)}});
     for (const auto& b : l.labels(cell, view))
@@ -103,7 +113,7 @@ void addSchematicCommands(Registry& r) {
                return parsed(*v);
            }, true});
 
-    r.add({"view_get", "Returns a schematic's or symbol's objects: pins, instances, wires, labels, shapes.",
+    r.add({"view_get", "Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}}),
            [](Context& c, const QJsonObject& a) { return QJsonValue(viewJson(lib(c, a), s(a, "cell"), s(a, "view"))); }, true});
     r.add({"shape_add", "Adds a drawing shape (line, rect, polygon, ellipse, label) to a symbol or schematic; returns its id.",
@@ -182,6 +192,50 @@ void addSchematicCommands(Registry& r) {
                lib(c, a).setInstanceParams(s(a, "cell"), s(a, "view"), s(a, "instance"), params);
                return a["instance"];
            }});
+    // What the layout must keep, said on the schematic: its view property "constraints", [{type, instances}]
+    const QJsonObject kConstraint = {{"type", "string"}, {"enum", QJsonArray{"matched_pair"}},
+                                     {"description", "matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A"}};
+    const QJsonObject kInstances = {{"type", "array"}, {"description", "the instances' names"}, {"items", QJsonObject{{"type", "string"}}}};
+    const auto constraintsOf = [](oadb::Library& l, const QJsonObject& a) {
+        return QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(s(a, "cell"), s(a, "view"), "constraints").value_or("[]"))).array();
+    };
+    r.add({"constraint_add", "Adds a layout constraint to a schematic's instances; layout_generate draws by it.",
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"type", kConstraint}, {"instances", kInstances}}),
+           [constraintsOf](Context& c, const QJsonObject& a) {
+               auto& l = lib(c, a);
+               QJsonArray names = a["instances"].toArray();
+               if (names.size() != 2 || names[0] == names[1]) throw std::invalid_argument("a matched pair is two instances");
+               std::vector<oadb::Instance> two;
+               for (const auto& n : names)
+                   for (const auto& i : l.instances(s(a, "cell"), s(a, "view"))) if (q(i.name) == n.toString()) two.push_back(i);
+               if (two.size() != 2) throw std::invalid_argument("no instance " + (two.empty() || q(two[0].name) != names[0].toString() ? names[0] : names[1]).toString().toStdString() + " in this schematic");
+               if (two[0].cell != "sg13_lv_nmos" && two[0].cell != "sg13_lv_pmos") throw std::invalid_argument(two[0].name + " is a " + two[0].cell + ": a matched pair is of sg13_lv_nmos or sg13_lv_pmos");
+               if (two[0].cell != two[1].cell || two[0].params != two[1].params) throw std::invalid_argument(two[0].name + " and " + two[1].name + " differ in kind or size: a matched pair is two alike");
+               QJsonArray all = constraintsOf(l, a);
+               for (const auto& v : all)
+                   for (const auto& n : v.toObject()["instances"].toArray())
+                       if (names.contains(n)) throw std::invalid_argument(n.toString().toStdString() + " is already in a matched pair");
+               all.append(QJsonObject{{"type", a["type"]}, {"instances", names}});
+               l.change("match " + two[0].name + " and " + two[1].name, [&] { l.setProp(s(a, "cell"), s(a, "view"), "constraints", QJsonDocument(all).toJson(QJsonDocument::Compact).toStdString()); });
+               return QJsonValue(all);
+           }});
+    r.add({"constraint_delete", "Takes away the layout constraints that name any of these instances; returns those left.",
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"instances", kInstances}}),
+           [constraintsOf](Context& c, const QJsonObject& a) {
+               auto& l = lib(c, a);
+               const QJsonArray before = constraintsOf(l, a), names = a["instances"].toArray();
+               QJsonArray left;
+               for (const auto& v : before) {
+                   bool named = false;
+                   for (const auto& n : v.toObject()["instances"].toArray()) named = named || names.contains(n);
+                   if (!named) left.append(v);
+               }
+               if (left.size() == before.size()) throw std::invalid_argument("no constraint names them");
+               l.change("unmatch", [&] { l.setProp(s(a, "cell"), s(a, "view"), "constraints", QJsonDocument(left).toJson(QJsonDocument::Compact).toStdString()); });
+               return QJsonValue(left);
+           }});
+    r.add({"constraint_list", "A schematic's layout constraints: [{type, instances}].", object({{"library", kLib}, {"cell", kCell}, {"view", kView}}),
+           [constraintsOf](Context& c, const QJsonObject& a) { return QJsonValue(constraintsOf(lib(c, a), a)); }, true});
     r.add({"wire_add", "Draws a wire (a polyline) in a schematic; returns its id.",
            object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"points", kPoints}}),
            [](Context& c, const QJsonObject& a) {

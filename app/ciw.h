@@ -24,7 +24,10 @@ class WaveformViewer;
 class LayoutViewer;
 class NetlistView;
 class Verifier;
+class ExploreView;
 class FlowRunView;
+class FormalView;
+class PatternsView;
 class TestRunView;
 class RtlEditor;
 
@@ -49,6 +52,7 @@ public:
     RtlEditor* rtlEditor(const QString& file, const QString& design);  // opened, and shown, if need be
     SignoffView* signoffView(const QString& run, SignoffView::Kind kind);  // opened, and shown, if need be
     WaveformViewer* viewer(const QString& run) const;  // the open viewer on a run directory, or null
+    WaveformViewer* openViewer(cmd::Context& c, const QString& run);  // that viewer, opened if need be, in front
 
 private:
     void append(const QString& html);
@@ -60,11 +64,13 @@ private:
     LibraryManager* libraryManager_ = nullptr;
     std::map<QString, QPointer<QWidget>> editors_;  // "lib/cell/view": a ViewEditor or an AdeExplorer
     std::map<QString, QPointer<FlowRunView>> flowViews_;
+    std::map<QString, QPointer<ExploreView>> exploreViews_;
+    std::map<QString, QPointer<FormalView>> formalViews_;
+    std::map<QString, QPointer<PatternsView>> patternsViews_;
     std::map<QString, QPointer<TestRunView>> testViews_;
     std::map<QString, QPointer<RtlEditor>> rtlEditors_;
     std::map<QString, QPointer<SignoffView>> signoffViews_;
     std::vector<QPointer<WaveformViewer>> viewers_;  // in the order they were opened (a probe goes to the newest)
-    WaveformViewer* openViewer(cmd::Context& c, const QString& run);
     bool typed_ = false;  // the call in progress came from the input line (reads are echoed only then)
 };
 

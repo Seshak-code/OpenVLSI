@@ -1,0 +1,105 @@
+#pragma once
+// Test patterns for a scan chip (Modus's job): the gate-level netlist as a combinational circuit between its registers, which the scan chain
+// loads and reads; its stuck-at faults; and the patterns that show them. Random patterns first, simulated 64 at a time against every fault
+// left; then, fault by fault, PODEM, which finds a pattern or proves there is none.
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+class QJsonObject;
+
+namespace dft {
+
+// A cell output's function of its inputs, compiled from its truth table to two-way choices
+struct Function {
+    int inputs = 0;
+    std::vector<bool> table;                      // by the inputs' bits, input 0 the lowest
+    struct Choice { int input, low, high; };      // low, high: a choice's index, or -1 for 0 and -2 for 1
+    std::vector<Choice> program;                  // the last is the output; empty: a constant, table[0]
+};
+Function compile(int inputs, const std::function<bool(unsigned)>& value);
+
+struct Gate {
+    std::string instance, cell, pin;  // the output pin; a register's data side is its own gate, pin "next"
+    const Function* function = nullptr;
+    std::vector<int> in;              // nets
+    std::vector<std::string> pins;    // and the input pins they reach
+    int out = -1, level = 0;
+};
+struct Register {
+    std::string instance;
+    int q = -1, next = -1;        // nets: what it holds, what it takes at the clock
+    int scanIn = -1;              // the net at its scan input
+    bool clockRises = true;
+    int resetsTo = -1;            // what its reset (an input in held) leaves; -1: it has none
+};
+struct Circuit {
+    std::vector<std::string> nets;
+    std::vector<Gate> gates;               // in order: a gate after those that drive it
+    std::vector<int> driver;               // net -> gate, -1 none
+    std::vector<std::vector<int>> readers;  // net -> gates
+    std::vector<int> inputs, outputs;      // ports' nets
+    std::map<int, std::string> inputName, outputName;
+    std::vector<Register> registers;
+    std::map<int, bool> held;              // inputs held through every capture: scan enable, resets
+    std::vector<int> unknown;              // nets no pattern sets: a memory's outputs
+    std::vector<int> swallowed;            // and nets a memory reads: what goes in is not seen
+    // The chains: registers from scan input to scan output; inverted[k]: whether register k holds the inverse of what was shifted in, counted
+    // along the chain
+    struct Chain { int in = -1, out = -1; std::vector<int> registers; std::vector<bool> inverted; bool outInverted = false; };
+    std::vector<Chain> chains;
+    int clock = -1, scanEnable = -1;
+    bool scanEnableHigh = true;
+    std::vector<bool> shiftPath;           // gate -> it only carries the clock, the scan enable or the scan data: the chain test covers it
+};
+// From Yosys's JSON of the netlist and the Liberty files of its cells; throws on what is not a full-scan, one-clock design
+Circuit readCircuit(const QJsonObject& yosysJson, const std::string& top, const std::vector<std::string>& liberty, const std::string& clock, const std::string& scanEnable);
+
+struct Fault {
+    int net = -1;               // the net at the site
+    int gate = -1, input = -1;  // a branch: this gate's input alone; -1 the whole net
+    bool stuck = false;
+    enum State : uint8_t { open, detected, chain, untestable, aborted } state = open;
+    int pattern = -1;           // the first pattern that shows it
+};
+std::vector<Fault> faultsOf(const Circuit& c);
+std::string nameOf(const Circuit& c, const Fault& f);
+bool behindMemory(const Circuit& c, const Fault& f);  // a memory's output, which no pattern knows, bears on it, or it ends in a memory's input
+
+struct Pattern {
+    std::vector<int8_t> inputs, state;     // applied: per input port, per register (0, 1)
+    std::vector<int8_t> outputs, capture;  // expected: per output port, per register; -1 unknown
+};
+struct Options {
+    int randomBlocks = 32;     // of 64 patterns; it stops early once a block shows little that is new
+    int backtracks = 200;      // of the search for one fault, before it is given to solve
+    // The faults the search gives up on, as binary AIGER files with one output, true where a pattern shows the fault: an answer for each, with the
+    // values of its inputs when there is a pattern. Without it they stay undecided.
+    struct Answer { enum { yes, no, open } state = open; std::vector<bool> inputs; };
+    std::function<std::vector<Answer>(const std::vector<std::string>& problems)> solve;
+    unsigned seed = 1;
+    const std::atomic<bool>* cancel = nullptr;
+    std::function<void(const std::string&)> say;
+};
+struct Result {
+    std::vector<Pattern> patterns;
+    std::vector<Fault> faults;
+};
+Result generate(const Circuit& c, const Options& o);
+
+// The faults of a circuit that these patterns show, each with its first pattern: what generate's own claims are checked by
+void simulate(const Circuit& c, const std::vector<Pattern>& patterns, std::vector<Fault>& faults, const std::atomic<bool>* cancel = nullptr);
+void expect(const Circuit& c, Pattern& p);  // fills in outputs and capture
+
+// A testbench for the netlist itself, on another simulator: it shifts a pattern of its own through the chains, tests the resets, then shifts every
+// pattern in and its capture out and checks each output. It prints PASS, or FAIL with the number of mismatches after the first ten.
+// Given fault (a whole net's), that net is forced to its stuck value throughout: then it should fail.
+struct Bench {
+    std::string verilog, patterns;  // patterns: for $readmemb, as patterns.mem
+};
+Bench testbench(const Circuit& c, const std::vector<Pattern>& patterns, const std::string& top, const Fault* fault = nullptr);
+
+}  // namespace dft

@@ -368,36 +368,36 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Domain (Cadence) | Here | Missing |
 |---|---|---|
 | Schematic, config views, ERC (Virtuoso) | Editors, hierarchy editor, ERC, CDL and Verilog netlists | Buses, CDF callbacks, behavioral (Verilog-A) views in a config, EDIF/CDL import |
-| ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB; corners, temperature, Monte Carlo, yield, Assembler, Verifier | `sp` (S-parameters), accuracy presets (cx…vx), LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
+| ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB, sp (S, Y, Z and noise figures, a Smith chart); corners, temperature, Monte Carlo, yield, Assembler, Verifier | Accuracy presets (cx…vx), LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
-| Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, resistors, MIM), layout from schematic, flight lines, pad and seal rings, fill | Guard rings, stretch/chop, constraint manager (symmetry, matching), analog router, multi-patterning, in-layout RC/EM |
-| Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) and flip-flops (clock to output, clear and preset, setup, hold, recovery, removal), with leakage, edge energy and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Scan flip-flops and latches, minimum pulse widths, a flip-flop's leakage, CCS, LVF |
+| Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, matched pairs, resistors, MIM), layout from schematic (matched pairs by a constraint on it), flight lines, pad and seal rings, guard rings, chop, fill | Symmetry constraints, larger matched groups (mirrors, two rows), analog router, multi-patterning, in-layout RC/EM |
+| Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
 | Xcelium | Icarus with SDF | SystemVerilog/UVM, coverage, X-propagation, UPF power-aware simulation |
-| Jasper, Conformal | — | Property checking (BMC, k-induction, PDR), equivalence (RTL to netlist), CDC/RDC |
+| Jasper, Conformal | `formal_prove`: assert and cover statements proven by reachability (ABC's PDR) or broken with a waveform, vacuous ones told apart; `formal_equivalence`: a routed netlist against its RTL, registers matched and cut, recoded state machines followed from reset, macros by their pins (RV32I, 1,104 points, 2 s) | SystemVerilog sequences, several clocks, CDC/RDC |
 | Verisium, SimVision | Waveforms, cross-probe | Driver/load tracing, schematic from RTL |
 | Palladium, Protium | — | Out of scope: emulation hardware |
-| Genus, Joules | Yosys through ORFS, any ORFS setting; OpenSTA power at every stage | Clock gating and retiming knobs, power from activity (VCD/SAIF) |
-| Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring | Interactive floorplan and power planning, ECO |
-| Modus | — | Scan insertion, ATPG, BIST |
-| Tempus | OpenSTA at every corner and mode, RC derates | OCV/AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
-| Voltus | Static IR | Dynamic IR, EM limits, package models |
+| Genus, Joules | Yosys through ORFS, any ORFS setting; power at every stage, and a routed design's with a gate-level test's activity at its clock (`power_analyze`) | Clock gating and retiming knobs |
+| Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring; hierarchy (a run built as a block, placed whole by others, through timing, LVS, proof and simulation) | Interactive floorplan and power planning, ECO |
+| Modus | Scan chains (`flow_run`'s `scan_chains`, OpenROAD's); stuck-at patterns (`dft_patterns`): random, PODEM, then SAT, every fault shown or proven untestable; chain and reset tests; checked on the routed netlist in Icarus, faults forced (gcd 98.7 %, 81 patterns; RV32I 20,534 faults in 5 s) | Transition and bridging faults, compression, memory BIST, STIL, chains ordered by place |
+| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once); crosstalk (`crosstalk`: delays with the neighbours that can switch together, within 4 % of the transistors' on extracted wires; bumps on quiet nets, a screen on the high side); paths through macros and of half a cycle | AOCV/POCV, path-based analysis, timing ECO |
+| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts; the drop over time (`power_analyze` with `dynamic`): each cell drawing its current as a gate-level test says it switched, over the busiest cycle, both rails and the cells' own capacitance in TreeSPICE | Signal nets' electromigration, package models, on-chip inductance |
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
 | Integrity 3D-IC, Clarity, Celsius, Sigrity | — | Out of scope for now: multi-die, field solvers, thermal |
-| Cerebrus | — | Settings sweeps of `flow_run` in parallel, PPA compared (ORFS ships autotuner settings per design) |
-| Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each); every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | Menus added by scripts, OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
+| Cerebrus | `flow_explore`: a run at every combination of settings, several at once; frequency, die area, energy, DRC and LVS side by side, the front of the best trades | A search that chooses its next points from the last ones (this is a grid) |
+| Platform | One database, every control a command, MCP, Python client; Tcl and Python consoles (every command in each), menu items of one's own from a script; every job's live output in one place (`jobs_list`, `job_log`, the Jobs tab); GDS, LEF/DEF, Liberty, SDC, SPEF, SPICE/CDL, Verilog, Verilog-A (OSDI) | OASIS, DSPF, UPF, Spectre syntax; job farms (LSF, Slurm) |
 | PDKs | IHP SG13G2 (cells, IO, SRAM), ASAP7, ASAP5, SkyWater 130 (sky130hd) | Foundry PDKs (licensed; encrypted models cannot be read) |
 
 **Order** (what a designer meets first, and what TreeSPICE makes ours):
 1. SkyWater 130 through testing (its SPICE models need the owner's download).
-2. Tcl and Python consoles (done 2026-11-21); menus and forms added by a script.
+2. Tcl and Python consoles (done 2026-11-21); menu items added by a script (`menu_item_set`, done 2026-12-24).
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
-4. Formal and equivalence (open tools: SymbiYosys, eqy; a download to ask for).
-5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side.
-6. `sp` and accuracy presets in TreeSPICE.
-7. Layout: guard rings, stretch and chop, symmetry and matching constraints.
-8. DFT: scan insertion (OpenROAD) and ATPG.
-9. Sign-off depth: OCV derates, SI, dynamic IR.
+4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
+5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
+6. `sp` in TreeSPICE (done 2026-12-24); accuracy presets.
+7. Layout: guard rings, chop and matched pairs (done 2026-12-24); symmetry, mirrors.
+8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
+9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk, dynamic IR (done 2026-12-24).
 
 ## What runs today, tool by tool (2026-11-05)
 

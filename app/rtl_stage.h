@@ -28,6 +28,7 @@ public:
     bool save();                    // false with why in status()
     QJsonObject lint();             // rtl_lint on the design, or on this file
     QString status() const;
+    void say(const QString& text);  // in the status line
     int diagnosticCount() const;
     void goToLine(int line);
     int currentLine() const;
@@ -35,6 +36,7 @@ public:
 signals:
     void implementRequested(const QString& design);
     void simulateRequested(const QString& design);
+    void proveRequested(const QString& design);
 
 private:
     Session& session_;

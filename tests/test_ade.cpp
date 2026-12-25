@@ -381,6 +381,10 @@ int main() {
         check(has(error("ade_setup_set", with(sv, {{"setup", QJsonObject{{"tests", QJsonArray{QJsonObject{{"name", "t"}, {"design", "sims/loop2/schematic"},
                   {"analyses", QJsonArray{QJsonObject{{"type", "stb"}, {"sweep", "dec"}, {"points", "10"}, {"start", "1"}, {"stop", "1g"}}}}}}}}}})), "stb needs probe"),
               "an stb without its probe is refused");
+        const auto sp = [&](const QJsonObject& more) { return with(sv, {{"setup", QJsonObject{{"tests", QJsonArray{QJsonObject{{"name", "t"}, {"design", "sims/loop2/schematic"},
+                  {"analyses", QJsonArray{with({{"type", "sp"}, {"sweep", "dec"}, {"points", "10"}, {"start", "1"}, {"stop", "1g"}}, more)}}}}}}}}); };
+        must("ade_setup_set", sp({{"noise", "1"}}));
+        check(has(error("ade_setup_set", sp({{"probe", "V1"}})), "probe"), "sp takes a sweep and noise, nothing else");
     }
 
     // ── pss: a 1 MHz sine into RC = 1 us, its first harmonic against H = 1/(1 + jwRC) ──

@@ -26,6 +26,9 @@ a ring oscillator's frequency over each PDK's corners in ADE, against ngspice ru
 HB, over three corners: the driven follower's harmonics against its PSS (one tone); the passive mixer's LO and a 1 mV RF
 tone as two tones, its 10 MHz IF against PAC's conversion of the same tone (the frequency map against the conversion
 matrix about the LO's PSS).
+
+S parameters: a common-source SG13G2 stage between two analogLib ports, its S, Y and noise figures over three corners
+against ngspice's .sp of the same netlist, and its S21 against the voltages an ordinary AC run gives.
 Exit 0 when every check passes.
 """
 import argparse, cmath, math, os, re, shutil, subprocess, sys, tempfile
@@ -125,6 +128,58 @@ def mixer_bench(m):
              ("CL", "analogLib", "cap", {"PLUS": "if", "MINUS": "gnd!"}, {"c": "1p"})]
     for k, (name, lib, master, nets, params) in enumerate(parts):
         m1.place(m, "design", "tb_mix", name, lib, master, 600 * k, 0, nets, params)
+
+
+def sp_bench(m):
+    """A common-source NMOS with a source inductor between two 50 ohm ports, biased through them"""
+    c = "tb_lna"
+    m("cell_create", library="design", cell=c)
+    m("view_create", library="design", cell=c, view="schematic", type="schematic")
+    m1.place(m, "design", c, "P1", "analogLib", "port", -1500, 0, {"PLUS": "in", "MINUS": "gnd!"}, {"num": "1", "vdc": "0.6", "acm": "1"})
+    m1.place(m, "design", c, "P2", "analogLib", "port", 1500, 0, {"PLUS": "out", "MINUS": "gnd!"}, {"num": "2", "vdc": "1.2"})
+    m1.place(m, "design", c, "M1", "sg13g2", "sg13_lv_nmos", 0, 0, {"D": "out", "G": "in", "S": "s", "B": "gnd!"}, {"w": "40u", "l": "0.13u", "ng": "10"})
+    m1.place(m, "design", c, "LS", "analogLib", "ind", 0, -600, {"PLUS": "s", "MINUS": "gnd!"}, {"l": "100p"})
+
+
+def sp_step(m, lv, osdi_copy, exe):
+    print("9. S parameters: a common-source stage between two ports, over three corners, against ngspice's .sp")
+    sp_bench(m)
+    check(m("schematic_check", library="design", cell="tb_lna", view="schematic")["ok"], "the bench of analogLib ports checks clean")
+    m("cell_create", library="design", cell="spbench")
+    m("view_create", library="design", cell="spbench", view="ade", type="maestro")
+    view = dict(library="design", cell="spbench", view="ade")
+    sweep = {"sweep": "dec", "points": "5", "start": "100meg", "stop": "100g"}
+    m("ade_setup_set", setup={
+        "tests": [{"name": "sp", "design": "design/tb_lna/schematic", "analyses": [dict({"type": "sp", "noise": "1"}, **sweep)]},
+                  {"name": "ac", "design": "design/tb_lna/schematic", "analyses": [dict({"type": "ac"}, **sweep)]}],
+        "temperature": "16.85",  # the noise figure's 290 K: ngspice reckons it from the circuit's temperature
+        "corners": [{"name": c, "models": [{"file": lv, "section": "mos_" + c}]} for c in ("ss", "ff")],
+        "outputs": [{"name": "s21", "test": "sp", "expression": "dB20(value(SP(2, 1), 10g))"},
+                    {"name": "nf", "test": "sp", "expression": "value(SPN(nf), 10g)"}]}, **view)
+    h = m("ade_run", **view)
+    pts = h["points"]
+    check(h["status"] == "done" and len(pts) == 6 and all(p["status"] == "done" for p in pts),
+          f"{len(pts)} points ran" + "".join(f"; {p['test']} {p['corner']}: {p.get('error', '')}" for p in pts if p["status"] != "done"))
+    dirs = {}
+    for p in pts: dirs.setdefault(p["corner"], {})[p["test"]] = p["dir"]
+    what = [f"{k}P({i}, {j})" for k in "SY" for i in (1, 2) for j in (1, 2)] + ["SPN(sopt)"]
+    worst, worst_n, worst_a = (0, None), (0, None), 0
+    for corner, d in dirs.items():
+        ng = m1.ngspice(d["sp"], osdi_copy, exe)
+        for w in what:
+            (_, a_), (_, b_) = wave(m, d["sp"], w), wave(m, ng, w)
+            e = max(abs(x - y) for x, y in zip(a_, b_)) / max(abs(y) for y in b_) if len(a_) == len(b_) else 9
+            if e >= worst[0]: worst = (e, f"{w}, {corner}")
+        for w in ("SPN(nf)", "SPN(nfmin)"):
+            e = max(abs(x - y) for x, y in zip(wave(m, d["sp"], w)[1], wave(m, ng, w)[1]))
+            if e >= worst_n[0]: worst_n = (e, f"{w}, {corner}")
+        _, s21 = wave(m, d["sp"], "SP(2, 1)")
+        _, out = wave(m, d["ac"], "2 * VF(out)")  # port 1's source at 1 V, both ports 50 ohm
+        worst_a = max(worst_a, max(abs(x - y) for x, y in zip(s21, out)) / max(map(abs, s21)))
+    out = [f"{p['corner']} S21 {p['outputs']['s21']['value']:.2f} dB, NF {p['outputs']['nf']['value']:.2f} dB" for p in pts if p["test"] == "sp"]
+    check(worst[0] <= 1e-3, f"S, Y and the best source's reflection match ngspice at every frequency (worst {worst[0]:.1e} of the largest, {worst[1]})")
+    check(worst_n[0] <= 0.01, f"NF and NFmin match ngspice's (worst {worst_n[0]:.4f} dB, {worst_n[1]}); at 10 GHz: {'; '.join(out)}")
+    check(worst_a <= 1e-9, f"S21 is twice the output an AC run gives ({worst_a:.1e})")
 
 
 def follower_bench(m):
@@ -566,6 +621,7 @@ def main():
     check(worst_h[0] <= 1e-3, f"HB's harmonics 0 .. 5 of the follower (16 harmonics) match its PSS to {worst_h[0]:.2e} of the first ({worst_h[1]} at worst)")
     check(worst_c[0] <= 2e-3, f"two-tone HB's 10 MHz IF matches PAC's conversion of the 1 mV RF to {worst_c[0]:.2e} ({worst_c[1]} at worst; "
                               f"{min(gains):.3f} .. {max(gains):.3f} dB)")
+    sp_step(m, lv, osdi_copy, a.ngspice)
     m.close()
     failed = [w for ok, w in m1.CHECKS if not ok]
     print(f"\n{'PASSED' if not failed else 'FAILED'}: {len(m1.CHECKS) - len(failed)} of {len(m1.CHECKS)} checks")

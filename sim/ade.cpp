@@ -69,6 +69,7 @@ const std::map<std::string, Fields> kAnalyses = {
     {"sens", {{"output"}, {}}},
     {"pz", {{"in1", "in2", "out1", "out2", "transfer", "kind"}, {}}},
     {"stb", {{"sweep", "points", "start", "stop", "probe"}, {}}},
+    {"sp", {{"sweep", "points", "start", "stop"}, {"noise"}}},  // noise 1: the noise figure of two ports
     {"pss", {{"fund", "tstab", "oscnode", "points", "harms"}, {"maxiter"}}},  // oscnode 0: driven at fund
     {"pac", {{"sweep", "points", "start", "stop", "sidebands"}, {}}},
     {"pnoise", {{"output", "sweep", "points", "start", "stop", "sidebands"}, {"relharm"}}},
@@ -108,7 +109,7 @@ std::string hbCard(const QJsonObject& a, const std::string& where) {
 std::string card(const QJsonObject& a, const std::string& where) {
     const std::string type = s(a["type"]);
     const auto f = kAnalyses.find(type);
-    if (f == kAnalyses.end()) bad(where, "type '" + type + "' is not op, dc, ac, tran, noise, tf, sens, pz, stb, pss, pac, pnoise or hb");
+    if (f == kAnalyses.end()) bad(where, "type '" + type + "' is not op, dc, ac, tran, noise, tf, sens, pz, stb, sp, pss, pac, pnoise or hb");
     if (type == "hb") return hbCard(a, where);
     Strings all = {"type"};
     all.insert(all.end(), f->second.required.begin(), f->second.required.end());

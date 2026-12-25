@@ -40,6 +40,19 @@ VerifyPanel::VerifyPanel(Session& session, Actions actions, QWidget* parent) : Q
     row->addWidget(lvs);
     row->addWidget(extract);
     layout->addLayout(row);
+    auto* formal = new QHBoxLayout();
+    formal->setSpacing(0);
+    auto* prove = new QPushButton("Prove Properties…", this);
+    prove->setToolTip("The assert statements in a design's RTL, proven for every input or broken with a waveform");
+    prove->setProperty("api", "formal_prove");
+    auto* equal = new QPushButton("Check Equivalence…", this);
+    equal->setToolTip("A netlist against its RTL, for every input");
+    equal->setProperty("api", "formal_equivalence");
+    connect(prove, &QPushButton::clicked, this, [this] { if (actions_.form) actions_.form("formal_prove"); });
+    connect(equal, &QPushButton::clicked, this, [this] { if (actions_.form) actions_.form("formal_equivalence"); });
+    formal->addWidget(prove);
+    formal->addWidget(equal);
+    layout->addLayout(formal);
     tree_ = new QTreeWidget(this);
     tree_->setHeaderHidden(true);
     tree_->setAccessibleName("Verification runs");
@@ -103,6 +116,21 @@ void VerifyPanel::refresh() {
         item->setForeground(0, colour);
         if (run == keep) tree_->setCurrentItem(item);
     }
+    for (const auto& v : session_.call("formal_list").value.toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString run = o["run"].toString(), group = o["design"].toString() + " RTL", state = o["state"].toString();
+        auto [it, fresh] = groups.try_emplace(group, nullptr);
+        if (fresh) {
+            it->second = new QTreeWidgetItem(tree_, {group});
+            it->second->setExpanded(true);
+        }
+        const bool good = o["equivalent"].toBool() || o["passed"].toBool();
+        const QString result = state != "done" ? state : o["kind"] == "equivalence" ? (good ? "equivalent" : "not proven equivalent") : good ? "all hold" : "not all hold";
+        auto* item = new QTreeWidgetItem(it->second, {run.section('/', 1) + "  " + result});
+        item->setData(0, Qt::UserRole, run);
+        item->setForeground(0, state == "running" ? t.via : good ? t.pass : t.fail);
+        if (run == keep) tree_->setCurrentItem(item);
+    }
 }
 
 bool VerifyPanel::extract(const QString& run) {
@@ -122,6 +150,11 @@ bool VerifyPanel::extract(const QString& run) {
 }
 
 bool VerifyPanel::open(const QString& run) {
+    if (run.contains("/equivalence.") || run.contains("/properties.")) {
+        const cmd::Result r = session_.call("formal_view", {{"run", run}});
+        details_->setText(r.ok ? r.value.toString() : r.error);
+        return r.ok;
+    }
     const cmd::Result st = session_.call("verify_status", {{"run", run}});
     if (!st.ok) {
         details_->setText(st.error);

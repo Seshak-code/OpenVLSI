@@ -54,7 +54,7 @@ class Client:
             raise OpenVlsiError(reply["error"]["message"])
         return reply["result"]
 
-    def call(self, command, **arguments):
+    def call(self, command, /, **arguments):
         result = self._rpc("tools/call", {"name": command, "arguments": arguments})
         text = result["content"][0]["text"]
         if result.get("isError"):

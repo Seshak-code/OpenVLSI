@@ -308,6 +308,32 @@ int main() {
         check(call("flow_list", {{"design", "other"}}).value.toArray().isEmpty() && call("flow_list", {{"design", "d"}}).value.toArray().size() == 4, "flow_list by design");
     }
 
+    // ── an exploration: every combination a run, each failing on its own (this tool leaves no reports) ──
+    {
+        QJsonObject sweep = good;
+        sweep["wait"] = true;
+        sweep["parallel"] = 2;
+        const auto refused = [&](const QJsonObject& s) { QJsonObject a = sweep; a["sweep"] = s; return !call("flow_explore", a).ok; };
+        QJsonArray many;
+        for (int k = 1; k <= 65; ++k) many.append(k);
+        check(refused({}) && refused({{"clock_period_ns", QJsonArray{}}}) && refused({{"clock_period_ns", QJsonArray{"fast"}}}) && refused({{"foo", QJsonArray{1}}}) &&
+                  refused({{"clock_period_ns", QJsonArray{2, -1}}}) && refused({{"clock_period_ns", many}}) && !fs::exists(dir / "implementation/d/explore.1"),
+              "flow_explore checks every point before it starts any");
+        sweep["sweep"] = QJsonObject{{"clock_period_ns", QJsonArray{2, 3}}, {"PLACE_DENSITY", QJsonArray{0.5, 0.6}}};
+        const cmd::Result done = call("flow_explore", sweep);
+        const QJsonObject rep = done.value.toObject();
+        std::set<QString> runs;
+        bool all = rep["points"].toArray().size() == 4;
+        for (const auto& p : rep["points"].toArray()) {
+            runs.insert(p.toObject()["run"].toString());
+            all = all && p.toObject()["state"] == "failed" && !p.toObject()["passes"].toBool();
+        }
+        check(done.ok && all && runs.size() == 4 && rep["state"] == "done" && rep["best"].toObject().isEmpty(), "four points are four runs; none passed, so none is best: " + done.error.toStdString());
+        const QJsonObject first = call("flow_status", {{"run", rep["points"].toArray()[0].toObject()["run"]}}).value.toObject();
+        check(first["clock_period_ns"].toDouble() == 2 && first["settings"].toObject()["PLACE_DENSITY"].toDouble() == 0.5, "each run has its point's values");
+        check(call("flow_explore_list", {}).value.toArray().at(0).toObject()["points"] == 4 && !call("flow_explore_report", {{"explore", "d/explore.7"}}).ok, "flow_explore_list; a missing one is refused");
+    }
+
     // ── runs outlive the session that ran them, and a session's end stops its own ──
     {
         std::ofstream(dir / "sleep") << "";

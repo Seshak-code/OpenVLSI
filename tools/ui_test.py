@@ -404,6 +404,152 @@ def run(ov, hands, gpu, work):
     for title in ("Python", "Tcl"):
         hands.press("tab_close", text=title)
 
+    print("S parameters on a Smith chart", flush=True)
+    for name, spice in (("prt", {"prefix": "V", "template": "[|P] [|N] portnum 1"}), ("load", {"prefix": "R", "template": "[|P] [|N] 50"})):
+        ov.cell_create(library="d", cell=name)
+        ov.view_create(**part(name, "symbol"), type="symbol")
+        for pin, y in (("P", 100), ("N", -100)):
+            ov.pin_add(**part(name, "symbol"), name=pin, direction="inputOutput", x=0, y=y)
+        ov.cell_prop_set(library="d", cell=name, key="spice", value=spice)
+    ov.cell_create(library="d", cell="match")
+    ov.view_create(**part("match"), type="schematic")
+    for name, master, x in (("P1", "prt", 0), ("R1", "load", 500)):
+        ov.instance_add(**part("match"), master_library="d", master_cell=master, name=name, x=x, y=0)
+        for net, y in (("in", 100), ("gnd!", -100)):
+            ov.label_add(**part("match"), name=net, x=x, y=y)
+    srun = ov.simulate(**part("match"), cards=[".sp dec 5 1meg 1g"])["run"]
+    ov.waveform_add(run=srun, expression="SP(1, 1)")
+    hands.press("button", text="Smith Chart")
+    check(ov.waveform_state(run=srun)["smith"], "Smith Chart, pressed on the viewer's toolbar, turns the plot into one")
+    hands.press("plot")
+    row = ov.waveform_state(run=srun)["readout"][1]
+    check(row[0] == "SP(1, 1)" and row[1].endswith("z = 1"), f"a click at its centre reads a matched load: {row}")
+    hands.press("button", text="Smith Chart")
+    ov.waveform_cursor(run=srun, cursor="B", x=1e8)
+    now = ov.waveform_state(run=srun)
+    check(not now["smith"] and now["readout"][0][2] == "100M", f"pressed again, back to its frequency; waveform_cursor places B: {now['readout'][0]}")
+    hands.press("tab_close", text=ov.ui_state()["active_title"])
+
+    print("Menu items of one's own", flush=True)
+    ov.menu_item_set(menu="My Tools", text="Describe this cell", command="console_eval", arguments={"language": "tcl", "code": "puts {cell {cell} of {library}}"})
+    ov.menu_item_set(menu="My Tools", text="New cell here", command="cell_create", arguments={"library": "{library}"}, key="Ctrl+Alt+9")
+    check("My Tools" in ov.ui_state()["menus"] and os.path.isfile(os.path.join(work, "openvlsi.menus.json")), f"a script adds a menu, kept beside the workspace: {ov.ui_state()['menus']}")
+    ov.editor_open(**part("div"))
+    hands.menu("My Tools", "Describe this cell")
+    hands.settle()
+    check("cell div of d" in ov.ui_locate(kind="field", text="Tcl output").get("text", ""), f"its item, clicked, runs its script on the open cellview: {ov.ui_locate(kind='field', text='Tcl output').get('text', '')[-60:]!r}")
+    hands.press("tab", text="div schematic")
+    hands.menu("My Tools", "New cell here")
+    check(ov.ui_state()["modal"] == "cell_create", f"one whose command needs more opens its form: {ov.ui_state()['modal']!r}")
+    hands.press("field", text="cell")
+    hands.type("fromMenu")
+    hands.press("button", text="Run")
+    check("fromMenu" in ov.cell_list(library="d"), "filled and run, it does it")
+    for item, why in (({"command": "no_such"}, "no command"), ({"command": "cell_create", "arguments": {"colour": 1}}, "takes no 'colour'"), ({"command": "cell_create", "key": "Ctrl+Alt+9"}, "New cell here's")):
+        try:
+            ov.menu_item_set(menu="My Tools", text="Bad", **item)
+            said = ""
+        except Exception as e:  # noqa: BLE001
+            said = str(e)
+        check(why in said, f"an item that could not work is refused: {said!r}")
+    ov.menu_item_remove(menu="My Tools", text="New cell here")
+    ov.menu_item_remove(menu="My Tools", text="Describe this cell")
+    check("My Tools" not in ov.ui_state()["menus"] and ov.menu_items() == [], "taken out, the menu goes with the last of them")
+    for title in [t for t in ov.ui_state()["tabs"] if t in ("Tcl", "div schematic")]:
+        hands.press("tab_close", text=title)
+
+    print("A matched pair, by hand", flush=True)
+    ov.library_create(library="sg13g2", path="fakepdk.oalib")  # the PDK's transistor by name: enough to say two are matched
+    ov.cell_create(library="sg13g2", cell="sg13_lv_nmos")
+    ov.view_create(library="sg13g2", cell="sg13_lv_nmos", view="symbol", type="symbol")
+    ov.shape_add(library="sg13g2", cell="sg13_lv_nmos", view="symbol", kind="rect", layer="device", points=[[-50, -50], [50, 50]])
+    ov.cell_create(library="d", cell="dp")
+    dp = part("dp")
+    ov.view_create(**dp, type="schematic")
+    for name, x in (("M1", 0), ("M2", 400)):
+        ov.instance_add(**dp, master_library="sg13g2", master_cell="sg13_lv_nmos", name=name, x=x, y=0)
+    ov.editor_open(**dp)
+    ov.editor_fit(**dp)
+    hands.click(*hands.at("editor_point", x=0, y=0))
+    hands.click(*hands.at("editor_point", x=400, y=0), modifiers=["shift"])
+    hands.key("Shift+M")
+    check([c["instances"] for c in ov.constraint_list(**dp)] == [["M1", "M2"]], f"two transistors clicked, Shift+M matches them: {ov.constraint_list(**dp)}, {ov.editor_state(**dp)}")
+    hands.menu("Edit", "Unmatch")
+    check(ov.constraint_list(**dp) == [], "Edit > Unmatch takes it back")
+    hands.press("tab_close", text="dp schematic")
+
+    print("A guard ring, a chop, and a proof, by hand", flush=True)
+    ov.cell_create(library="d", cell="ringed")
+    r = dict(library="d", cell="ringed", view="layout")
+    ov.view_create(**r, type="layout")
+    ov.layout_shape_add(**r, layer="Metal2", kind="rect", points=[[2000, 4000], [8000, 5000]])
+    ov.editor_open(**r)
+    ov.layout_view_window(**r, x0=0, y0=0, x1=10, y1=10)
+    objects = lambda: ov.layout_objects_get(**r)  # noqa: E731
+    hands.key("Shift+G")
+    check(ov.ui_state()["modal"] == "" and "select" in ov.layout_view_state(**r)["status"], f"Shift+G with nothing chosen says what to do: {ov.layout_view_state(**r)['status']!r}")
+    hands.click(*hands.at("layout_point", x=5000, y=4500))
+    hands.key("Shift+S")
+    check(ov.ui_state()["modal"] == "layout_chop", f"Shift+S with a rectangle chosen opens Chop's form: {ov.ui_state()['modal']!r}")
+    hands.press("field", text="window")
+    hands.type("[4000, 3000, 5000, 6000]")
+    hands.press("button", text="Run")
+    left = sorted(box(s) for s in objects()["shapes"])
+    check(left == [(2000, 4000, 4000, 5000), (5000, 4000, 8000, 5000)], f"its window typed and Run pressed, the rectangle is in two: {left}")
+    hands.click(*hands.at("layout_point", x=3000, y=4500))
+    hands.menu("Create", "Guard Ring…")
+    check(ov.ui_state()["modal"] == "layout_guard_ring", f"Create > Guard Ring… opens its form: {ov.ui_state()['modal']!r}")
+    hands.press("button", text="Run")
+    rings = [i["cell"] for i in objects()["instances"]]
+    check(ov.ui_state()["modal"] == "" and len(rings) == 1 and rings[0].startswith("guard_ptap_"), f"Run draws the ring around it: {rings}")
+    hands.key("u")
+    check(objects()["instances"] == [], "U takes it away")
+
+    if any(x["name"] == "yosys" and x["found"] for x in ov.flow_tools()):
+        proof = os.path.join(work, "proof.v")
+        with open(proof, "w") as f:
+            f.write("module proof(input clk, input rst, output reg [3:0] n);\n  always @(posedge clk) if (rst) n <= 0; else if (n < 9) n <= n + 1;\n`ifdef FORMAL\n  always @(posedge clk) begin\n"
+                    "    holds: assert (n < 10);\n    breaks: assert (n < 7);\n  end\n`endif\nendmodule\n")
+        ov.rtl_design_set(design="proof", verilog=[proof], top="proof")
+        hands.press("rail", text="rtl")
+        hands.double(*hands.at("tree_item", text="proof.v"))
+        hands.press("button", text="Prove")
+        for _ in range(200):
+            done = [x for x in ov.formal_list() if x["design"] == "proof" and x["state"] != "running"]
+            if done:
+                break
+            time.sleep(0.1)
+        time.sleep(1.5)  # the tab looks once a second
+        verdict = ov.formal_view(run="proof/properties.1")
+        check(ov.ui_state()["active_title"] == "proof properties.1" and verdict == "1 of 2 hold", f"Prove, pressed in the source's tab, opens the proof: {ov.ui_state()['active_title']!r}, {verdict!r}")
+        hands.press("button", text="Show Source")
+        check(ov.ui_state()["active_title"] == "proof.v" and ov.rtl_view_state(file=proof)["line"] == 6, f"and Show Source goes to the assertion that breaks: line {ov.rtl_view_state(file=proof)['line']}")
+        hands.press("rail", text="verify")
+        hands.press("button", text="Prove Properties…")
+        check(ov.ui_state()["modal"] == "formal_prove", f"the Verify stage has a form for it too: {ov.ui_state()['modal']!r}")
+        hands.press("button", text="Cancel")
+        hands.press("rail", text="implement")
+        hands.press("button", text="New run…")
+        for name, text in (("Design", "x1"), ("Top module", "proof"), ("Source path", proof)):
+            hands.press("field", text=name)
+            hands.key("Ctrl+A")
+            hands.type(text)
+        hands.key("Return")
+        hands.press("field", text="Explore")
+        hands.type("PLACE_DENSITY")
+        hands.press("button", text="Run")
+        check("Explore is NAME=value" in ov.ui_locate(kind="field", text="Error").get("text", "") and ov.flow_explore_list() == [], "New run's Explore field says how to write a sweep, and starts nothing it cannot read")
+        hands.press("field", text="Explore")
+        hands.key("Ctrl+A")
+        hands.key("Backspace")
+        hands.press("field", text="Blocks")
+        hands.type("x1/run.9")
+        hands.press("button", text="Run")
+        check("no implementation run 'x1/run.9'" in ov.ui_locate(kind="field", text="Error").get("text", "") and ov.flow_list() == [], f"and its Blocks field refuses a run that is not there: {ov.ui_locate(kind='field', text='Error').get('text', '')!r}")
+        hands.press("button", text="Cancel")
+        for title in ("proof properties.1", "proof.v"):
+            hands.press("tab_close", text=title)
+
     print("Jobs", flush=True)
     # a job of another process (this one), as a script's or an agent's is: its directory, its record, its growing log
     job = os.path.join(work, "testing", "watched", "run.1")

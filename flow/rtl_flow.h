@@ -50,6 +50,14 @@ struct Platform {
     std::vector<SpiceCorner> spiceCorners;  // test_spice's corners; none: the device library's typical models at supplyVolts
     // text replaced in a copy of the DRC deck, for switches it sets in its text rather than reading from -rd
     std::vector<std::pair<std::string, std::string>> drcEdits;
+    // Hierarchy: a run built as a block keeps its wires at or below blockTop and its power grid and fill off the chip's own top metals (chipMetals),
+    // so that another run can cross it with its grid. blockTop "": no recipe for this platform yet
+    std::string blockTop, blockGrid;          // ORFS's MAX_ROUTING_LAYER, and the block's power grid (Tcl)
+    std::string gridOverBlocks, seatBlocks;   // the parent's: what connects its grid to BLOCKS' (their cells), and what cuts its rows around them (Tcl)
+    std::vector<std::string> chipMetals;
+    // What a cell puts between its supplies, fF a um2 of its transistors' gates: an ordinary cell, and one made for it (decap). 0: not known
+    double cellCapacitance = 0, decapCapacitance = 0;
+    double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
 };
 
 const std::vector<Platform>& platforms();
@@ -60,7 +68,20 @@ std::string knownPlatforms();                           // their names, comma se
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file);
 // The DRC deck to run: the platform's, or a copy in dir with its drcEdits made (throws when one no longer matches)
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir);
+// An LVS deck's text with the top cell's pins held to the schematic's by name, before it compares. The PDKs' decks compare shape alone, so a
+// differential pair with its two inputs traded matches them. A label on two separate layout nets is left to the deck. Throws when the deck has no compare.
+std::string pinsByName(std::string deck);
 std::vector<std::string> missingFiles(const Platform& p, const std::string& flowDir);  // what a flow run needs and is not there
+
+// A finished run built as a block, as another run places it: its top module and its results directory, which holds its outline
+// (<cell>.lef), its timing at each corner (<cell>_<corner>.lib), its layout, its netlists
+struct Block { std::string cell, results; };
+// What a finished run placed besides standard cells, from the list the flow left in its results
+struct Macros {
+    std::vector<Block> blocks;
+    std::vector<std::string> liberty;  // each macro's, at the corner asked for ("": the flow's own); its file for that corner where there is one
+};
+Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner = {});
 
 }  // namespace flow
 
@@ -89,6 +110,10 @@ struct RtlFlowConfig {
     double coreUtilization = 40.0;   // percent; leaves room for fill and routing
     std::string platform = "ihp-sg13g2";
     std::string workDir;             // ORFS WORK_HOME; must not contain spaces (make)
+    bool block = false;              // to be placed inside another run: Platform::blockTop
+    std::vector<flow::Block> blocks;  // the finished runs it places
+    int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
+    int threads = 0;                 // for its tools; 0: all but two of the machine's
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };
 

@@ -262,7 +262,7 @@ private:
         while (i_ < s_.size() && (std::isalnum((unsigned char)s_[i_]) || s_[i_] == '_')) ++i_;
         const std::string name = s_.substr(start, i_ - start);
         expect('(');
-        static const std::set<std::string> access = {"VT", "VF", "VDC", "VOP", "IT", "IF", "IDC", "IOP", "VN", "VNTOT", "STB", "VPSS", "IPSS", "VH", "IH", "VPAC", "IPAC", "VPN", "VHB", "IHB", "VHBT", "IHBT"};
+        static const std::set<std::string> access = {"VT", "VF", "VDC", "VOP", "IT", "IF", "IDC", "IOP", "VN", "VNTOT", "STB", "SP", "YP", "ZP", "SPN", "VPSS", "IPSS", "VH", "IH", "VPAC", "IPAC", "VPN", "VHB", "IHB", "VHBT", "IHBT"};
         if (access.count(name)) {  // its argument is a name, taken as written
             const size_t e = s_.find(')', i_);
             if (e == std::string::npos) fail(name + "( has no ')'");
@@ -518,6 +518,7 @@ Wave access(const std::vector<Plot>& plots, const std::string& kind, const std::
         {"VT", "Transient Analysis"}, {"IT", "Transient Analysis"}, {"VF", "AC Analysis"}, {"IF", "AC Analysis"},
         {"VDC", "DC transfer characteristic"}, {"IDC", "DC transfer characteristic"}, {"VOP", "Operating Point"}, {"IOP", "Operating Point"},
         {"VN", "Noise Spectral Density Curves"}, {"VNTOT", "Integrated Noise"}, {"STB", "Stability Analysis"},
+        {"SP", "SP Analysis"}, {"YP", "SP Analysis"}, {"ZP", "SP Analysis"}, {"SPN", "SP Analysis"},
         {"VPSS", "Periodic Steady State"}, {"IPSS", "Periodic Steady State"}, {"VH", "PSS Harmonics"}, {"IH", "PSS Harmonics"},
         {"VPN", "Periodic Noise"}, {"VHB", "HB Spectrum"}, {"IHB", "HB Spectrum"}, {"VHBT", "HB Time"}, {"IHBT", "HB Time"}};
     std::string a = arg;
@@ -539,6 +540,14 @@ Wave access(const std::vector<Plot>& plots, const std::string& kind, const std::
     std::string want;
     if (kind == "STB") {
         want = a;  // loopgain
+    } else if (kind == "SPN") {
+        if (a != "nf" && a != "nfmin" && a != "rn" && a != "sopt") throw std::runtime_error("calculator: SPN(" + arg + "): nf, nfmin, rn or sopt");
+        want = a;
+    } else if (kind == "SP" || kind == "YP" || kind == "ZP") {  // SP(2, 1): s_2_1
+        static const std::regex ports("^([0-9]+)[ \t]*[, \t][ \t]*([0-9]+)$");
+        std::smatch m;
+        if (!std::regex_match(a, m, ports)) throw std::runtime_error("calculator: " + kind + "(" + arg + "): two port numbers, as " + kind + "(2, 1)");
+        want = std::string(1, (char)std::tolower((unsigned char)kind[0])) + "_" + m[1].str() + "_" + m[2].str();
     } else if (kind == "VPN") {
         if (a != "out") throw std::runtime_error("calculator: VPN(" + arg + "): out (the pnoise output's density)");
         want = "onoise_spectrum";
@@ -559,6 +568,8 @@ Wave access(const std::vector<Plot>& plots, const std::string& kind, const std::
             for (const auto& x : p->data[0]) w.x.push_back(x.real());
             w.scale = p->vectors[0];
         }
+        for (const auto& y : p->data[k])  // a Z matrix a series element does not have, a Y a shunt one does not
+            if (!std::isfinite(std::abs(y))) throw std::runtime_error("calculator: " + kind + "(" + arg + "): the circuit has none (it is infinite)");
         w.y = scaled ? p->data[k] : std::vector<std::complex<double>>{p->data[k][0]};
         return w;
     }

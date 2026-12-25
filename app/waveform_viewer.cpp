@@ -48,7 +48,7 @@ WaveformViewer::WaveformViewer(Session& session, const QString& run, QWidget* pa
     layout->addWidget(plot_, 1);
     auto* calcRow = new QHBoxLayout;
     calcRow->addWidget(new QLabel("Calculator", this));
-    calc_->setPlaceholderText("riseTime(VT(out)), dB20(VF(out)), bandwidth(VF(out)), ...");
+    calc_->setPlaceholderText("riseTime(VT(out)), dB20(VF(out)), bandwidth(VF(out)), dB20(SP(2, 1)), ...");
     calcRow->addWidget(calc_, 1);
     layout->addLayout(calcRow);
     derivation_->setReadOnly(true);
@@ -72,7 +72,9 @@ WaveformViewer::WaveformViewer(Session& session, const QString& run, QWidget* pa
     bar->addAction("Remove Trace", this, [this] { removeTrace(list_->currentRow()); });
     bar->addAction("Clear", this, &WaveformViewer::clear);
     bar->addAction("Fit", plot_, &Plot::fit);
-    bindActions(this, {{"Remove Trace", "waveform_remove"}, {"Clear", "waveform_clear"}, {"Fit", "waveform_fit"}});
+    smith_ = bar->addAction("Smith Chart", this, [this] { setSmith(smith_->isChecked()); });
+    smith_->setCheckable(true);
+    bindActions(this, {{"Remove Trace", "waveform_remove"}, {"Clear", "waveform_clear"}, {"Fit", "waveform_fit"}, {"Smith Chart", "waveform_smith"}});
 
     connect(calc_, &QLineEdit::returnPressed, this, [this] { calculate(calc_->text()); });
     connect(plot_, &Plot::cursorsChanged, this, &WaveformViewer::updateReadout);
@@ -105,6 +107,13 @@ QString WaveformViewer::defaultAccess() const {
     return {};
 }
 
+void WaveformViewer::setSmith(bool on) {
+    smith_->setChecked(on);
+    plot_->setSmith(on);
+    for (int k = 0; k < list_->count(); ++k) list_->item(k)->setText(on ? traces_[(size_t)k].first : traces_[(size_t)k].second.name);
+    status_->setText(on ? "Smith chart: the traces as reflections; the cursors read them, and the impedance over the port's" : "");
+}
+
 QStringList WaveformViewer::expressions() const {
     QStringList out;
     for (const auto& t : traces_) out << t.first;
@@ -126,7 +135,7 @@ bool WaveformViewer::add(const QString& expression, QString* error) {
     if (w.scalar()) return fail(expression + " is a number (" + number(w.y[0]) + "), not a waveform to plot");
     const QString scale = QString::fromStdString(w.scale);
     if (!scale_.isEmpty() && scale != scale_) return fail(expression + " is over " + scale + "; this plot shows " + scale_);
-    PlotTrace t{expression, kColors[traces_.size() % std::size(kColors)], w.x, {}};
+    PlotTrace t{expression, kColors[traces_.size() % std::size(kColors)], w.x, {}, w.y};
     bool complex = false;
     for (const auto& v : w.y) complex = complex || v.imag() != 0;
     for (const auto& v : w.y) t.y.push_back(complex ? std::abs(v) : v.real());
@@ -182,7 +191,7 @@ void WaveformViewer::redraw() {
     list_->clear();
     for (const auto& [e, t] : traces_) {
         ts.push_back(t);
-        auto* item = new QListWidgetItem(t.name, list_);
+        auto* item = new QListWidgetItem(plot_->smith() ? e : t.name, list_);
         item->setForeground(t.color);
     }
     list_->blockSignals(false);
@@ -201,8 +210,22 @@ void WaveformViewer::updateReadout() {
         readout_->setItem(r, 3, new QTableWidgetItem(va && vb ? si(*vb - *va, 6) : QString("—")));
     };
     row(0, scale_.isEmpty() ? "x" : scale_, a, b);
+    readout_->setColumnWidth(1, plot_->smith() ? 300 : 100);  // a reflection and its impedance
+    readout_->setColumnWidth(2, plot_->smith() ? 300 : 100);
     for (size_t k = 0; k < traces_.size(); ++k) {
         const PlotTrace& t = plot_->traces()[k];
+        if (plot_->smith()) {  // the reflection, and the impedance it is of (over the port's)
+            auto text = [&](std::optional<double> x) {
+                const auto g = x ? plot_->complexAt(t, *x) : std::nullopt;
+                return !g ? QString("—") : number(*g) + (*g == 1.0 ? ", open" : ", z = " + number((1.0 + *g) / (1.0 - *g)));
+            };
+            const int r = (int)k + 1;
+            readout_->setItem(r, 0, new QTableWidgetItem(traces_[k].first));
+            readout_->setItem(r, 1, new QTableWidgetItem(text(a)));
+            readout_->setItem(r, 2, new QTableWidgetItem(text(b)));
+            readout_->setItem(r, 3, new QTableWidgetItem("—"));
+            continue;
+        }
         row((int)k + 1, t.name, a ? plot_->valueAt(t, *a) : std::nullopt, b ? plot_->valueAt(t, *b) : std::nullopt);
     }
 }

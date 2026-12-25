@@ -375,6 +375,7 @@ void addTestCommands(Registry& r) {
                                {"pid", QCoreApplication::applicationPid()}};
                if (!flowRun.isEmpty()) rec["flow_run"] = flowRun;
                if (!cfg.corner.empty()) rec["corner"] = q(cfg.corner);
+               if (!cfg.dut.empty()) rec["dut"] = q(cfg.dut);
                writeRecord(dir, rec);
                const auto execute = [dir, rec, cfg](const std::atomic<bool>* cancel) {
                    auto logFile = std::make_shared<std::ofstream>(dir / "sim.log");

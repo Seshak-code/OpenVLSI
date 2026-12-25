@@ -26,6 +26,7 @@ public:
     QString defaultAccess() const;  // a probed net's: VT, VF or VDC as the plot's scale is, else the run's first analysis
 
     bool add(const QString& expression, QString* error = nullptr);  // a trace (a waveform; a number is an error)
+    void setSmith(bool on);  // the traces on a Smith chart, or against their scale
     void clear();
     bool removeTrace(int index);  // false: no such trace
     QStringList expressions() const;
@@ -51,6 +52,7 @@ private:
     QLineEdit* calc_;
     QLabel* status_;
     QPlainTextEdit* derivation_;
+    class QAction* smith_ = nullptr;
 };
 
 }  // namespace app
