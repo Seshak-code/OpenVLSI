@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 G_FAIL = []
 G_PASS = 0
@@ -198,6 +199,43 @@ def step_blocks(m, a, gcd, work):
     check(good["passed"], f"simulated with the layout's delays, the blocks' own inside them, it gives the right answers at 8 ns {good.get('error', '')}")
     bad = m("test_run", name="gcd3", testbench=[tb], top="tb", dut="tb.dut", level="gate", flow_run=chip["run"], defines=["PERIOD=1.6"])
     check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
+
+
+def step_eco(m, a, run):
+    """Small changes to the finished layout: what was asked for changes and nothing else, the result is clean, proven, and timed as asked."""
+    print("Changes to the finished layout (ECO)", flush=True)
+    t = m("timing_analyze", run=run)
+    steps = t["setup"][0]["steps"]
+    cells = [s for s in steps if "/" in s["pin"] and s.get("net")]
+    outs, ins = cells[0::2], cells[1::2]  # a path's pins: out of a cell, into the next
+    choice = {s["pin"]: [x["cell"] for x in m("flow_cell_alternatives", run=run, cell=s["cell"])["alternatives"] if "dly" not in x["cell"]] for s in outs}
+    gate = next(s for s in outs[1:] if choice[s["pin"]])
+    name, other = gate["pin"].rsplit("/", 1)[0], choice[gate["pin"]][0]
+    hold = {c["corner"]: c["hold_slack_ns"] for c in t["corners"]}
+    margin = round(hold["typ"] + 0.1, 2)
+    asked = {"swapped": dict(swap=[{"instance": name, "cell": other}], buffer=[{"cell": "sg13g2_buf_2", "net": outs[2]["net"]}]),
+             "moved": dict(connect=[{"pin": ins[3]["pin"], "net": outs[0]["net"]}]), "held": dict(hold_margin_ns=margin), "none": dict(swap=[{"instance": "nobody", "cell": other}])}
+    runs = {k: m("flow_eco", run=run, wait=False, **v)["run"] for k, v in asked.items()}
+    while any(m("flow_status", run=r)["state"] == "running" for r in runs.values()):
+        time.sleep(1)
+    design = run.split("/")[0]
+    def netlist(r):
+        text = open(os.path.join(m("flow_status", run=r)["dir"], "results", a.platform, design, "base", "6_final.v")).read()
+        return {i: (c, " ".join(pins.split())) for c, i, pins in re.findall(r"^ (sg13g2_\w+) (\S+) \((.*?)\);", text, re.M | re.S) if "fill" not in c and "decap" not in c and "antenna" not in c}
+    was, now = netlist(run), netlist(runs["swapped"])
+    new, changed = [i for i in now if i not in was], {i: (was[i][0], now[i][0]) for i in was if i in now and was[i] != now[i]}
+    rep = m("flow_report", run=runs["swapped"])
+    check(rep["clean"] and len(now) == len(was) + 1 and new[0].startswith("eco_buffer") and changed.get(name) == (gate["cell"], other) and len(changed) <= 2,
+          f"{name} from {gate['cell']} to {other} and a buffer on {outs[2]['net']}: clean {rep['not_clean']}, and of {len(was)} cells only those differ: {changed}, {new}")
+    e = m("formal_equivalence", flow_run=runs["swapped"])
+    check(e["equivalent"], f"and it is proven to do what the RTL says ({e['points']} points)")
+    e = m("formal_equivalence", flow_run=runs["moved"])
+    check(not e["equivalent"] and e["differ"], f"an input moved to another net is not: {len(e['differ'])} points differ, {e['differ'][:2]}")
+    after = {c["corner"]: c["hold_slack_ns"] for c in m("timing_analyze", run=runs["held"])["corners"]}
+    rep = m("flow_report", run=runs["held"])
+    check(rep["clean"] and after["typ"] > margin - 0.02, f"hold repaired to {margin} ns to spare: {hold['typ']:.3f} ns becomes {after['typ']:.3f} at typ, clean {rep['not_clean']}")
+    failed = m("flow_status", run=runs["none"])
+    check(failed["state"] == "failed" and "no cell nobody" in failed["error"], "a cell the design does not have stops it, and says so")
 
 
 def step_crosstalk(m, a, run, work):
@@ -475,6 +513,8 @@ def main():
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
     step_crosstalk(m, a, run, work)
+    if a.platform == "ihp-sg13g2":
+        step_eco(m, a, run)
     if a.blocks:
         step_blocks(m, a, gcd, work)
     if a.scan:
@@ -527,7 +567,17 @@ def main():
     if a.pdk and a.osdi:
         if "sg13g2" not in m("workspace_libraries"):  # a reused workspace may have it already
             m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
-        spice = m("test_spice", name="chip", flow_run=run, recording=gate["run"], dut="tb.dut", stop_ns=a.spice_ns)
+        # Independent simulations: side by side, a few threads each
+        asked = {"chip": dict(recording=gate["run"], stop_ns=a.spice_ns), "hurried": dict(recording=fast_rtl["run"], stop_ns=a.spice_fail_ns)}
+        asked.update({name: dict(recording=gate["run"], stop_ns=a.spice_corner_ns, corner=name) for name in ("slow", "typ", "fast")})
+        each = {k: m("test_spice", name="chip" if k == "chip" else "chip_" + k, flow_run=run, dut="tb.dut", threads=max(1, (os.cpu_count() or 5) // 5), wait=False, **v)["run"] for k, v in asked.items()}
+        ended = {}
+        while len(ended) < len(each):
+            time.sleep(1)
+            for k, r in each.items():
+                if k not in ended and (st := m("test_status", run=r))["state"] != "running":
+                    ended[k] = st
+        spice = ended["chip"]
         print(f"    {spice.get('transistors'):.0f} transistors, {spice.get('parasitic_pf', 0):.1f} pF on {spice.get('parasitic_nets', 0):.0f} nets, {spice.get('stop_ns')} ns of chip time in {spice.get('seconds', 0):.1f} s, {spice.get('steps', 0):.0f} steps", flush=True)
         check(spice.get("passed") is True, f"TreeSPICE, on the routed transistors, gives the recording's outputs: {spice.get('samples')} samples, {spice.get('mismatches')} differ {spice.get('error', '')}")
         check(spice.get("wire_resistors", 0) > 1000 and spice.get("lumped_nets") == 0,
@@ -536,7 +586,7 @@ def main():
         # one clock-to-output path, from the same state everywhere, so its delay should follow STA's corners.
         delays = {}
         for name in ("slow", "typ", "fast"):
-            at = m("test_spice", name="chip_" + name, flow_run=run, recording=gate["run"], dut="tb.dut", stop_ns=a.spice_corner_ns, corner=name)
+            at = ended[name]
             check(at.get("passed") is True and at.get("corner") == name, f"at {name} ({at.get('supply_v')} V, {at.get('temperature_c')} C) the transistors give the recording's outputs: {at.get('samples')} samples {at.get('error', '')}")
             folder = os.path.dirname(at["raw"])
             half = at["supply_v"] / 2
@@ -547,7 +597,7 @@ def main():
             ratio, sta = delays[name] / delays["typ"], periods_by[name] / periods_by["typ"]
             check(abs(ratio / sta - 1) < 0.15, f"{name}'s delay over typ's, {ratio:.2f}, is STA's {sta:.2f} within 15 %")
         # It must be able to fail: the RTL's recording at 1 ns asks the chip for what its delays cannot give
-        hurried = m("test_spice", name="chip_hurried", flow_run=run, recording=fast_rtl["run"], dut="tb.dut", stop_ns=a.spice_fail_ns)
+        hurried = ended["hurried"]
         print(f"    {hurried.get('stop_ns')} ns of chip time in {hurried.get('seconds', 0):.1f} s: {hurried.get('error', '')}", flush=True)
         check(hurried.get("passed") is False and hurried.get("mismatches", 0) > 0 and "differ; first" in hurried.get("error", ""),
               f"replaying the RTL's 1 ns recording, the transistors do not keep up: {hurried.get('mismatches')} of {hurried.get('samples')} samples differ")

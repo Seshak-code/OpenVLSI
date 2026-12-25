@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
                                              "layout_tech_get", "layout_objects_get", "layout_connectivity",
                                              "verifier_setup_get", "verifier_check", "flow_tools", "flow_platforms", "flow_run", "flow_status",
                                              "flow_stop", "flow_list", "flow_report", "test_run", "test_firmware", "test_status", "test_stop",
-                                             "test_list", "test_signals", "test_coverage", "test_value", "test_spice", "test_shmoo", "verify_drc", "verify_lvs", "verify_status", "verify_list", "verify_markers", "verify_lvs_report", "verify_erc", "netlist_verilog", "library_views", "config_get", "api_info", "api_list",
+                                             "test_list", "test_signals", "test_coverage", "flow_cell_alternatives", "flow_eco", "test_value", "test_spice", "test_shmoo", "verify_drc", "verify_lvs", "verify_status", "verify_list", "verify_markers", "verify_lvs_report", "verify_erc", "netlist_verilog", "library_views", "config_get", "api_info", "api_list",
                                              "rtl_design_get", "rtl_design_list", "rtl_lint", "rtl_read", "rtl_write", "timing_analyze", "timing_report", "power_analyze", "power_report", "power_map", "flow_artifacts", "jobs_list", "job_log", "job_stop", "lib_characterize", "lib_characterize_result", "flow_explore", "flow_explore_report", "flow_explore_list", "formal_equivalence", "formal_prove", "formal_result", "formal_list", "dft_patterns", "dft_result", "dft_list"},
               "exactly the commands that only read are marked read-only");
 

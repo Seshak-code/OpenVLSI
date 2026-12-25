@@ -389,6 +389,21 @@ int main() {
             check(finish["area_um2"].toDouble() > 10 && finish["area_um2"].toDouble() < 200 && finish["utilization"].toDouble() > 0.1 && finish["utilization"].toDouble() < 1, "asap7: area and utilization plausible");
             check(std::abs(finish["setup_slack_ns"].toDouble()) < 0.4, "asap7: the slack in ns, not ps");
             check(finish["power_w"].toDouble() > 1e-6 && finish["power_w"].toDouble() < 1e-1, "asap7: power in W");
+            // ── what a change to it is refused for, before anything starts ──
+            const auto refused = [&](QJsonObject a, const char* why) {
+                if (!a.contains("run")) a["run"] = start["run"];
+                const cmd::Result r = call("flow_eco", a);
+                return !r.ok && r.error.contains(why);
+            };
+            const auto list = [](const QJsonObject& o) { return QJsonArray{o}; };
+            check(refused({}, "no change was asked for") && refused({{"swap", list({{"instance", "a} ; exec b"}, {"cell", "c"}})}}, "without escapes") && refused({{"swap", list({{"instance", "a"}, {"size", "c"}})}}, "swap has no size") &&
+                      refused({{"buffer", list({{"cell", "c"}})}}, "a net or a pin") && refused({{"buffer", list({{"cell", "c"}, {"net", "n"}, {"pin", "a/A"}})}}, "a net or a pin") &&
+                      refused({{"run", "gcd/run.1"}, {"hold_margin_ns", 0.1}}, "stopped, not done") && refused({{"run", "gcd/run.77"}, {"hold_margin_ns", 0.1}}, "no implementation run"),
+                  "flow_eco refuses what is no change, a name that is Tcl, a buffer nowhere or in two places, a run that did not finish");
+            const QJsonArray others = call("flow_cell_alternatives", {{"run", start["run"]}, {"cell", "NAND2xp5_ASAP7_75t_R"}}).value.toObject()["alternatives"].toArray();
+            bool larger = false, others_ = false;
+            for (const auto& o : others) larger = larger || o.toObject()["cell"] == "NAND2x1_ASAP7_75t_R", others_ = others_ || !o.toObject()["cell"].toString().startsWith("NAND2x");
+            check(larger && !others_, "flow_cell_alternatives, from gzipped Liberty: a NAND2's other sizes and nothing else, " + std::to_string(others.size()));
             const QJsonObject lvs = reportStage(rep, "lvs");
             check(lvs["state"] == "unavailable" && lvs["error"].toString().contains("no open LVS deck") && !rep["clean"].toBool(), "asap7: LVS plainly unavailable, so never clean");
             std::string err;

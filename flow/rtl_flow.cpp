@@ -458,6 +458,16 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
     }
+    if (cfg.eco) {
+        // braces and backslashes would end or escape a Tcl word; a newline another command
+        const auto plain = [](const std::string& n) { return !n.empty() && n.find_first_of("{}\\ \t\r\n;\"") == std::string::npos; };
+        bool named = true;
+        for (const auto& c : cfg.eco->swaps) named = named && plain(c.instance) && plain(c.cell);
+        for (const auto& c : cfg.eco->buffers) named = named && plain(c.cell) && c.net.empty() != c.pin.empty() && plain(c.net + c.pin);
+        for (const auto& c : cfg.eco->connects) named = named && plain(c.pin) && plain(c.net);
+        if (!named) return "a change names an instance and a cell, a buffer's cell and a net or a pin, or a pin and a net: names as in the routed netlist, without escapes";
+        if (cfg.eco->swaps.empty() && cfg.eco->buffers.empty() && cfg.eco->connects.empty() && !cfg.eco->repair) return "no change was asked for";
+    }
     if (cfg.block || !cfg.blocks.empty()) {
         const flow::Platform* p = flow::findPlatform(cfg.platform);
         if (p && p->blockTop.empty()) return "RTL flow: no recipe for blocks on " + p->name + " yet";
@@ -501,6 +511,87 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (!std::regex_match(name, fileName)) return "RTL flow: a source's file name may use only letters, digits and _ . + -: '" + name + "'";
         if (!names.insert(name).second) return "RTL flow: two sources are named " + name;
     }
+    return "";
+}
+
+// The changes, run just before global routing on the placement they are made on
+static std::string ecoTcl(const Eco& eco) {
+    std::ostringstream t;
+    t << R"TCL(proc eco_plain { name } { return [string map {"\\" ""} $name] }
+foreach i [get_cells *] { set ::eco_cell([eco_plain [get_full_name $i]]) $i }
+foreach n [get_nets *] { set ::eco_net([eco_plain [get_full_name $n]]) $n }
+proc eco_the { kind name } {
+  upvar #0 eco_$kind all
+  if { ![info exists all($name)] } { error "The change cannot be made: the design has no $kind $name" }
+  return $all($name)
+}
+proc eco_lib { name } {
+  set found [get_lib_cells -quiet */$name]
+  if { [llength $found] == 0 } { error "The change cannot be made: the libraries have no cell $name" }
+  return [lindex $found 0]
+}
+proc eco_pin { name } {
+  set at [string last / $name]
+  set i [eco_the cell [string range $name 0 [expr { $at - 1 }]]]
+  foreach p [get_pins -of_objects $i] {
+    if { [string range $name $at end] eq [string range [get_full_name $p] [string last / [get_full_name $p]] end] } { return $p }
+  }
+  error "The change cannot be made: the design has no pin $name"
+}
+proc eco_swap { name cell } {
+  set i [eco_the cell $name]
+  set was [get_property $i ref_name]
+  if { ![replace_cell $i [eco_lib $cell]] } { error "The change cannot be made: $name, a $was, cannot become a $cell: their pins differ" }
+  puts "ECO: $name was a $was, is a $cell"
+}
+proc eco_connect { name net } {
+  set p [eco_pin $name]
+  set was [lindex [get_nets -quiet -of_objects $p] 0]
+  if { [get_property $p direction] ne "input" } { error "The change cannot be made: $name is not an input" }
+  if { $was ne "" && $was ne "NULL" } { disconnect_pin $was $p }
+  connect_pin [eco_the net $net] $p
+  puts "ECO: $name was on [expr { $was eq "" || $was eq "NULL" ? "nothing" : [eco_plain [get_full_name $was]] }], is on $net"
+}
+)TCL";
+    for (const auto& c : eco.swaps) t << "eco_swap {" << c.instance << "} {" << c.cell << "}\n";
+    for (const auto& c : eco.connects) t << "eco_connect {" << c.pin << "} {" << c.net << "}\n";
+    int n = 0;
+    for (const auto& c : eco.buffers) {
+        t << "insert_buffer -buffer_cell [eco_lib {" << c.cell << "}] " << (c.net.empty() ? "-load_pins [list [eco_pin {" + c.pin + "}]]" : "-net [eco_the net {" + c.net + "}]") << " -buffer_name eco_buffer_" << ++n
+          << "\nputs \"ECO: a " << c.cell << " " << (c.net.empty() ? "before " + c.pin : "driving " + c.net) << "\"\n";
+    }
+    // the cells that no longer fit move; the rest stay
+    t << "set_placement_padding -global -left $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT) -right $::env(CELL_PAD_IN_SITES_DETAIL_PLACEMENT)\ndetailed_placement_helper\ncheck_placement -verbose\n";
+    return t.str();
+}
+
+// A finished run's stages up to its repaired placement, in work: make then has routing left to do. "", or what is missing.
+static std::string startFrom(const fs::path& from, const fs::path& work, const fs::path& tail) {
+    if (!fs::exists(from / "results" / tail / "5_1_grt.odb")) return "the run to change has no placement left (" + (from / "results" / tail / "5_1_grt.odb").string() + ")";
+    std::error_code ec;
+    std::vector<fs::path> made;
+    for (const char* kind : {"results", "objects", "reports", "logs"}) {
+        const fs::path source = from / kind / tail, into = work / kind / tail;
+        for (fs::recursive_directory_iterator it(source, ec), end; it != end; it.increment(ec)) {
+            const std::string name = it->path().filename().string();
+            const fs::path to = into / fs::relative(it->path(), source);
+            if (it->is_directory()) continue;
+            // routing's own, and what comes after it
+            if (std::string(kind) != "objects" && (name[0] == '5' || name[0] == '6' || name == "route.guide" || name == "maze.log")) continue;
+            fs::create_directories(to.parent_path(), ec);
+            fs::copy_file(it->path(), to, fs::copy_options::overwrite_existing, ec);
+            if (ec) return "cannot copy " + it->path().string() + ": " + ec.message();
+            made.push_back(to);
+        }
+    }
+    for (const char* f : {".odb", ".sdc"}) {
+        const fs::path to = work / "results" / tail / (std::string("4_cts") + f);
+        fs::copy_file(from / "results" / tail / (std::string("5_1_grt") + f), to, fs::copy_options::overwrite_existing, ec);
+        if (ec) return "cannot copy the placement: " + ec.message();
+        made.push_back(to);
+    }
+    const auto now = fs::file_time_type::clock::now();  // all of one age, so that none is out of date by another
+    for (const auto& f : made) fs::last_write_time(f, now, ec);
     return "";
 }
 
@@ -664,14 +755,27 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     } catch (const std::exception& e) {
         return fail(std::string("RTL flow: ") + e.what());
     }
+    if (cfg.eco) {
+        std::ofstream(src / "eco.tcl") << ecoTcl(*cfg.eco);
+        settings["PRE_GLOBAL_ROUTE_TCL"] = (src / "eco.tcl").string();
+        settings["SKIP_INCREMENTAL_REPAIR"] = cfg.eco->repair ? "0" : "1";  // what was not asked for stays as it was
+        if (cfg.eco->repair) {
+            settings["SETUP_SLACK_MARGIN"] = std::to_string(cfg.eco->setupMargin / pdk.nsPerTimeUnit);
+            settings["HOLD_SLACK_MARGIN"] = std::to_string(cfg.eco->holdMargin / pdk.nsPerTimeUnit);
+        }
+    }
     for (const auto& [key, value] : settings) mkFile << "export " << key << " = " << value << "\n";
     mkFile.close();
+    if (cfg.eco)
+        if (const std::string e = startFrom(cfg.eco->from, work, fs::path(cfg.platform) / cfg.design / "base"); !e.empty()) return fail("RTL flow: " + e);
 
     const std::string threads = std::to_string(cfg.threads > 0 ? cfg.threads : std::max(1, (int)std::thread::hardware_concurrency() - 2));
+    std::string refused;  // why a change to a layout could not be made
     // Runs one tool, streaming whole lines to the log (and ORFS's stages to `stage`)
     auto runTool = [&](const std::string& exe, const std::vector<std::string>& args, std::string* output = nullptr) {
         return run(tools, work, exe, args, cancel, res.error, output, [&](const std::string& line) {
             if (log) log(line, false);
+            if (refused.empty() && line.rfind("The change cannot be made: ", 0) == 0) refused = line;
             static const std::regex stageRe(R"(flow\.sh ([1-6])_(\S+))");
             std::smatch m;
             if (stage && std::regex_search(line, m, stageRe)) {
@@ -686,7 +790,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     if (!runTool(tools.make, {"-C", tools.flowDir, "DESIGN_CONFIG=" + mk.string(), "WORK_HOME=" + work.string(),
                               "YOSYS_EXE=" + tools.yosys, "OPENROAD_EXE=" + tools.openroad, "KLAYOUT_CMD=" + tools.klayout,
                               "NUM_CORES=" + threads, "finish"}))
-        return fail("RTL flow: " + res.error);
+        return fail(refused.empty() ? "RTL flow: " + res.error : refused);
 
     const fs::path tail = fs::path(cfg.platform) / cfg.design / "base";
     const fs::path results = work / "results" / tail, reports = work / "reports" / tail, logs = work / "logs" / tail;

@@ -1,9 +1,12 @@
 #pragma once
 // Liberty files: their nested groups, and the boolean expressions in them (a cell's function, a when, a next_state)
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -109,17 +112,54 @@ inline std::vector<double> numbers(const std::string& text) {
     return out;
 }
 
+// A Liberty file's text, gzipped (.gz) or not
+inline std::string libertyText(const std::string& file) {
+    if (file.size() < 3 || file.compare(file.size() - 3, 3, ".gz") != 0) {
+        std::ifstream in(file);
+        if (!in) throw std::invalid_argument("cannot read Liberty " + file);
+        return {(std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()};
+    }
+    std::string quoted = "'", out;
+    for (const char ch : file) quoted += ch == '\'' ? std::string("'\\''") : std::string(1, ch);
+    std::unique_ptr<FILE, int (*)(FILE*)> pipe(popen(("gzip -dc " + quoted + "' 2>/dev/null").c_str(), "r"), pclose);
+    std::vector<char> buffer(1 << 16);
+    for (size_t n; pipe && (n = std::fread(buffer.data(), 1, buffer.size(), pipe.get())) > 0;) out.append(buffer.data(), n);
+    if (out.empty()) throw std::invalid_argument("cannot read Liberty " + file);
+    return out;
+}
+
 // The cell's group in a Liberty file, or nothing when it has no such cell
 inline std::optional<LibGroup> libertyCell(const std::string& file, const std::string& cell) {
-    std::ifstream in(file);
-    if (!in) throw std::invalid_argument("cannot read Liberty " + file);
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string text = libertyText(file);
     std::smatch m;
     if (!std::regex_search(text, m, std::regex("\\bcell\\s*\\(\\s*\"?" + cell + "\"?\\s*\\)\\s*\\{"))) return std::nullopt;
     LibReader r{text, size_t(m.position(0))};
     return r.group();
 }
 
+// Every cell of some Liberty files, by name; the first file that has one gives it
+inline std::map<std::string, LibGroup> libertyCells(const std::vector<std::string>& files) {
+    std::map<std::string, LibGroup> out;
+    for (const auto& file : files) {
+        const std::string text = libertyText(file);
+        for (size_t at = 0; (at = text.find("cell", at)) != std::string::npos;) {  // cell ( name ) {, not test_cell or cell_rise
+            const size_t open = text.find_first_not_of(" \t", at + 4), close = open == std::string::npos ? open : text.find(')', open);
+            const bool word = !at || (!std::isalnum((unsigned char)text[at - 1]) && text[at - 1] != '_');
+            const size_t brace = close == std::string::npos ? close : text.find_first_not_of(" \t\r\n", close + 1);
+            if (!word || open == std::string::npos || text[open] != '(' || brace == std::string::npos || text[brace] != '{') {
+                at += 4;
+                continue;
+            }
+            LibReader r{text, at};
+            LibGroup g = r.group();
+            at = r.i;
+            std::string name = g.arg;
+            name.erase(std::remove_if(name.begin(), name.end(), [](char ch) { return ch == '"' || std::isspace((unsigned char)ch); }), name.end());
+            out.try_emplace(name, std::move(g));
+        }
+    }
+    return out;
+}
 
 // A Liberty boolean expression's value: ! and ', & * or nothing, ^, + |, brackets, 0 and 1; a name with no value throws std::out_of_range
 struct Logic {

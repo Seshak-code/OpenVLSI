@@ -173,6 +173,9 @@ From a run's tab:
   the test says it switched, what its Liberty says that event costs with its other pins as they are then, over the test's busiest clock cycle (or `cycle`); the row named dynamic is each cell's worst moment, and **Show on layout** draws it. The supply is taken as ideal where it
   enters the grid: a package's resistance and inductance would add to this.
   Against the transistors on the same grid (`tools/drop_check.py`) it is on the safe side: about 1.3 times the real drop on average, 1.6 at the worst cell.
+- **Change…** alters the finished layout a little, as a new run (`flow_eco`): `swap` a cell for another size, put in a `buffer`, `connect` an input to another net, or repair timing to a margin
+  (`setup_margin_ns`, `hold_margin_ns`). Cells stay where they are but for those that no longer fit; routing, fill, DRC and LVS run again, so it takes a part of a full run's time. In the **Timing** tab,
+  right-click a cell of a path: it offers the sizes the cell could be. Then **Check Equivalence** proves that the chip still does what the RTL says. If you moved an input on purpose, it lists what is different now.
 - **Show DRC markers** walks the violations, zooming to each.
 
 ### 6. Test the chip
@@ -208,6 +211,7 @@ Timing reads each block's own at every corner; a gate-level test simulates each 
 - **ADE** (Simulate stage): tests, corners, sweeps, Monte Carlo, specs; results open in the waveform viewer. A test's Acceleration column takes `threads=8` and `array=1`, which solves identical instances once.
 - **S-parameters:** place analogLib's `port` at each input and output (`num` 1, 2, …; `r` its impedance; `vdc` its open-circuit voltage: it stands behind `r` in every analysis) and give the test an `sp` analysis `{sweep, points, start, stop, noise: "1"}`. The calculator reads `SP(2, 1)` (out of port 2, into port 1), `YP`, `ZP`, and with noise, between two ports, `SPN(nf)`, `SPN(nfmin)`, `SPN(rn)` and `SPN(sopt)`. The noise figure's reference is 290 K. In the waveform viewer, **Smith Chart** shows the traces as reflections; a click reads the nearest point and its impedance over the port's.
 - **Matched pairs:** select two transistors of one size that share their source and body, with fingers in fours, and press Shift+M (**Edit > Match Pair**). `layout_generate` then draws the two as one cell: their fingers in the order A B B A, so a gradient along the row reaches both alike, with poly strips past the ends. In a layout, **Create > Matched Pair…** places one of any size.
+- **Current mirrors:** give the transistors one length and one finger width, and put the ratio in their fingers (`ng` 2 and 4 for 1 : 2). Select them and choose **Edit > Match Mirror**. `layout_generate` draws them as one cell with a common gate and source, their pairs of fingers about one centre: B A B for 1 : 2, B C A C B for 1 : 2 : 2. In a layout, **Create > Current Mirror…** places one.
 - **Verifier:** a `verifier` view holds requirements mapped to outputs; a requirement passes only on what was measured.
 - **Layout:** attach a process (`layout_tech_set`). `layout_generate` draws a layout from the schematic: its transistors in two rows, its poly resistors (rsil, rppd, rhigh) and MIM capacitors (cap_cmim: Metal5 below, TopMetal1 above) beside the n-row, ties, pins and flight lines showing what remains to route. **Create > Transistor…**, **Resistor…** (Shift+R) and **Capacitor…** (Shift+C) generate one device of the size you type and put it on the cursor to place. The keys:
 

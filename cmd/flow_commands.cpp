@@ -5,6 +5,7 @@
 // decks' reports; what is not there is an error in that stage's entry.
 #include "cmd/registry.h"
 #include "cmd/run_record.h"
+#include "flow/liberty.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
@@ -648,6 +649,90 @@ void addFlowCommands(Registry& r) {
                }
                jobs(c).start(run.dir.string(), [run, tools](const std::atomic<bool>& cancel) { execute(run.dir, run.rec, run.cfg, tools, &cancel); });
                return QJsonValue(shown(run.rec));
+           },
+           true});
+    r.add({"flow_eco", "Changes a finished run's layout a little (an engineering change order), as a new run: cells swapped for others with the same pins, buffers put in, an input moved to another net, or timing "
+                       "repaired to a margin. Placement stays where it is but for what no longer fits; routing, fill, sign-off, DRC and LVS run again. The original is untouched. Names are the routed "
+                       "netlist's, as timing_analyze gives them. Check a change that should not alter the function with formal_equivalence.",
+           object({{"run", param("string", "the run to change: <design>/run.N")}},
+                  {{"swap", QJsonObject{{"type", "array"}, {"description", "[{instance, cell}]: another size or threshold"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"buffer", QJsonObject{{"type", "array"}, {"description", "[{cell, net}]: a buffer after the net's driver, or [{cell, pin}]: before one pin, as _123_/A"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"connect", QJsonObject{{"type", "array"}, {"description", "[{pin, net}]: an input pin moved to another net, which changes what the chip does"}, {"items", QJsonObject{{"type", "object"}}}}},
+                   {"setup_margin_ns", param("number", "repair timing until setup is met with this to spare, at the corner the flow closes timing at")},
+                   {"hold_margin_ns", param("number", "the same for hold")},
+                   {"wait", param("boolean", "wait for the run (default true)")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(root(c) / s(a, "run"))) throw std::invalid_argument("no implementation run '" + s(a, "run") + "' to change");
+               const QJsonObject parent = readRecord(root(c) / s(a, "run"));
+               if (parent["state"] != "done") throw std::invalid_argument("the run to change is " + s(parent, "state") + ", not done");
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               RtlFlowConfig cfg = configOf(root(c), parent, tools);
+               acutesim::compute::orchestration::Eco eco;
+               eco.from = fs::absolute(root(c) / s(a, "run")).string();
+               const auto each = [&](const char* list, std::initializer_list<const char*> allowed, const std::function<void(const QJsonObject&)>& take) {
+                   for (const auto& v : a[list].toArray()) {
+                       const QJsonObject o = v.toObject();
+                       for (const auto& k : o.keys())
+                           if (std::none_of(allowed.begin(), allowed.end(), [&](const char* x) { return k == x; }) || !o[k].isString()) throw std::invalid_argument(std::string(list) + " has no " + k.toStdString() + ", or it is not a string");
+                       take(o);
+                   }
+               };
+               each("swap", {"instance", "cell"}, [&](const QJsonObject& o) { eco.swaps.push_back({s(o, "instance"), s(o, "cell")}); });
+               each("buffer", {"cell", "net", "pin"}, [&](const QJsonObject& o) { eco.buffers.push_back({s(o, "cell"), s(o, "net"), s(o, "pin")}); });
+               each("connect", {"pin", "net"}, [&](const QJsonObject& o) { eco.connects.push_back({s(o, "pin"), s(o, "net")}); });
+               eco.repair = a.contains("setup_margin_ns") || a.contains("hold_margin_ns");
+               eco.setupMargin = a["setup_margin_ns"].toDouble(), eco.holdMargin = a["hold_margin_ns"].toDouble();
+               cfg.eco = eco;
+               if (const std::string e = rtlFlowConfigError(cfg, tools); !e.empty()) throw std::invalid_argument(e);
+               Run run = newRun(root(c), parent, cfg);
+               QJsonObject changes;
+               for (const char* k : {"swap", "buffer", "connect", "setup_margin_ns", "hold_margin_ns"}) if (a.contains(k)) changes[k] = a[k];
+               run.rec["eco_of"] = a["run"], run.rec["eco"] = changes;
+               writeRecord(run.dir, run.rec);
+               if (!a.contains("wait") || a["wait"].toBool()) {
+                   execute(run.dir, run.rec, run.cfg, tools, nullptr);
+                   return QJsonValue(shown(readRecord(run.dir)));
+               }
+               jobs(c).start(run.dir.string(), [run, tools](const std::atomic<bool>& cancel) { execute(run.dir, run.rec, run.cfg, tools, &cancel); });
+               return QJsonValue(shown(run.rec));
+           },
+           true});
+    r.add({"flow_cell_alternatives", "The library cells a cell of a run could be swapped for (flow_eco): the same pins and function by their Liberty, smallest first, each with its area.",
+           object({{"run", param("string", "an implementation run: <design>/run.N")}, {"cell", param("string", "a cell of its library, as sg13g2_nand2_1")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(root(c) / s(a, "run"))) throw std::invalid_argument("no implementation run '" + s(a, "run") + "'");
+               const flow::Platform* pdk = flow::findPlatform(s(readRecord(root(c) / s(a, "run")), "platform"));
+               if (!pdk) throw std::runtime_error("the run's platform is not known");
+               std::vector<std::string> files;
+               for (const auto& f : flow::libertyFor(*pdk, "")) files.push_back(flow::platformFile(*pdk, RtlFlowTools::detect().flowDir, f));
+               struct Cell { double area; std::string does; };
+               std::map<std::string, Cell> cells;
+               for (const auto& [cell, group] : flow::libertyCells(files)) {
+                   std::string does;  // what its pins are and do, and what it holds
+                   for (const auto& g : group.groups) {
+                       if (g.type == "pin" || g.type == "bus") {
+                           does += g.arg + ":";
+                           for (const char* key : {"direction", "function", "three_state", "clock"})
+                               if (const auto it = g.attrs.find(key); it != g.attrs.end()) does += it->second + ",";
+                       } else if (g.type == "ff" || g.type == "latch" || g.type == "statetable" || g.type == "test_cell") {
+                           does += g.type + "(" + g.arg + ")";
+                           for (const auto& [key, value] : g.attrs) does += key + "=" + value + ",";
+                       }
+                       does += ";";
+                   }
+                   const auto area = group.attrs.find("area");
+                   cells[cell] = {area == group.attrs.end() ? 0 : std::atof(area->second.c_str()), does};
+               }
+               const auto own = cells.find(s(a, "cell"));
+               if (own == cells.end()) throw std::invalid_argument("the run's libraries have no cell " + s(a, "cell"));
+               std::vector<std::pair<double, std::string>> same;
+               for (const auto& [cell, x] : cells) if (cell != own->first && x.does == own->second.does) same.push_back({x.area, cell});
+               std::sort(same.begin(), same.end());
+               QJsonArray out;
+               for (const auto& [area, cell] : same) out.append(QJsonObject{{"cell", q(cell)}, {"area_um2", area}});
+               return QJsonValue(QJsonObject{{"cell", a["cell"]}, {"area_um2", own->second.area}, {"alternatives", out}});
            },
            true});
     r.add({"flow_explore", "Builds one design at every combination of the values in sweep, several runs at once, each an ordinary run (design-space exploration, as Cerebrus's). "

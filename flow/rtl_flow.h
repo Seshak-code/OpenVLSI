@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,6 +103,20 @@ struct RtlFlowTools {
     std::string simMissing(const std::string& platform = "ihp-sg13g2") const;  // the same for runFirmware
 };
 
+// Small changes to a finished run's layout (an engineering change order), made on its placement as timing repair left it; only routing and what follows runs again.
+// Instances, nets and pins by their names in the routed netlist, without escapes.
+struct Eco {
+    std::string from;                                         // the finished run's workDir
+    struct Swap { std::string instance, cell; };              // the same pins, another size or threshold
+    struct Buffer { std::string cell, net, pin; };            // after a net's driver, or before one pin of it: instance/A
+    struct Connect { std::string pin, net; };                 // an input to another net: a change of function
+    std::vector<Swap> swaps;
+    std::vector<Buffer> buffers;
+    std::vector<Connect> connects;
+    bool repair = false;                                      // and let OpenROAD resize and buffer until these margins are met, ns
+    double setupMargin = 0, holdMargin = 0;
+};
+
 struct RtlFlowConfig {
     std::string design = "design";   // ORFS nickname: the result folder name
     std::string top;                 // top module
@@ -115,6 +130,7 @@ struct RtlFlowConfig {
     std::vector<flow::Block> blocks;  // the finished runs it places
     int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
     int threads = 0;                 // for its tools; 0: all but two of the machine's
+    std::optional<Eco> eco;          // changes to a finished run of the same design, not a run from the Verilog
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };
 

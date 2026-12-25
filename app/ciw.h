@@ -53,6 +53,7 @@ public:
     RtlEditor* rtlEditor(const QString& file, const QString& design);  // opened, and shown, if need be
     SignoffView* signoffView(const QString& run, SignoffView::Kind kind);  // opened, and shown, if need be
     WaveformViewer* viewer(const QString& run) const;  // the open viewer on a run directory, or null
+    void changeLayout(const QString& run, const QJsonObject& change);  // flow_eco's form, filled in with it
     WaveformViewer* openViewer(cmd::Context& c, const QString& run);  // that viewer, opened if need be, in front
 
 private:

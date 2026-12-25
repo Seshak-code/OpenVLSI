@@ -56,6 +56,7 @@ signals:
     void showMarkersRequested(const QString& run, const QString& check);  // drc or lvs
     void equivalenceRequested(const QString& run);
     void patternsRequested(const QString& run);
+    void ecoRequested(const QString& run);
     void signoffRequested(const QString& run, bool timing);
     void stageRequested(const QString& run, const QString& stage);
 
@@ -75,6 +76,7 @@ private:
     QPushButton* lvs_;
     QPushButton* timing_;
     QPushButton* equivalence_;
+    QPushButton* eco_;
     QPushButton* patterns_;
     QPushButton* power_;
     QPushButton* macro_;

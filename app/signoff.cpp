@@ -8,6 +8,7 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QLabel>
+#include <QMenu>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTableWidget>
@@ -71,6 +72,9 @@ SignoffView::SignoffView(Session& session, const QString& run, Kind kind, QWidge
     }
     list_->setAccessibleName(kind == Kind::Timing ? "Worst paths" : "Power nets");
     detail_->setAccessibleName(kind == Kind::Timing ? "Selected path" : "Where the power goes");
+    if (kind == Kind::Timing) detail_->setToolTip("Right-click a cell to change it in the finished layout");
+    detail_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(detail_, &QWidget::customContextMenuRequested, this, &SignoffView::pathMenu);
     layout->addWidget(split, 1);
     setCentralWidget(central);
 
@@ -271,6 +275,27 @@ void SignoffView::refresh() {
     }
     list_->resizeColumnsToContents();
     if (list_->rowCount()) selectRow(0);
+}
+
+void SignoffView::pathMenu(const QPoint& at) {
+    const int row = detail_->rowAt(at.y());
+    if (kind_ != Kind::Timing || row < 0) return;
+    const QString pin = detail_->item(row, 0)->text(), kind = detail_->item(row, 1)->text(), net = detail_->item(row, 2)->text(), instance = pin.section('/', 0, -2);
+    if (instance.isEmpty() || kind.isEmpty()) return;  // a port
+    QMenu menu(this);
+    menu.setAccessibleName("Change this path");
+    const cmd::Result r = session_.call("flow_cell_alternatives", {{"run", run_}, {"cell", kind}});
+    const QJsonArray others = r.value.toObject()["alternatives"].toArray();
+    QMenu* swap = menu.addMenu("Swap " + instance + ", a " + kind + ", for");
+    swap->setEnabled(!others.isEmpty());
+    for (const auto& v : others) {
+        const QString cell = v.toObject()["cell"].toString();
+        swap->addAction(QString("%1   %2 µm²").arg(cell).arg(v.toObject()["area_um2"].toDouble()), this,
+                        [this, instance, cell] { emit changeRequested(run_, {{"swap", QJsonArray{QJsonObject{{"instance", instance}, {"cell", cell}}}}}); })
+            ->setProperty("api", "flow_eco");
+    }
+    if (!net.isEmpty()) menu.addAction("Put a buffer on " + net + "…", this, [this, net] { emit changeRequested(run_, {{"buffer", QJsonArray{QJsonObject{{"cell", ""}, {"net", net}}}}}); })->setProperty("api", "flow_eco");
+    menu.exec(detail_->viewport()->mapToGlobal(at));
 }
 
 void SignoffView::selectRow(int row) {

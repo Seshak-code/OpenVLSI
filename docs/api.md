@@ -348,7 +348,7 @@ Deletes a view.
 
 ### `view_get`
 
-Returns a schematic's or symbol's objects: pins, instances (matched: its partner in a matched pair), wires, labels, shapes.
+Returns a schematic's or symbol's objects: pins, instances (matched: those a constraint draws it with), wires, labels, shapes.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -419,7 +419,7 @@ Adds a layout constraint to a schematic's instances; layout_generate draws by it
 | `cell` | string | yes | cell name |
 | `instances` | array | yes | the instances' names |
 | `library` | string | yes | library name |
-| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4) |
 | `view` | string | yes | view name |
 
 ### `constraint_delete`
@@ -1668,6 +1668,18 @@ Generates a MIM capacitor master (cap_cmim) from the process's rules (once per s
 | `library` | string | yes | library name |
 | `w` | number | yes | width, database units |
 
+### `layout_pcell_mirror`
+
+Generates the master of a current mirror (once per size) and returns its cell's name: transistors of one finger width and length sharing source and gate, their pairs of fingers about one centre (B A B for 1 : 2), poly strips past both ends; terminals S on Metal1, G and D1, D2, ... on Metal2.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `finger_w` | number | yes | the width of one finger, database units |
+| `l` | number | yes | gate length, database units |
+| `library` | string | yes | library name |
+| `ng` | array | yes | each one's fingers, even, as [2, 4] for 1 : 2; at most one may have half as many that are odd |
+| `type` | string | yes | their kind |
+
 ### `layout_pcell_mos`
 
 Generates a transistor master from the process's rules (once per size) and returns its cell's name.
@@ -1850,6 +1862,29 @@ The files an implementation run made, stage by stage: netlists, databases, const
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | an implementation run: <design>/run.N |
+
+### `flow_cell_alternatives`
+
+The library cells a cell of a run could be swapped for (flow_eco): the same pins and function by their Liberty, smallest first, each with its area.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | a cell of its library, as sg13g2_nand2_1 |
+| `run` | string | yes | an implementation run: <design>/run.N |
+
+### `flow_eco`
+
+Changes a finished run's layout a little (an engineering change order), as a new run: cells swapped for others with the same pins, buffers put in, an input moved to another net, or timing repaired to a margin. Placement stays where it is but for what no longer fits; routing, fill, sign-off, DRC and LVS run again. The original is untouched. Names are the routed netlist's, as timing_analyze gives them. Check a change that should not alter the function with formal_equivalence.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `buffer` | array |  | [{cell, net}]: a buffer after the net's driver, or [{cell, pin}]: before one pin, as _123_/A |
+| `connect` | array |  | [{pin, net}]: an input pin moved to another net, which changes what the chip does |
+| `hold_margin_ns` | number |  | the same for hold |
+| `run` | string | yes | the run to change: <design>/run.N |
+| `setup_margin_ns` | number |  | repair timing until setup is met with this to spare, at the corner the flow closes timing at |
+| `swap` | array |  | [{instance, cell}]: another size or threshold |
+| `wait` | boolean |  | wait for the run (default true) |
 
 ### `flow_explore`
 

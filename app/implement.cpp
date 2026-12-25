@@ -210,6 +210,8 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     markers_ = new QPushButton("Show DRC markers", central);
     lvs_ = new QPushButton("Show LVS and ERC findings", central);
     timing_ = new QPushButton("Timing", central);
+    eco_ = new QPushButton("Change…", central);
+    eco_->setToolTip("A small change to the finished layout, as a new run: cells swapped, buffers put in, timing repaired to a margin (an ECO)");
     equivalence_ = new QPushButton("Check Equivalence", central);
     patterns_ = new QPushButton("Test Patterns", central);
     patterns_->setToolTip("Makes the manufacturing test: patterns through the scan chains that show its stuck-at faults");
@@ -227,6 +229,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     top->addWidget(lvs_);
     top->addWidget(equivalence_);
     top->addWidget(patterns_);
+    top->addWidget(eco_);
     top->addWidget(timing_);
     top->addWidget(power_);
     top->addWidget(macro_);
@@ -268,6 +271,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     pipeline_->setToolTip("Click a finished stage to see the layout at that point");
     connect(pipeline_, &StagePipeline::stageClicked, this, [this](const QString& stage) { emit stageRequested(run_, stage); });
     connect(patterns_, &QPushButton::clicked, this, [this] { emit patternsRequested(run_); });
+    connect(eco_, &QPushButton::clicked, this, [this] { emit ecoRequested(run_); });
     connect(equivalence_, &QPushButton::clicked, this, [this] { emit equivalenceRequested(run_); });
     connect(timing_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, true); });
     connect(power_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, false); });
@@ -278,7 +282,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
         reasons_->setText(QString("Made %1/%2: %3 pins, %4 standard cells. Place it from the library like any cell.").arg(o["library"].toString(), o["cell"].toString()).arg(o["pins"].toArray().size()).arg(o["standard_cells"].toDouble()));
         session_.call("editor_open", {{"library", o["library"]}, {"cell", o["cell"]}, {"view", "layout"}});
     });
-    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
+    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Change…", "flow_eco"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
 
     poll_ = new QTimer(this);
     poll_->setInterval(1000);
@@ -305,7 +309,7 @@ void FlowRunView::refresh() {
     const QJsonObject st = r.value.toObject();
     const QString state = st["state"].toString();
     const bool running = state == "running";
-    title_->setText(QString("%1 on %2, %3 ns clock").arg(run_, st["platform"].toString()).arg(st["clock_period_ns"].toDouble()));
+    title_->setText(QString("%1 on %2, %3 ns clock").arg(run_, st["platform"].toString()).arg(st["clock_period_ns"].toDouble()) + (st.contains("eco_of") ? ", changed from " + st["eco_of"].toString() : QString()));
     pipeline_->setStages(st["stages"].toArray());
     stop_->setVisible(running);
     patterns_->setVisible(st["scan_chains"].toInt() > 0);
@@ -387,6 +391,7 @@ void FlowRunView::fillReport(const QJsonObject& report) {
     lvs_->setVisible(hasGds && lvsDiffers);
     timing_->setEnabled(hasGds);
     equivalence_->setEnabled(hasGds);
+    eco_->setEnabled(hasGds);
     patterns_->setEnabled(hasGds);
     power_->setEnabled(hasGds);
     macro_->setEnabled(hasGds);

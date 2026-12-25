@@ -4,14 +4,19 @@
 #include "app/formal_view.h"
 #include "app/test_stage.h"
 #include "app/implement.h"
+#include "app/palette.h"
+#include "app/signoff.h"
 #include "app/shell.h"
 
 #include <QApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QSettings>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 
 #include <cstdio>
@@ -163,6 +168,48 @@ int main(int argc, char** argv) {
                 if (b->text() == "Show Source") b->click();
         check(session.call("rtl_view_state", {{"file", QString::fromStdString((dir / "gcd.v").string())}}).value.toObject()["line"] == 2, "Show Source opens the source at its line");
         check(session.call("formal_view", {{"run", "gcd/equivalence.1"}}).value.toString().startsWith("Not equivalent: 1 point differs") && !session.call("formal_view", {{"run", "gcd/equivalence.7"}}).ok, "an equivalence that fails says how many points differ; a missing run is refused");
+
+        // Changing the finished layout from its timing: a right click on a path's cell offers the sizes it could be, and opens flow_eco's form filled in
+        fs::create_directories(finished / "signoff");
+        const QJsonObject path{{"slack_ns", 0.5}, {"corner", "typ"}, {"mode", ""}, {"startpoint", "a"}, {"endpoint", "b"}, {"steps", QJsonArray{
+            QJsonObject{{"instance", "_42_"}, {"cell", "sg13g2_nand2_1"}, {"pin", "_42_/Y"}, {"net", "n7"}, {"x_um", 1.0}, {"y_um", 2.0}, {"arrival_ns", 0.1}, {"slew_ns", 0.05}}}}};
+        fs::create_directories(finished / "results" / "ihp-sg13g2" / "gcd" / "base");
+        for (const char* f : {"6_final.odb", "6_final.sdc", "6_final.spef"}) std::ofstream(finished / "results" / "ihp-sg13g2" / "gcd" / "base" / f) << "x";
+        std::ofstream(finished / "signoff" / "timing.json") << QJsonDocument(QJsonObject{{"state", "done"}, {"analysis", QJsonObject{}}, {"corners", QJsonArray{}}, {"clocks", QJsonArray{}}, {"wns_ns", 0.0}, {"tns_ns", 0.0},
+            {"setup", QJsonArray{path}}, {"hold", QJsonArray{}}}).toJson().toStdString();
+        const cmd::Result sizes = session.call("flow_cell_alternatives", {{"run", "gcd/run.2"}, {"cell", "sg13g2_nand2_1"}});
+        if (!sizes.ok) std::printf("  SKIP: no platform files: %s\n", sizes.error.toStdString().c_str());
+        else {
+            check(sizes.value.toObject()["alternatives"].toArray().size() == 1 && !session.call("flow_cell_alternatives", {{"run", "gcd/run.2"}, {"cell", "nand"}}).ok, "a NAND2 comes in one other size; a cell the library lacks is refused");
+            check(session.call("timing_view", {{"run", "gcd/run.2"}}).ok, "the timing tab");
+            shell.resize(1400, 900);
+            shell.show();  // rows have places only once it has a size
+            QApplication::processEvents();
+            auto* timing = shell.findChild<app::SignoffView*>();
+            QStringList offered;
+            QString swap, buffer;
+            // the menu and the form each hold the event loop until answered
+            QTimer answer;
+            int turn = 0;
+            QObject::connect(&answer, &QTimer::timeout, [&] {
+                if (auto* form = qobject_cast<app::CommandForm*>(QApplication::activeModalWidget())) {
+                    const auto text = [&](const char* name) { auto* f = qobject_cast<QLineEdit*>(form->field(name)); return f ? f->text() : QString("?"); };
+                    (turn == 1 ? swap : buffer) = text("run") + " " + text(turn == 1 ? "swap" : "buffer");
+                    form->reject();
+                } else if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()); menu && !menu->property("answered").toBool()) {
+                    menu->setProperty("answered", true);
+                    auto* sizesMenu = menu->actions().value(0)->menu();
+                    if (offered.isEmpty()) for (auto* a : sizesMenu->actions()) offered << a->text();
+                    QAction* chosen = turn++ ? menu->actions().value(1) : sizesMenu->actions().value(0);
+                    QTimer::singleShot(0, menu, [chosen, menu] { chosen->trigger(); menu->close(); });  // not from in here: the form it opens needs this timer
+                }
+            });
+            answer.start(20);
+            for (int k = 0; k < 2; ++k) emit timing->detail()->customContextMenuRequested(timing->detail()->visualItemRect(timing->detail()->item(0, 0)).center());
+            answer.stop();
+            check(offered == QStringList{"sg13g2_nand2_2   10.8864 µm²"} && swap.startsWith("gcd/run.2 ") && swap.contains("\"_42_\"") && swap.contains("\"sg13g2_nand2_2\"") && buffer.contains("\"n7\""),
+                  "a right click on a path's cell (" + session.call("timing_report", {{"run", "gcd/run.2"}}).error.toStdString() + "): " + offered.join(", ").toStdString() + "; the form then holds " + swap.toStdString() + " and " + buffer.toStdString());
+        }
     }
     QSettings().clear();
     fs::remove_all(dir);

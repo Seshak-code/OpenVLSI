@@ -638,8 +638,14 @@ def step_liberate(m, work, flowdir):
         r = m("lib_characterize", library="sg13g2_stdcell", cell=cell, view="extracted")
         mean = max(v["mean_relative"] for a in r["arcs"] for v in a["compare"].values() if isinstance(v, dict))
         got = {c["pin"] for c in r["constraints"] if c["type"] != "min_pulse_width"}
-        check({a["input"] for a in r["arcs"]} == inputs and got == limited and mean < LIB_MEAN and r["constraint_worst_ns"] * 1e3 < 2.5 * LIB_LIMIT,
-              f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {r['constraint_worst_ns'] * 1e3:.0f} ps from IHP's at worst; in {r['seconds']:.0f} s")
+        # The scan enable chooses between two data inputs: its limits depend on what they hold. Ours are the worst of that, IHP's are not: ours are the longer
+        tables = [(c["pin"], v) for c in r["constraints"] for v in c["compare"].values() if isinstance(v, dict)]
+        far = max(v["max_absolute_ns"] for p, v in tables if p != "SCE") * 1e3
+        select = [v for p, v in tables if p == "SCE"]
+        check({a["input"] for a in r["arcs"]} == inputs and got == limited and mean < LIB_MEAN and far < 2.5 * LIB_LIMIT and
+              all(v["max_absolute_ns"] * 1e3 < 2.5 * LIB_LIMIT or v["worst"]["ours_ns"] > v["worst"]["reference_ns"] for v in select),
+              f"{cell}: {sorted(inputs)} to its output within {mean:.1%} of IHP's on average; limits on {sorted(got)}, {far:.0f} ps from IHP's at worst"
+              + (f" (the scan enable's {max(v['max_absolute_ns'] for v in select) * 1e3:.0f} longer: the worst of what it chooses between)" if select else "") + f"; in {r['seconds']:.0f} s")
     check(fn["sg13g2_nand2_1"] == {"Y": "!(A*B)"} and fn["sg13g2_inv_1"] == {"Y": "!A"} and fn["sg13g2_xor2_1"] == {"X": "(A*!B)+(!A*B)"}, f"functions from the truth table: {fn}")
     # OpenSTA reads them, and times a path through them as through IHP's own
     ihp = os.path.join(flowdir, "platforms/ihp-sg13g2/lib/sg13g2_stdcell_typ_1p20V_25C.lib")

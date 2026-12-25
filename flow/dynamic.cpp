@@ -170,8 +170,7 @@ double CellEnergy::Table::at(double slew, double load) const {
 std::map<std::string, std::shared_ptr<const CellEnergy>> readEnergies(const std::vector<std::string>& liberty, const std::set<std::string>& kinds) {
     std::map<std::string, std::shared_ptr<const CellEnergy>> out;
     for (const auto& file : liberty) {
-        std::ifstream in(file);
-        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const std::string text = libertyText(file);
         std::map<std::string, LibGroup> templates;
         double ns = 1, farads = 1e-12, volts = 1;
         const std::string head = text.substr(0, 20000);

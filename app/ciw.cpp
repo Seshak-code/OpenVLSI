@@ -6,6 +6,7 @@
 #include "app/formal_view.h"
 #include "app/implement.h"
 #include "app/coverage_view.h"
+#include "app/palette.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -242,6 +243,7 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      if (p.ok) session_.call("dft_view", {{"run", p.value.toObject()["run"]}});
                                      else note(p.error, true);
                                  });
+                                 connect(view, &FlowRunView::ecoRequested, this, [this](const QString& r) { changeLayout(r, {}); });
                                  connect(view, &FlowRunView::equivalenceRequested, this, [this](const QString& r) {
                                      const cmd::Result e = session_.call("formal_equivalence", {{"flow_run", r}, {"wait", false}});
                                      if (e.ok) session_.call("formal_view", {{"run", e.value.toObject()["run"]}});
@@ -449,9 +451,25 @@ RtlEditor* Ciw::rtlEditor(const QString& file, const QString& design) {
     return view;
 }
 
+void Ciw::changeLayout(const QString& run, const QJsonObject& change) {
+    QJsonObject prefill = change;
+    prefill["run"] = run, prefill["wait"] = false;  // in the background: its tab follows it
+    CommandForm form(*session_.registry().find("flow_eco"), prefill, this);
+    if (form.exec() != QDialog::Accepted) return;
+    QJsonObject args;
+    QString error;
+    if (!form.arguments(&args, &error)) return note(error, true);
+    const cmd::Result r = session_.call("flow_eco", args);
+    if (r.ok) session_.call("flow_view", {{"run", r.value.toObject()["run"]}});
+    else note(r.error, true);
+}
+
 SignoffView* Ciw::signoffView(const QString& run, SignoffView::Kind kind) {
     auto& view = signoffViews_[run + (kind == SignoffView::Kind::Timing ? "/timing" : "/power")];
-    if (!view) view = new SignoffView(session_, run, kind, this);
+    if (!view) {
+        view = new SignoffView(session_, run, kind, this);
+        connect(view, &SignoffView::changeRequested, this, &Ciw::changeLayout);
+    }
     present(view);
     return view;
 }
