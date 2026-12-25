@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace flow {
 
@@ -12,12 +15,29 @@ namespace {
 struct Grid {
     std::string elements;                                      // its resistors and sources, nodes and names prefixed
     std::map<std::string, std::vector<std::string>> sinks;     // instance -> nodes, prefixed
+    long nodes = 0, resistors = 0, read = 0;
 };
-Grid readGrid(const std::string& file, const std::string& prefix) {
+// The grid without the nodes nothing stands on, exactly: a dead end carries no current, a node between two resistors is their sum, and one of three is a triangle.
+// `stands`: whether a cell draws from it or puts capacitance on it.
+Grid readGrid(const std::string& file, const std::string& prefix, const std::function<bool(const std::string&)>& stands) {
     std::ifstream in(file);
     if (!in) throw std::runtime_error("OpenROAD wrote no grid: " + file);
     Grid g;
-    std::ostringstream out;
+    std::unordered_map<std::string, int> index;
+    std::vector<std::string> names;
+    std::vector<std::vector<std::pair<int, double>>> to;  // conductances
+    std::vector<char> kept;
+    const auto node = [&](const std::string& n) {
+        const auto [it, fresh] = index.try_emplace(n, (int)names.size());
+        if (fresh) names.push_back(n), to.emplace_back(), kept.push_back(0);
+        return it->second;
+    };
+    const auto half = [&](int a, int b, double s) {
+        for (auto& [other, have] : to[(size_t)a]) if (other == b) { have += s; return; }
+        to[(size_t)a].push_back({b, s});
+    };
+    const auto join = [&](int a, int b, double s) { if (a != b) half(a, b, s), half(b, a, s); };
+    std::ostringstream sources;
     std::string sink;
     for (std::string line; std::getline(in, line);) {
         static const std::string label = "* Sink for ";
@@ -32,18 +52,47 @@ Grid readGrid(const std::string& file, const std::string& prefix) {
         std::string name, a, b, value, last;
         if (line[0] == 'R' && words >> name >> a >> b >> value) {
             if (const size_t eq = value.find('='); eq != std::string::npos) value = value.substr(eq + 1);
-            out << name << prefix << " " << prefix << a << " " << prefix << b << " " << value << "\n";
+            join(node(a), node(b), 1 / std::max(std::atof(value.c_str()), 1e-6));
         } else if (line[0] == 'V' && words >> name >> a >> b) {
             while (words >> value) last = value;
-            out << name << prefix << " " << prefix << a << " 0 " << last << "\n";
+            kept[(size_t)node(a)] = 1;
+            sources << name << prefix << " " << prefix << a << " 0 " << last << "\n";
         } else if (line[0] == 'I' && words >> name >> a >> b) {
-            const std::string node = a == "0" ? b : a;
+            const std::string at = a == "0" ? b : a;
             if (sink.empty()) throw std::runtime_error("the grid has a sink with no name: " + line);
-            g.sinks[sink].push_back(prefix + node);
+            g.sinks[sink].push_back(prefix + at);
+            if (stands(sink)) kept[(size_t)node(at)] = 1;
         }
     }
-    g.elements = out.str();
-    if (g.elements.empty() || g.sinks.empty()) throw std::runtime_error("the grid has no wires or feeds nothing: " + file);
+    if (names.empty() || g.sinks.empty()) throw std::runtime_error("the grid has no wires or feeds nothing: " + file);
+    g.read = (long)names.size();
+    std::vector<char> gone(names.size(), 0);
+    std::vector<int> next;
+    for (size_t k = 0; k < names.size(); ++k) if (!kept[k] && to[k].size() <= 3) next.push_back((int)k);
+    while (!next.empty()) {
+        const int n = next.back();
+        next.pop_back();
+        if (gone[(size_t)n] || to[(size_t)n].size() > 3) continue;
+        const auto around = std::move(to[(size_t)n]);
+        gone[(size_t)n] = 1;
+        double sum = 0;
+        for (const auto& [m, s] : around) {
+            sum += s;
+            auto& back = to[(size_t)m];
+            back.erase(std::remove_if(back.begin(), back.end(), [&](const auto& x) { return x.first == n; }), back.end());
+        }
+        for (size_t x = 0; x < around.size(); ++x)
+            for (size_t y = x + 1; y < around.size(); ++y) join(around[x].first, around[y].first, around[x].second * around[y].second / sum);
+        for (const auto& [m, s] : around) if (!kept[(size_t)m] && to[(size_t)m].size() <= 3) next.push_back(m);
+    }
+    std::ostringstream out;
+    out.precision(9);
+    for (size_t k = 0; k < names.size(); ++k) {
+        if (gone[k]) continue;
+        ++g.nodes;
+        for (const auto& [m, s] : to[k]) if ((size_t)m > k) out << "R" << g.resistors++ << prefix << " " << prefix << names[k] << " " << prefix << names[(size_t)m] << " " << 1 / s << "\n";
+    }
+    g.elements = out.str() + sources.str();
     return g;
 }
 
@@ -80,7 +129,10 @@ double pulse(double t, double at, double w) {
 }  // namespace
 
 DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
-    const Grid vdd = readGrid(c.vddGrid, "d_"), vss = readGrid(c.vssGrid, "s_");
+    std::unordered_set<std::string> standing;  // a filler with no transistors stands on nothing
+    for (const auto& cell : c.cells) if (cell.capacitance > 0 || cell.internal + cell.switching + cell.leakage > 0) standing.insert(cell.name);
+    const auto stands = [&](const std::string& name) { return standing.count(name) > 0; };
+    const Grid vdd = readGrid(c.vddGrid, "d_", stands), vss = readGrid(c.vssGrid, "s_", stands);
     std::map<std::string, const VcdSignal*> signals;
     for (const auto& s : v.vars) signals[s.name] = &s;
     std::vector<double> rises;
@@ -124,9 +176,22 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
     d.cycle = (long)busiest, d.cycles = (long)charge.size();
     d.cycleCharge = charge[busiest];
     for (const double q : charge) d.averageCharge += q / (double)charge.size();
-    const double period = rises[busiest + 1] - rises[busiest];
-    d.start = std::max(0.0, rises[busiest] - period / 2);
-    d.stop = rises[busiest + 1];
+    // the part of the cycle, from just before its edge, that draws most
+    const double lead = std::min(0.2e-9, (rises[busiest + 1] - rises[busiest]) / 2), from = std::max(0.0, rises[busiest] - lead), to = rises[busiest + 1];
+    d.start = from, d.stop = to;
+    if (to - from > c.windowSeconds) {
+        std::vector<std::pair<double, double>> in;
+        for (const auto& x : draws) if (x.at >= from && x.at <= to) in.push_back({x.at, x.fromVdd});
+        std::sort(in.begin(), in.end());
+        double sum = 0, most = -1;
+        const double span = c.windowSeconds - 2 * lead;
+        for (size_t first = 0, last = 0; first < in.size(); sum -= in[first++].second) {
+            while (last < in.size() && in[last].first <= in[first].first + span) sum += in[last++].second;
+            if (sum > most) most = sum, d.start = std::max(from, in[first].first - lead);
+        }
+        d.stop = std::min(to, d.start + c.windowSeconds);
+    }
+    d.nodes = vdd.nodes + vss.nodes, d.resistors = vdd.resistors + vss.resistors, d.nodesRead = vdd.read + vss.read;
     const size_t steps = (size_t)std::ceil((d.stop - d.start) / c.stepSeconds - 1e-6) + 1;
 
     // each cell's current from VDD and into VSS, step by step: the charge of the half steps either side, so that none is lost
@@ -172,11 +237,9 @@ DynamicDeck dynamicDeck(const DynamicConfig& c, const Vcd& v) {
     };
     for (size_t k = 0; k < c.cells.size(); ++k) {
         const DynamicCell& cell = c.cells[k];
+        if (!stands(cell.name)) continue;
         const auto up = vdd.sinks.find(cell.name), down = vss.sinks.find(cell.name);
-        if (up == vdd.sinks.end() || down == vss.sinks.end()) {
-            if (cell.internal + cell.switching + cell.leakage <= 0) continue;  // a cell with no supply pins (an antenna diode)
-            throw std::runtime_error("the power grid does not feed " + cell.name);
-        }
+        if (up == vdd.sinks.end() || down == vss.sinks.end()) throw std::runtime_error("the power grid does not feed " + cell.name);
         const auto drawn = currents.find(k);
         const size_t n = std::min(up->second.size(), down->second.size());  // ponytail: a macro's pins paired in order and sharing evenly; its own grid is not in OpenROAD's
         for (size_t p = 0; p < n; ++p) {

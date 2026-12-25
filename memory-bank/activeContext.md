@@ -18,6 +18,13 @@
   - Hierarchy: `flow_run {block}` and `{blocks}`; a run's `6_macros.txt` (`flow::macrosOf`) says what else its timing, proof and gate-level test must read. m5_gate `--blocks` 8/8.
   - `timing_analyze`: `crosstalk` (`flow/crosstalk`, checked on transistors by `tools/crosstalk_check.py` in m5_gate); reads a macro's Liberty at each corner;
     each corner's slack is its worst path's (it was the first OpenSTA listed: the reset group's); half-cycle paths in the minimum period (OpenSTA leaves them out).
+  - `power_analyze {dynamic}` (`flow/dynamic`): the drop over time. `menu_item_set`: menu items from a script.
+- **Open, the session stopped at its usage limit:**
+  - The dynamic drop (87 mV on gcd at 5 ns, against 3.5 static) is NOT compared with the transistors: put write_pg_spice's grids inside test_spice's deck, each cell's VDD/VSS on its
+    own sink node, and compare the same `cycle`. Its new checks in m5_gate have not run.
+  - On the RV32I core (339,000 resistors) TreeSPICE died after 3.5 minutes (exit -1, no message); and that core's gate-level test at block level failed (its bench adapted from tb_chip.v): neither looked into.
+  - m5_gate with `--pdk --osdi` was stopped in its transistor steps (62 passed, none failed); m7_gate's liberate step needs a rerun (its latch and scan check was fixed, not run).
+  - Next: toggle coverage from the tests' recordings; clock gates in characterization.
 - **Learned:**
   - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
   - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.

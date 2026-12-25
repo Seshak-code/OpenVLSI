@@ -26,18 +26,20 @@ struct DynamicConfig {
     double supply = 1.2;
     double stepSeconds = 10e-12;
     long cycle = -1;               // which clock cycle of the recording; -1: the one that draws most
+    double windowSeconds = 4e-9;   // how much of it, where it draws most: a slow clock's cycle is quiet for most of its length
 };
 
 struct DynamicDeck {
     std::string text;                                // up to and with .end
     struct Place { std::string cell, vdd, vss; double x, y; };  // the nodes a cell stands on (a macro has several), x and y in database units
     std::vector<Place> places;
-    double start = 0, stop = 0;      // s, in the recording: the cycle with half a one before it; the deck's time 0 is start
+    double start = 0, stop = 0;      // s, in the recording: the part of the cycle simulated; the deck's time 0 is start
     long cycle = 0, cycles = 0;      // which, of how many
     double cycleCharge = 0, averageCharge = 0;  // C drawn in it, and in a cycle on average
     double peakCurrent = 0;          // A, of all cells together in one step
     double capacitance = 0;          // F, of all cells
     long events = 0;                 // that draw current in the window
+    long nodes = 0, resistors = 0, nodesRead = 0;  // of the two grids, as simulated and as OpenROAD wrote them
 };
 // Every cell's average power times the recording's length is the energy its events share: switching energy by its outputs' transitions (drawn from VDD as one rises,
 // into VSS as it falls), internal energy by those and its clock's edges, leakage all along. Throws with what is missing: a grid, a clock, a cell the grid does not feed.

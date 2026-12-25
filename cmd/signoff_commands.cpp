@@ -695,7 +695,7 @@ QJsonObject dynamicDrop(const Run& r, double supply, const Activity& activity, c
     }
     return {{"worst_drop_mv", worst[0].drop * 1e3}, {"worst_percent", worst[0].drop / supply * 100}, {"average_worst_mv", sum / (double)worst.size() * 1e3}, {"worst_instance", q(worst[0].cell)},
             {"at_ns", (deck.start + worst[0].time) * 1e9}, {"cycle", (double)deck.cycle}, {"cycles", (double)deck.cycles}, {"cycle_pc", deck.cycleCharge * 1e12}, {"average_cycle_pc", deck.averageCharge * 1e12},
-            {"peak_current_ma", deck.peakCurrent * 1e3}, {"capacitance_pf", deck.capacitance * 1e12}, {"events", (double)deck.events}, {"nodes", (double)deck.places.size() * 2}, {"unmeasured_cells", (double)unmeasured}, {"highest", list}};
+            {"peak_current_ma", deck.peakCurrent * 1e3}, {"capacitance_pf", deck.capacitance * 1e12}, {"events", (double)deck.events}, {"window_ns", (deck.stop - deck.start) * 1e9}, {"nodes", (double)deck.nodes}, {"nodes_read", (double)deck.nodesRead}, {"unmeasured_cells", (double)unmeasured}, {"highest", list}};
 }
 
 void analyzePower(const Run& r, double supply, const Activity& activity, const std::string& corner, const QJsonObject& analysis, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
