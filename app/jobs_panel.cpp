@@ -1,9 +1,11 @@
 #include "app/jobs_panel.h"
+#include "app/ui_commands.h"
 
 #include <QFontDatabase>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSplitter>
 #include <QTimer>
@@ -28,12 +30,26 @@ JobsPanel::JobsPanel(Session& session, std::function<void(const QString&, bool)>
     list_->setRootIsDecorated(false);
     list_->setUniformRowHeights(true);
     list_->setAccessibleName("Jobs");
-    log_ = new QPlainTextEdit(split);
+    auto* right = new QWidget(split);
+    auto* column = new QVBoxLayout(right);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    log_ = new QPlainTextEdit(right);
     log_->setReadOnly(true);
     log_->setMaximumBlockCount(20000);
     log_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     log_->setAccessibleName("Job log");
     log_->setPlaceholderText("Choose a job to watch what it prints");
+    stop_ = new QPushButton("Stop Job", right);
+    stop_->setToolTip("Stops the chosen job, if this window started it");
+    stop_->setEnabled(false);
+    column->addWidget(log_);
+    column->addWidget(stop_, 0, Qt::AlignRight);
+    connect(stop_, &QPushButton::clicked, this, [this] {
+        const cmd::Result r = session_.call("job_stop", {{"job", shown_}});
+        if (!r.ok) tell_(r.error, true);
+    });
+    bindActions(this, {{"Stop Job", "job_stop"}});
     split->setSizes({580, 560});
     split->setChildrenCollapsible(false);
     layout->addWidget(split);
@@ -43,6 +59,7 @@ JobsPanel::JobsPanel(Session& session, std::function<void(const QString&, bool)>
         shown_ = job;
         next_ = -1;
         log_->clear();
+        stop_->setEnabled(states_.count(shown_) && states_[shown_] == "running");
         follow();
     });
     connect(list_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* item) { emit opened(item->data(0, Qt::UserRole).toString()); });
@@ -106,6 +123,7 @@ void JobsPanel::refresh() {
     list_->blockSignals(false);
     for (int c = 0; c < 4; ++c) list_->resizeColumnToContents(c);
     first_ = false;
+    stop_->setEnabled(states_.count(shown_) && states_[shown_] == "running");
     if (running != running_) emit runningChanged(running_ = running);
     if (isVisible() && !shown_.isEmpty()) follow();
 }

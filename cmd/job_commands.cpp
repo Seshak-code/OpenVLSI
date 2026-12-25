@@ -2,6 +2,7 @@
 // and what its tools printed, so this reads those and needs no register of its own.
 #include "cmd/registry.h"
 #include "oadb/oadb.h"
+#include "sim/ade.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -128,9 +129,28 @@ QJsonObject job(const fs::path& ws, const Found& f) {
     return out;
 }
 
+fs::path directory(Context& c, const QString& id) {
+    static const QRegularExpression name("^(implementation|verification|testing|characterization|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
+    if (!name.match(id).hasMatch() || id.contains("..")) throw std::invalid_argument("a job is named as jobs_list does, not '" + id.toStdString() + "'");
+    const fs::path dir = base(c) / id.toStdString();
+    if (!fs::is_directory(dir)) throw std::invalid_argument("no job " + id.toStdString());
+    return dir;
+}
+
 }  // namespace
 
 void addJobCommands(Registry& r) {
+    r.add({"job_stop", "Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).",
+           object({{"job", param("string", "a job, as jobs_list names it: implementation/gcd/run.1")}}),
+           [](Context& c, const QJsonObject& a) {
+               const fs::path dir = directory(c, a["job"].toString());
+               const QJsonObject j = job(base(c), {dir, dir / (fs::exists(dir / "history.json") ? "history.json" : "run.json"), {}});
+               if (j["state"] != "running") throw std::invalid_argument(a["job"].toString().toStdString() + " is not running (" + j["state"].toString().toStdString() + ")");
+               // ponytail: the cancel flag lives in the process running it; stopping another process's job needs a request on disk
+               if (!c.jobs || !c.jobs->cancel(dir.string())) throw std::invalid_argument(a["job"].toString().toStdString() + " was started by another process, or in the foreground: stop it there");
+               return QJsonValue(QJsonObject{{"job", a["job"]}, {"state", "stopping"}});
+           },
+           true});
     r.add({"jobs_list", "The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what "
                         "it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.",
            object({}, {{"running", param("boolean", "only those running (default false)")}, {"limit", param("integer", "at most this many (default 50)")}}),
@@ -149,11 +169,8 @@ void addJobCommands(Registry& r) {
     r.add({"job_log", "What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.",
            object({{"job", param("string", "a job, as jobs_list names it: implementation/gcd/run.1")}}, {{"from", param("integer", "the offset the last call returned as next")}}),
            [](Context& c, const QJsonObject& a) {
-               static const QRegularExpression name("^(implementation|verification|testing|characterization|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
                const QString id = a["job"].toString();
-               if (!name.match(id).hasMatch() || id.contains("..")) throw std::invalid_argument("a job is named as jobs_list does, not '" + id.toStdString() + "'");
-               const fs::path dir = base(c) / id.toStdString();
-               if (!fs::is_directory(dir)) throw std::invalid_argument("no job " + id.toStdString());
+               const fs::path dir = directory(c, id);
                const std::string log = logOf(id.section('/', 0, 0).toStdString());
                if (log.empty()) throw std::invalid_argument("an ADE run keeps no log of its own: its points do (ade_history_get)");
                std::ifstream f(dir / log, std::ios::binary | std::ios::ate);

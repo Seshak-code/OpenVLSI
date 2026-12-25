@@ -9,6 +9,7 @@
 #include <map>
 
 class QPlainTextEdit;
+class QPushButton;
 class QTreeWidget;
 
 namespace app {
@@ -32,6 +33,7 @@ private:
     std::function<void(const QString&, bool)> tell_;
     QTreeWidget* list_;
     QPlainTextEdit* log_;
+    QPushButton* stop_;
     QString shown_;    // the job in the log
     qint64 next_ = -1;  // where its output was read to; -1 nothing yet
     std::map<QString, QString> states_;  // job -> its last state, to tell a change

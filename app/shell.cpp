@@ -732,6 +732,8 @@ bool Shell::runForm(const QString& command, const QJsonObject& prefill) {
         if (form.exec() != QDialog::Accepted) return false;
         QString error;
         if (!form.arguments(&args, &error)) return false;
+        // a run goes to the background (the Jobs tab follows it) unless the form says otherwise: waiting freezes the window
+        if (c->params["properties"].toObject().contains("wait") && !args.contains("wait")) args["wait"] = false;
     }
     const bool ok = ciw_->runLine(command + " " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
     if (!ok) showConsole(true);
