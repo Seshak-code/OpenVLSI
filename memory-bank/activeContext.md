@@ -1,6 +1,6 @@
 # Active Context
 
-**Last session: Claude Code (dev), 2026-12-25 — the suite, continued, on `rebuild/suite2` (after #70, merged): one PR, #71 (draft); TreeSPICE's is #40, to merge first**
+**Last session: Claude Code (dev), 2026-12-25 — the suite, continued, on `rebuild/suite2`: OpenVLSI #71 and TreeSPICE #40, both merged by the owner 2026-12-25; the engine pointer is #40's merge commit**
 
 - **Done, each with its check:**
   - Gate-level tests read all of their delays: Icarus stops at an SDF's first bus bit and at a memory's conditional checks, so every cell after a memory had run with none
