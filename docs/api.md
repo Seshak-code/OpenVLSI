@@ -1757,7 +1757,7 @@ The explorations on disk, per design oldest first: each one's name, platform, sw
 
 ### `flow_explore_report`
 
-An exploration's points side by side: each one's values, run, state, and from its report the shortest clock period and top frequency, slacks, area, power, energy a cycle, DRC and LVS; whether it passes; `front` where no other passing point is as good in speed, area and energy; and the best of each.
+An exploration's points side by side: each one's values, run, state, and from its report the shortest clock period and top frequency, slacks, cell and die area, power, energy a cycle, DRC and LVS; whether it passes; `front` where no other passing point is as good in speed, die area and energy; and the best of each.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -1849,6 +1849,14 @@ Returns each tool a flow run needs: found or missing, its path and version, and 
 
 ## Verify (*app*)
 
+### `formal_view`
+
+Opens a formal run as a tab: its properties and the waveform of what breaks them, or what differs (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a formal run: <design>/properties.N or <design>/equivalence.N |
+
 ### `verify_view`
 
 Opens a verification run as the Verify stage does: a DRC on its layout with its markers, an LVS's summary. Returns what the panel says.
@@ -1856,6 +1864,109 @@ Opens a verification run as the Verify stage does: a DRC on its layout with its 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | a verification run |
+
+## Formal verification
+
+### `formal_equivalence`
+
+Proves that a netlist does what its RTL says, for every input and without a testbench (Conformal's job): an implementation run's routed netlist against its sources, or any two given. Returns whether they are equivalent, how many points were compared, and the outputs and registers (name.d: its next state) that differ or are undecided.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `clock` | string |  | the clock input (default the run's, or one of a usual name) |
+| `flow_run` | string |  | an implementation run: <design>/run.N |
+| `liberty` | array |  | the netlist's cells, without a run: Liberty files |
+| `macros` | array |  | black boxes both sides place, as memories: their Liberty files |
+| `netlist` | string |  | the netlist, in place of the run's (one edited by hand, say): an absolute path |
+| `recoded` | array |  | registers synthesis encoded anew, as ctrl.state (found by themselves when small) |
+| `reset` | string |  | the reset input, !name when active low (default: one of a usual name); "" none: any starting state |
+| `timeout_s` | integer |  | per point that needs following through time (default 30) |
+| `top` | string |  | the top module, without a run |
+| `verilog` | array |  | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, formal_result, job_stop) |
+
+### `formal_list`
+
+The formal runs on disk, per design: each one's run, kind, state and outcome.
+
+### `formal_prove`
+
+Proves the assert statements in a design's RTL for every input and for ever, or breaks them with a waveform, and finds a way to each cover statement (Jasper's job). They are read with FORMAL defined. Each property comes back proven, fails, vacuous (its condition never happens), covered, unreachable, or undecided in the time given.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `clock` | string |  | the clock input (default: one of a usual name) |
+| `design` | string |  | a digital design (rtl_design_set): its sources and top |
+| `properties` | array |  | only these, by name (default all) |
+| `reset` | string |  | the reset input, !name when active low (default: one of a usual name); "" none: any starting state |
+| `timeout_s` | integer |  | per property (default 60) |
+| `top` | string |  | the top module |
+| `verilog` | array |  | the Verilog sources: absolute paths |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, formal_result, job_stop) |
+
+### `formal_result`
+
+A formal run's record: its state and, once done, what formal_equivalence or formal_prove returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <design>/equivalence.N or <design>/properties.N |
+
+## Characterization
+
+### `lib_characterize`
+
+Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
+| `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
+| `library` | string | yes | the cell's library (pdk_install_cells) |
+| `loads` | array |  | output loads, pF, instead of the reference's |
+| `predriver` | string |  | the inverter of the library that drives inputs, as characterization tools do (default its *inv_4); ramp: a linear ramp |
+| `reference` | string |  | a Liberty file to take the indices from and compare with (default: the platform's at the corner) |
+| `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
+| `timeout_s` | integer |  | per simulation (default 600) |
+| `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, lib_characterize_result, job_stop) |
+| `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
+
+### `lib_characterize_result`
+
+A characterization run's result, as lib_characterize returned it when it finished; an error says why there is none (still running, failed).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
+
+## Jobs
+
+### `job_log`
+
+What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `from` | integer |  | the offset the last call returned as next |
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
+### `job_stop`
+
+Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
+
+### `jobs_list`
+
+The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `limit` | integer |  | at most this many (default 50) |
+| `running` | boolean |  | only those running (default false) |
 
 ## Verify
 
@@ -2139,66 +2250,17 @@ Opens a script console as a tab: Tcl (every command as `name -param value`, resu
 |---|---|---|---|
 | `language` | string | yes | tcl or python |
 
-### `job_log`
-
-What a job's tools have printed, as it grows: the text from a byte offset on, and the offset to ask from next. Without one, the log's last 64 KiB.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `from` | integer |  | the offset the last call returned as next |
-| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
-
-### `job_stop`
-
-Stops a job this session started in the background, killing its tools; it ends as stopped (jobs_list).
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `job` | string | yes | a job, as jobs_list names it: implementation/gcd/run.1 |
-
-### `jobs_list`
-
-The workspace's jobs, the latest first, whoever started them: implementation, DRC, LVS, tests, characterization and ADE runs. Each one's kind, what it is on, its state (running, done, failed, stopped, interrupted when its process is gone), stage, result, seconds and whether it has a log.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `limit` | integer |  | at most this many (default 50) |
-| `running` | boolean |  | only those running (default false) |
-
-### `lib_characterize`
-
-Characterizes a standard cell on TreeSPICE (Liberate's job): a gate's function from a DC truth table, or a flip-flop's or latch's setup, hold, recovery, removal and shortest pulses; then its power and each timing arc's delay and output transition over input transitions and output loads, as an NLDM Liberty file. The indices are the reference Liberty's for the cell (the platform's at the corner, by default), and every value is compared with it. Returns the file, the function, the arcs with their tables and their differences from the reference, and the pins' capacitance.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `cell` | string | yes | a gate, flip-flop (scan too) or latch with a spice property |
-| `corner` | string |  | the platform's transistor-level corner (slow, typ, fast); default typ |
-| `library` | string | yes | the cell's library (pdk_install_cells) |
-| `loads` | array |  | output loads, pF, instead of the reference's |
-| `predriver` | string |  | the inverter of the library that drives inputs, as characterization tools do (default its *inv_4); ramp: a linear ramp |
-| `reference` | string |  | a Liberty file to take the indices from and compare with (default: the platform's at the corner) |
-| `slews` | array |  | input transitions, ns (20-80 %), instead of the reference's |
-| `timeout_s` | integer |  | per simulation (default 600) |
-| `view` | string |  | an extracted view of the cell (verify_extract) to characterize as laid out, with its diffusions and wiring; default the cell's own netlist, which counts every transistor's diffusions whole |
-| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, lib_characterize_result, job_stop) |
-| `wiring` | boolean |  | with view: its wiring capacitance too (default true) |
-
-### `lib_characterize_result`
-
-A characterization run's result, as lib_characterize returned it when it finished; an error says why there is none (still running, failed).
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
-
 ### `power_analyze`
 
-IR drop and electromigration of a run's power grid through OpenROAD's PSM, net by net: worst and average drop, where it is worst, the largest current in a grid resistor. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).
+A run's power, and what its power grid makes of it. The power by kind of cell and the cells that take most, with the activity of a gate-level test when one is given (its recording, its clock as the test ran it), else OpenSTA's estimate. Through OpenROAD's PSM, net by net: worst and average IR drop and where; the largest current, and electromigration: each wire's and via's current against the process's limit for its width or cuts. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
+| `corner` | string |  | a corner's Liberty (default the platform's nominal) |
+| `dut` | string |  | the design's instance in that test, as tb.dut (default: as the test was run) |
 | `run` | string | yes | an implementation run: <design>/run.N |
 | `supply_v` | number |  | the supply, in volts |
+| `test` | string |  | a gate-level test of this run, <name>/run.N: its activity |
 | `wait` | boolean |  | wait for it (default true) |
 
 ### `power_map`
@@ -2366,12 +2428,13 @@ A timing or power tab's summary and rows.
 
 ### `timing_analyze`
 
-Static timing of a run's routed design through OpenSTA, in every mode at every corner of its platform (or those named), with its extracted parasitics: per mode and corner (the entries of corners) WNS, TNS, each clock's minimum period and whether it is met; overall the worst of them, and the worst setup and hold paths across them step by step, each saying its mode and corner. A mode is a set of constraints (an SDC file); with none given there is one, func, the run's own. rc derates the extracted resistance and capacitance at a corner. analysis in the result is what was asked, to run it again. Waits and returns it, or with wait false starts it in the background (poll timing_report).
+Static timing of a run's routed design through OpenSTA, in every mode at every corner of its platform (or those named), with its extracted parasitics: per mode and corner (the entries of corners) WNS, TNS, each clock's minimum period and whether it is met; overall the worst of them, and the worst setup and hold paths across them step by step, each saying its mode and corner. A mode is a set of constraints (an SDC file); with none given there is one, func, the run's own. rc derates the extracted resistance and capacitance at a corner, ocv the delays of early and late paths. analysis in the result is what was asked, to run it again. Waits and returns it, or with wait false starts it in the background (poll timing_report).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `corners` | array |  | corner names, as slow, typ, fast (default all the platform has) |
 | `modes` | array |  | the modes, as [{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]; sdc left out is the run's own constraints |
+| `ocv` | object |  | on-chip variation: per corner, what early and late path delays are multiplied by, as {"slow": {"early": 0.95, "late": 1.05}}; the clock path both share is counted once |
 | `paths` | integer |  | how many paths per group (default 20) |
 | `rc` | object |  | per corner, what to multiply the extracted resistance and capacitance by, as {"slow": {"r": 1.15, "c": 1.1}}; a corner not named keeps what was extracted |
 | `run` | string | yes | an implementation run: <design>/run.N |

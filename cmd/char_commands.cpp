@@ -24,13 +24,13 @@
 // ponytail: gates, flip-flops and latches; no clock gates, no flip-flop with an enable (next_state naming its state), no clear-to-preset
 // limits; NLDM only (no CCS, no LVF); a function written as a sum of minterms (correct, not minimal).
 #include "cmd/registry.h"
+#include "cmd/run_record.h"
 #include "flow/rtl_flow.h"
 #include "sim/ade.h"
 #include "sim/netlist.h"
 #include "sim/run.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 
@@ -43,6 +43,7 @@
 #include <fstream>
 #include <future>
 #include <regex>
+#include <set>
 #include <optional>
 #include <sstream>
 
@@ -334,39 +335,8 @@ struct Arc {
     Tables energy;  // rise_power, fall_power [slew][load], pJ
 };
 
-// A run's record and log, as the other jobs keep theirs (jobs_list, job_log): run.json says its state and stage, characterize.log what it did
-struct Record {
-    fs::path dir;
-    QJsonObject rec;
-    const std::atomic<bool>* cancel = nullptr;
-
-    static double now() { return double(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) / 1e3; }
-    void write() const {
-        std::ofstream(dir / "run.json.tmp") << QJsonDocument(rec).toJson().toStdString();
-        fs::rename(dir / "run.json.tmp", dir / "run.json");
-    }
-    void say(const std::string& line) const {
-        const std::string at = QDateTime::currentDateTime().toString("HH:mm:ss").toStdString();
-        std::ofstream(dir / "characterize.log", std::ios::app) << at << "  " << line << "\n";
-    }
-    void stage(const std::string& name) {
-        if (cancel && *cancel) throw std::runtime_error("stopped");
-        rec["stage"] = q(name);
-        write();
-        say(name);
-    }
-    void finish(const std::string& state, const std::string& error = "") {
-        rec["state"] = q(state);
-        rec["finished"] = now();
-        rec.remove("stage");
-        if (!error.empty()) rec["error"] = q(error);
-        write();
-        say(error.empty() ? state : state + ": " + error);
-    }
-};
-
 // A cell's characterization, in the record's directory; throws why not
-QJsonObject characterize(Context& c, const QJsonObject& a, Record& job) {
+QJsonObject characterize(Context& c, const QJsonObject& a, RunRecord& job) {
     const auto started = std::chrono::steady_clock::now();
     const std::string lib = s(a, "library"), cell = s(a, "cell");
     oadb::Library& l = c.workspace.library(lib);
@@ -770,7 +740,8 @@ QJsonObject characterize(Context& c, const QJsonObject& a, Record& job) {
         const char* nextOf = latch ? "data_in" : "next_state";
         if (clock.name.empty() || !flop->attrs.count(nextOf)) throw std::invalid_argument(cell + "'s " + flop->type + " group has no " + (latch ? "enable or data_in" : "clocked_on or next_state"));
         const std::string nextState = flop->attrs.at(nextOf);
-        // The data pins: each with the others held where it decides the next state (0 where they can be), and the way it does
+        // The data pins: each with the others held where it decides the next state (0 where they can be), and the way it does. One that decides
+        // both ways (a scan enable: from data 0 to scan 1, and from 1 to 0) is there twice, and its limits are the worse of the two.
         struct DataPin {
             std::string name;
             bool high = true;  // true when the pin at 1 stores a 1
@@ -782,8 +753,8 @@ QJsonObject characterize(Context& c, const QJsonObject& a, Record& job) {
             for (const auto& in : inputs)
                 if (in != clock.name && in != clear.name && in != preset.name) names.push_back(in);
             for (const auto& name : names) {
-                bool found = false;
-                for (size_t r = 0; r < (size_t(1) << names.size()) && !found; ++r) {
+                std::set<bool> ways;
+                for (size_t r = 0; r < (size_t(1) << names.size()); ++r) {
                     std::map<std::string, bool> state;
                     for (size_t k = 0; k < names.size(); ++k) state[names[k]] = r >> k & 1;
                     if (state[name]) continue;
@@ -796,12 +767,11 @@ QJsonObject characterize(Context& c, const QJsonObject& a, Record& job) {
                         }
                     };
                     const bool zero = next(false), one = next(true);
-                    if (zero == one) continue;
+                    if (zero == one || !ways.insert(one).second) continue;
                     state.erase(name);
                     dataPins.push_back({name, one, state});
-                    found = true;
                 }
-                if (!found) throw std::invalid_argument(cell + "'s input " + name + " is in none of its " + flop->type + " group's clock, data, clear and preset");
+                if (ways.empty()) throw std::invalid_argument(cell + "'s input " + name + " is in none of its " + flop->type + " group's clock, data, clear and preset");
             }
             // the data pin proper first: the one that decides with the others at 0
             std::stable_partition(dataPins.begin(), dataPins.end(), [](const DataPin& d) { return std::none_of(d.side.begin(), d.side.end(), [](const auto& v) { return v.second; }); });
@@ -1125,7 +1095,7 @@ QJsonObject characterize(Context& c, const QJsonObject& a, Record& job) {
             const bool pulse = f.kind == Search::pulse;
             if (t.empty()) t.assign(pulse ? 1 : constraintSlews.size(), std::vector<double>(constraintSlews.size(), -1e9));
             double& v = pulse ? t[0][f.i] : t[f.i][f.j];
-            v = std::max(v, f.limit);  // a pulse's, the longer of the two values it may capture
+            v = std::max(v, f.limit);  // the worse of the ways it was measured
         }
         QJsonArray constraintsOut;
         double constraintWorst = 0;
@@ -1652,15 +1622,12 @@ void addCharCommands(Registry& r) {
                oadb::Library& l = c.workspace.library(lib);
                if (!l.cellProp(cell, "spice")) throw std::invalid_argument(lib + "/" + cell + " has no spice property: nothing to simulate");
                platformOf(l);
-               const fs::path root = fs::absolute(fs::path(c.workspace.file()).parent_path()) / "characterization" / (lib + "_" + cell);
-               fs::create_directories(root);
-               int n = 0;
-               while (!fs::create_directory(root / ("run." + std::to_string(++n)))) {}
+               const auto [dir, n] = numberedDirectory(fs::absolute(fs::path(c.workspace.file()).parent_path()) / "characterization" / (lib + "_" + cell), "run.");
                const std::string run = "run." + std::to_string(n);
-               Record job{root / run, QJsonObject{{"run", q(lib + "_" + cell + "/" + run)}, {"library", q(lib)}, {"cell", q(cell)}, {"state", "running"}, {"stage", "starting"},
-                                                  {"pid", QCoreApplication::applicationPid()}, {"started", Record::now()}}};
+               RunRecord job{dir, "characterize.log", QJsonObject{{"run", q(lib + "_" + cell + "/" + run)}, {"library", q(lib)}, {"cell", q(cell)}, {"state", "running"}, {"stage", "starting"},
+                                                  {"pid", QCoreApplication::applicationPid()}, {"started", RunRecord::now()}}};
                job.write();
-               const auto work = [](Context& c, const QJsonObject& a, Record& job) {
+               const auto work = [](Context& c, const QJsonObject& a, RunRecord& job) {
                    try {
                        const QJsonObject result = characterize(c, a, job);
                        job.rec["worst_relative"] = result["worst_relative"];

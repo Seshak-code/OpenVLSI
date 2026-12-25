@@ -18,6 +18,7 @@ Session::Session(const QString& workspaceFile, QObject* parent)
     cmd::addTestCommands(registry_);
     cmd::addCharCommands(registry_);
     cmd::addJobCommands(registry_);
+    cmd::addFormalCommands(registry_);
     cmd::addVerifyCommands(registry_);
     cmd::addSignoffCommands(registry_);
     cmd::addRtlCommands(registry_);

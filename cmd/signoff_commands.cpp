@@ -3,6 +3,7 @@
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
+#include "flow/vcd.h"
 #include "oadb/oadb.h"
 #include "sim/ade.h"
 
@@ -91,6 +92,7 @@ struct View {
     std::string mode, corner;
     fs::path sdc;       // empty: the run's own
     double r = 1, c = 1;  // what the extracted resistance and capacitance are multiplied by
+    double early = 1, late = 1;  // on-chip variation: what the delays of the early and late paths of a check are multiplied by
 };
 
 // The run's SPEF with every resistance and capacitance scaled, by its unit lines: the values themselves stay as extracted.
@@ -169,6 +171,7 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
         derateSpef(r.results / "6_final.spef", dir / "derated.spef", view.r, view.c);
     }
     const std::string script = loadDesign(r, tools, &spef, corner, view.sdc, derated ? dir / "derated.spef" : fs::path()) +
+                               "set_timing_derate -early " + std::to_string(view.early) + "\nset_timing_derate -late " + std::to_string(view.late) + "\n" +
                                "report_wns\nreport_tns\nreport_clock_min_period\nreport_checks -path_delay max -group_path_count " + std::to_string(paths) +
                                " -format json > setup.json\nreport_checks -path_delay min -group_path_count " + std::to_string(paths) + " -format json > hold.json\n";
     if (!openroad(tools, dir, script, cancel, &log, &why)) throw std::runtime_error(label + ": " + why);
@@ -200,7 +203,7 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
     if (setup.isEmpty() || hold.isEmpty()) throw std::runtime_error(label + ": OpenSTA reported no paths");
     QJsonArray libs;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) libs.append(q(fs::path(lib).filename().string()));
-    return {{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}},
+    return {{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}}, {"ocv", QJsonObject{{"early", view.early}, {"late", view.late}}},
             {"wns_ns", wm.captured(1).toDouble() * unit}, {"tns_ns", tm.captured(1).toDouble() * unit}, {"clocks", clocks},
             {"setup_slack_ns", setup[0].toObject()["slack_ns"]}, {"hold_slack_ns", hold[0].toObject()["slack_ns"]},
             {"met", setup[0].toObject()["slack_ns"].toDouble() >= 0 && hold[0].toObject()["slack_ns"].toDouble() >= 0}, {"setup", setup}, {"hold", hold},
@@ -263,24 +266,214 @@ void analyzeTiming(const Run& r, const std::vector<View>& views, int paths, cons
                                           {"setup", worstFirst(allSetup)}, {"hold", worstFirst(allHold)}, {"met", met}, {"analysis", analysis}});
 }
 
-void analyzePower(const Run& r, double supply, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
+// What a power analysis takes its activity from: a gate-level test's recording, else OpenSTA's own estimate
+struct Activity {
+    fs::path recording;
+    std::string scope, test;  // the design's instance in it, as tb/dut
+};
+
+// The recording with the netlist's own names: the simulator was given plain ones (\a.b[0] as a_b_0_), as Icarus splits names at dots
+void nameAsNetlist(const fs::path& recording, const fs::path& netlist, const fs::path& to) {
+    std::ifstream v(netlist);
+    if (!v) throw std::runtime_error("cannot read " + netlist.string());
+    const std::string text((std::istreambuf_iterator<char>(v)), std::istreambuf_iterator<char>());
+    std::map<std::string, std::string> names;
+    for (size_t i = 0; (i = text.find('\\', i)) != std::string::npos;) {
+        const size_t e = text.find_first_of(" \t\r\n", i);
+        const std::string own = text.substr(i + 1, e - i - 1);
+        std::string plain = own;
+        for (char& ch : plain)
+            if (!std::isalnum((unsigned char)ch)) ch = '_';
+        names[plain] = own;
+        i = e;
+    }
+    std::ifstream in(recording);
+    std::ofstream out(to);
+    bool header = true;
+    for (std::string line; std::getline(in, line);) {
+        if (header && line.rfind("$var", 0) == 0) {
+            std::istringstream f(line);
+            std::string word[5], rest;
+            for (auto& w : word) f >> w;
+            std::getline(f, rest);
+            if (const auto it = names.find(word[4]); it != names.end()) line = word[0] + " " + word[1] + " " + word[2] + " " + word[3] + " \\" + it->second + rest;
+        }
+        header = header && line.rfind("$enddefinitions", 0) != 0;
+        out << line << "\n";
+    }
+    if (!out.flush()) throw std::runtime_error("cannot write " + to.string());
+}
+
+// The process's direct-current limits, from its technology LEF: mA a micron of width on a routing layer, mA a cut on a via's (as IHP's and
+// SkyWater's files mean them)
+struct CurrentLimits {
+    std::map<std::string, double> wire, cut;
+    std::vector<std::string> layers;  // every layer, bottom up
+};
+CurrentLimits currentLimits(const fs::path& lef) {
+    CurrentLimits out;
+    std::ifstream in(lef);
+    std::string layer, type;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream f(line);
+        std::string a, b;
+        double v = 0;
+        f >> a >> b;
+        std::string more;
+        if (a == "LAYER" && !(f >> more)) layer = b, type.clear(), out.layers.push_back(b);  // more: a property's definition, not a layer's
+        else if (a == "TYPE") type = b;
+        else if (a == "END" && b == layer) layer.clear();
+        else if (a == "DCCURRENTDENSITY" && b == "AVERAGE" && f >> v && !layer.empty()) (type == "CUT" ? out.cut : out.wire)[layer] = v;
+    }
+    return out;
+}
+
+// Each grid resistor's current against what its wire's width, or its via's cuts, may carry. PSM gives the currents, `shapes` the net's drawn
+// rectangles: "W layer x0 y0 x1 y1" (a via's metal too) and "V cut-layer cuts x0 y0 x1 y1", microns. PSM makes several resistors of a via array:
+// the array carries their sum. What is in no shape of the net is a cell's own metal, which the cell's maker answers for.
+// ponytail: every resistor looks through every shape of its layer: fine for a block's grid (thousands by hundreds), a grid index for a chip's
+QJsonObject electromigration(const fs::path& currents, const fs::path& shapes, const CurrentLimits& limits) {
+    struct Wire { double x0, y0, x1, y1; };
+    struct Via { double x0, y0, x1, y1; int cuts; double ma = 0; };
+    std::map<std::string, std::vector<Wire>> wires;
+    std::map<std::string, std::vector<Via>> vias;
+    std::ifstream s(shapes);
+    for (std::string line; std::getline(s, line);) {
+        std::istringstream f(line);
+        std::string kind, layer;
+        f >> kind >> layer;
+        if (kind == "W") {
+            Wire w;
+            f >> w.x0 >> w.y0 >> w.x1 >> w.y1;
+            wires[layer].push_back(w);
+        } else if (kind == "V") {
+            Via v{};
+            f >> v.cuts >> v.x0 >> v.y0 >> v.x1 >> v.y1;
+            vias[layer].push_back(v);
+        }
+    }
+    std::map<std::string, size_t> level;
+    for (size_t k = 0; k < limits.layers.size(); ++k) level[limits.layers[k]] = k;
+    std::ifstream in(currents);
+    std::string line;
+    std::getline(in, line);
+    double worst = 0;
+    long over = 0, judged = 0, inside = 0;
+    QJsonObject at;
+    const auto judge = [&](const std::string& layer, double x, double y, double ma, double allowed) {
+        ++judged;
+        over += ma > allowed;
+        if (ma / allowed <= worst) return;
+        worst = ma / allowed;
+        at = QJsonObject{{"layer", q(layer)}, {"x_um", x}, {"y_um", y}, {"current_ma", ma}, {"limit_ma", allowed}};
+    };
+    while (std::getline(in, line)) {
+        std::istringstream f(line);
+        std::string c[7];
+        for (auto& x : c) std::getline(f, x, ',');
+        const double xa = std::atof(c[1].c_str()), ya = std::atof(c[2].c_str()), xb = std::atof(c[4].c_str()), yb = std::atof(c[5].c_str()), ma = std::fabs(std::atof(c[6].c_str())) * 1e3;
+        constexpr double e = 0.002;
+        if (c[0] == c[3]) {
+            const auto limit = limits.wire.find(c[0]);
+            const double mx = (xa + xb) / 2, my = (ya + yb) / 2;
+            const bool along = std::fabs(xb - xa) >= std::fabs(yb - ya);
+            double width = 0;
+            for (const Wire& w : wires[c[0]])
+                if (mx > w.x0 - e && mx < w.x1 + e && my > w.y0 - e && my < w.y1 + e) width = std::max(width, along ? w.y1 - w.y0 : w.x1 - w.x0);
+            if (limit == limits.wire.end() || !(width > 0)) ++inside;
+            else judge(c[0], mx, my, ma, width * limit->second);
+        } else {
+            const size_t la = level[c[0]], lb = level[c[3]];
+            bool found = false;
+            for (size_t k = std::min(la, lb) + 1; k < std::max(la, lb); ++k)  // the cut layer between
+                if (limits.cut.count(limits.layers[k]))
+                    for (Via& v : vias[limits.layers[k]])
+                        if (!found && xa > v.x0 - e && xa < v.x1 + e && ya > v.y0 - e && ya < v.y1 + e) v.ma += ma, found = true;
+            inside += !found;
+        }
+    }
+    for (const auto& [layer, all] : vias)
+        for (const Via& v : all)
+            if (v.ma > 0) judge(layer, (v.x0 + v.x1) / 2, (v.y0 + v.y1) / 2, v.ma, v.cuts * limits.cut.at(layer));
+    if (!judged) throw std::runtime_error("no resistor of the grid could be matched to a drawn shape");
+    return {{"worst_of_limit", worst}, {"worst", at}, {"over_limit", double(over)}, {"judged", double(judged)}, {"inside_cells", double(inside)}};
+}
+
+void analyzePower(const Run& r, double supply, const Activity& activity, const std::string& corner, const QJsonObject& analysis, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
     bool spef = false;
     std::string log, why;
     std::ostringstream t;
-    t << loadDesign(r, tools, &spef);
-    for (const auto& [net, volts] : {std::pair{"VDD", supply}, {"VSS", 0.0}}) {
-        t << "set_pdnsim_net_voltage -net " << net << " -voltage " << volts << "\n";
-        t << "analyze_power_grid -net " << net << " -voltage_file ir_" << net << ".csv -enable_em -em_outfile em_" << net << ".csv\n";
-    }
     const fs::path dir = r.signoff / "power";
-    QJsonObject out{{"state", "done"}, {"supply_v", supply}};
-    if (!openroad(tools, dir, t.str(), cancel, &log, &why)) {
-        writeJson(r.signoff / "power.json", {{"state", cancel && *cancel ? "stopped" : "failed"}, {"error", q(why)}});
-        return;
-    }
-    // Read from the voltage files themselves, not the printed report: every node is there
-    QJsonArray nets;
+    const auto failed = [&](const std::string& e) { writeJson(r.signoff / "power.json", {{"state", cancel && *cancel ? "stopped" : "failed"}, {"error", q(e)}, {"analysis", analysis}}); };
+    QJsonObject out{{"state", "done"}, {"supply_v", supply}, {"analysis", analysis}, {"activity", activity.test.empty() ? QString("estimated: no test given") : q(activity.test)}};
     try {
+        fs::create_directories(dir);
+        t << loadDesign(r, tools, &spef, corner);
+        if (!activity.recording.empty()) {
+            nameAsNetlist(activity.recording, r.results / "6_final.v", dir / "activity.vcd");
+            // the clock as the test ran it: the constraints' period would give its tree, and every register's clock pin, another power
+            const std::string port = r.record["clock_port"].toString("clk").toStdString();
+            QString clock = q(activity.scope + "/" + port);
+            const std::string signal = clock.replace('/', '.').toStdString();
+            const flow::Vcd recorded = flow::readVcd(activity.recording.string(), false, {signal});
+            std::vector<int64_t> rises;
+            for (const auto& [code, changes] : recorded.changes)
+                for (const auto& x : changes)
+                    if (x.value == "1") rises.push_back(x.time);
+            if (rises.size() < 3) throw std::runtime_error("the test's recording has no clock at " + signal);
+            const double period = double(rises.back() - rises.front()) / double(rises.size() - 1) * recorded.secondsPerUnit * 1e9;
+            out["clock_period_ns"] = period;
+            t << "create_clock -name [get_name [lindex [all_clocks] 0]] -period " << period / r.pdk->nsPerTimeUnit << " [get_ports " << port << "]\nset_propagated_clock [all_clocks]\n";
+            t << "read_vcd -scope " << activity.scope << " activity.vcd\nreport_activity_annotation > annotated.txt\n";
+        }
+        t << "report_power -format json > power.txt\nreport_power -instances [get_cells *] -format json > cells.txt\n"
+             "proc openvlsi_shapes {name file} {\n  set u [[ord::get_db_tech] getDbUnitsPerMicron]\n  set f [open $file w]\n  foreach w [[[ord::get_db_block] findNet $name] getSWires] {\n    foreach b [$w getWires] {\n"
+             "      if {[$b isVia]} {\n        set v [$b getTechVia]\n        if {$v == \"NULL\"} {set v [$b getBlockVia]}\n        array unset n\n        array unset s\n"
+             "        lassign [$b getViaXY] x y\n        foreach c [$v getBoxes] {\n          set l [$c getTechLayer]\n          set r [list [expr $x+[$c xMin]] [expr $y+[$c yMin]] [expr $x+[$c xMax]] [expr $y+[$c yMax]]]\n"
+             "          if {[$l getType] != \"CUT\"} {puts $f \"W [$l getName] [join [lmap q $r {expr double($q)/$u}]]\"; continue}\n          set l [$l getName]\n          incr n($l)\n"
+             "          if {![info exists s($l)]} {set s($l) $r} else {lassign $s($l) a b c0 d; lassign $r a1 b1 c1 d1; set s($l) [list [expr min($a,$a1)] [expr min($b,$b1)] [expr max($c0,$c1)] [expr max($d,$d1)]]}\n        }\n"
+             "        foreach l [array names n] {puts $f \"V $l $n($l) [join [lmap q $s($l) {expr double($q)/$u}]]\"}\n"
+             "      } else {\n        puts $f \"W [[$b getTechLayer] getName] [expr double([$b xMin])/$u] [expr double([$b yMin])/$u] [expr double([$b xMax])/$u] [expr double([$b yMax])/$u]\"\n      }\n    }\n  }\n  close $f\n}\n";
+        for (const auto& [net, volts] : {std::pair{"VDD", supply}, {"VSS", 0.0}}) {
+            t << "set_pdnsim_net_voltage -net " << net << " -voltage " << volts << "\n";
+            t << "analyze_power_grid -net " << net << " -voltage_file ir_" << net << ".csv -enable_em -em_outfile em_" << net << ".csv\nopenvlsi_shapes " << net << " shapes_" << net << ".txt\n";
+        }
+        if (!openroad(tools, dir, t.str(), cancel, &log, &why)) return failed(why);
+
+        // The power itself, by kind of cell and cell by cell
+        const auto json = [&](const char* name) {
+            QFile f(q((dir / name).string()));
+            if (!f.open(QIODevice::ReadOnly)) throw std::runtime_error(std::string("OpenSTA wrote no ") + name);
+            // a register's name keeps its brackets escaped as Tcl does (\[), which JSON does not know
+            const QJsonDocument d = QJsonDocument::fromJson(f.readAll().replace("\\[", "[").replace("\\]", "]"));
+            if (d.isNull()) throw std::runtime_error(std::string("OpenSTA's ") + name + " does not read");
+            return d;
+        };
+        const QJsonObject groups = json("power.txt").object();
+        if (!groups.contains("Total")) throw std::runtime_error("OpenSTA reported no total power");
+        QJsonObject power;
+        for (auto it = groups.begin(); it != groups.end(); ++it) {
+            const QJsonObject g = it.value().toObject();
+            if (g["total"].toDouble() > 0) power[it.key().toLower()] = QJsonObject{{"internal_mw", g["internal"].toDouble() * 1e3}, {"switching_mw", g["switching"].toDouble() * 1e3}, {"leakage_mw", g["leakage"].toDouble() * 1e3}, {"total_mw", g["total"].toDouble() * 1e3}};
+        }
+        out["power"] = power;
+        std::vector<QJsonObject> cells;
+        for (const auto& v : json("cells.txt").array()) cells.push_back(v.toObject());
+        std::stable_sort(cells.begin(), cells.end(), [](const QJsonObject& a, const QJsonObject& b) { return a["total"].toDouble() > b["total"].toDouble(); });
+        QJsonArray top;
+        for (size_t k = 0; k < std::min<size_t>(20, cells.size()); ++k) top.append(QJsonObject{{"instance", cells[k]["name"]}, {"total_mw", cells[k]["total"].toDouble() * 1e3}});
+        out["highest"] = top;
+        if (!activity.recording.empty()) {
+            std::ifstream f(dir / "annotated.txt");
+            double from = 0, not_ = 0;
+            for (std::string word, n; f >> word >> n;) (word == "vcd" ? from : word == "unannotated" ? not_ : from) += std::atof(n.c_str());
+            if (!(from > 0)) throw std::runtime_error("the test's recording has none of the design's pins under " + activity.scope);
+            out["pins_from_test"] = from / (from + not_);
+        }
+
+        // The grid. Read from the voltage files themselves, not the printed report: every node is there
+        const CurrentLimits limits = r.pdk->techLef.empty() ? CurrentLimits{} : currentLimits(flow::platformFile(*r.pdk, tools.flowDir, r.pdk->techLef));
+        QJsonArray nets;
         for (const auto& [net, rail] : {std::pair{"VDD", supply}, {"VSS", 0.0}}) {
             std::ifstream f(dir / (std::string("ir_") + net + ".csv"));
             if (!f) throw std::runtime_error(std::string("PSM wrote no voltages for ") + net);
@@ -301,7 +494,8 @@ void analyzePower(const Run& r, double supply, const RtlFlowTools& tools, const 
                 }
             }
             if (!n) throw std::runtime_error(std::string("no node in the voltages of ") + net);
-            std::ifstream em(dir / (std::string("em_") + net + ".csv"));
+            const fs::path currents = dir / (std::string("em_") + net + ".csv");
+            std::ifstream em(currents);
             std::getline(em, line);
             double maxCurrent = 0;
             long resistors = 0;
@@ -311,12 +505,15 @@ void analyzePower(const Run& r, double supply, const RtlFlowTools& tools, const 
                 maxCurrent = std::max(maxCurrent, std::fabs(std::atof(line.c_str() + last + 1)));
                 ++resistors;
             }
-            nets.append(QJsonObject{{"net", net}, {"nodes", (double)n}, {"worst_drop_mv", worst * 1e3}, {"average_drop_mv", sum / (double)n * 1e3}, {"worst_percent", supply > 0 ? worst / supply * 100 : 0.0},
-                                    {"worst_instance", q(where)}, {"max_current_ma", maxCurrent * 1e3}, {"resistors", (double)resistors}});
+            QJsonObject o{{"net", net}, {"nodes", (double)n}, {"worst_drop_mv", worst * 1e3}, {"average_drop_mv", sum / (double)n * 1e3}, {"worst_percent", supply > 0 ? worst / supply * 100 : 0.0},
+                          {"worst_instance", q(where)}, {"max_current_ma", maxCurrent * 1e3}, {"resistors", (double)resistors}};
+            if (limits.wire.empty()) o["em_note"] = q(r.pdk->name + "'s technology file gives no current limits");
+            else o["em"] = electromigration(currents, dir / (std::string("shapes_") + net + ".txt"), limits);
+            nets.append(o);
         }
         out["nets"] = nets;
     } catch (const std::exception& e) {
-        out = {{"state", "failed"}, {"error", q(e.what())}};
+        return failed(e.what());
     }
     writeJson(r.signoff / "power.json", out);
 }
@@ -327,12 +524,14 @@ void addSignoffCommands(Registry& r) {
     r.add({"timing_analyze", "Static timing of a run's routed design through OpenSTA, in every mode at every corner of its platform (or those named), with its extracted parasitics: "
                              "per mode and corner (the entries of corners) WNS, TNS, each clock's minimum period and whether it is met; overall the worst of them, and the worst setup "
                              "and hold paths across them step by step, each saying its mode and corner. A mode is a set of constraints (an SDC file); with none given there is one, "
-                             "func, the run's own. rc derates the extracted resistance and capacitance at a corner. analysis in the result is what was asked, to run it again. "
+                             "func, the run's own. rc derates the extracted resistance and capacitance at a corner, ocv the delays of early and late paths. analysis in the result is what was asked, to run it again. "
                              "Waits and returns it, or with wait false starts it in the background (poll timing_report).",
            object({{"run", kRun}}, {{"paths", param("integer", "how many paths per group (default 20)")},
                                     {"corners", QJsonObject{{"type", "array"}, {"description", "corner names, as slow, typ, fast (default all the platform has)"}, {"items", QJsonObject{{"type", "string"}}}}},
                                     {"rc", QJsonObject{{"type", "object"}, {"description", "per corner, what to multiply the extracted resistance and capacitance by, as {\"slow\": {\"r\": 1.15, \"c\": 1.1}}; "
                                                                                            "a corner not named keeps what was extracted"}}},
+                                    {"ocv", QJsonObject{{"type", "object"}, {"description", "on-chip variation: per corner, what early and late path delays are multiplied by, as {\"slow\": {\"early\": 0.95, \"late\": 1.05}}; "
+                                                                                            "the clock path both share is counted once"}}},
                                     {"modes", QJsonObject{{"type", "array"}, {"description", "the modes, as [{\"name\": \"func\"}, {\"name\": \"scan\", \"sdc\": \"/abs/scan.sdc\"}]; sdc left out is the run's own constraints"},
                                                           {"items", object({{"name", param("string", "the mode's name: letters, digits, _")}}, {{"sdc", param("string", "its constraints: an absolute path")}})}}},
                                     {"wait", param("boolean", "wait for it (default true)")}}),
@@ -361,6 +560,15 @@ void addSignoffCommands(Registry& r) {
                        if (f.contains(k) && !(f[k].isDouble() && f[k].toDouble() > 0 && f[k].toDouble() <= 10)) throw std::invalid_argument("rc." + it.key().toStdString() + "." + k + " is a factor above 0, to 10");
                    if (f.isEmpty()) throw std::invalid_argument("rc." + it.key().toStdString() + " takes r and c");
                }
+               const QJsonObject ocv = a["ocv"].toObject();
+               for (auto it = ocv.begin(); it != ocv.end(); ++it) {
+                   if (std::find(corners.begin(), corners.end(), it.key().toStdString()) == corners.end()) throw std::invalid_argument("ocv names " + it.key().toStdString() + ", which is not a corner analysed");
+                   const QJsonObject f = it.value().toObject();
+                   const double early = f["early"].toDouble(1), late = f["late"].toDouble(1);
+                   for (const QString& k : f.keys())
+                       if (k != "early" && k != "late") throw std::invalid_argument("ocv." + it.key().toStdString() + " takes early and late");
+                   if (f.isEmpty() || !(early > 0 && early <= 1 && late >= 1 && late <= 10)) throw std::invalid_argument("ocv." + it.key().toStdString() + " takes early, above 0 to 1, and late, from 1");
+               }
                static const QRegularExpression modeName("^[A-Za-z0-9_]+$");
                std::vector<std::pair<std::string, fs::path>> modes;
                for (const auto& v : a["modes"].toArray()) {
@@ -383,11 +591,12 @@ void addSignoffCommands(Registry& r) {
                for (const auto& [mode, sdc] : modes)
                    for (const auto& corner : corners) {
                        const QJsonObject f = rc[q(corner)].toObject();
-                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1)});
+                       const QJsonObject v = ocv[q(corner)].toObject();
+                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1), v["early"].toDouble(1), v["late"].toDouble(1)});
                    }
                if (!rc.isEmpty() && !fs::exists(run.results / "6_final.spef")) throw std::runtime_error("the run has no extracted parasitics to derate");
                QJsonObject analysis{{"paths", paths}};
-               for (const char* k : {"corners", "rc", "modes"})
+               for (const char* k : {"corners", "rc", "ocv", "modes"})
                    if (a.contains(k)) analysis[k] = a[k];
                fs::create_directories(run.signoff);
                writeJson(run.signoff / "timing.json", {{"state", "running"}, {"analysis", analysis}});
@@ -406,22 +615,43 @@ void addSignoffCommands(Registry& r) {
                return QJsonValue(readJson(run.signoff / "timing.json"));
            },
            true});
-    r.add({"power_analyze", "IR drop and electromigration of a run's power grid through OpenROAD's PSM, net by net: worst and average drop, where it is worst, the largest current in a grid resistor. "
-                            "supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).",
-           object({{"run", kRun}}, {{"supply_v", param("number", "the supply, in volts")}, {"wait", param("boolean", "wait for it (default true)")}}),
+    r.add({"power_analyze", "A run's power, and what its power grid makes of it. The power by kind of cell and the cells that take most, with the activity of a gate-level test when one is given (its "
+                            "recording, its clock as the test ran it), else OpenSTA's estimate. Through OpenROAD's PSM, net by net: worst and average IR drop and where; the largest current, and electromigration: each wire's and via's "
+                            "current against the process's limit for its width or cuts. supply_v defaults to the platform's. Waits and returns it, or with wait false starts it in the background (poll power_report).",
+           object({{"run", kRun}}, {{"supply_v", param("number", "the supply, in volts")}, {"test", param("string", "a gate-level test of this run, <name>/run.N: its activity")},
+                                    {"dut", param("string", "the design's instance in that test, as tb.dut (default: as the test was run)")}, {"corner", param("string", "a corner's Liberty (default the platform's nominal)")}, {"wait", param("boolean", "wait for it (default true)")}}),
            [](Context& c, const QJsonObject& a) {
                const Run run = runOf(c, a);
                const RtlFlowTools tools = RtlFlowTools::detect();
                if (tools.openroad.empty() || tools.flowDir.empty()) throw std::runtime_error("OpenROAD and the platform are needed: " + tools.missing());
                const double supply = a.contains("supply_v") ? a["supply_v"].toDouble() : run.pdk->supplyVolts;
                if (!(supply > 0)) throw std::invalid_argument("the supply must be above 0 V");
+               Activity activity;
+               if (a.contains("test")) {
+                   static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$"), path("^[A-Za-z_][A-Za-z0-9_$]*([.][A-Za-z_][A-Za-z0-9_$]*)*$");
+                   activity.test = s(a, "test");
+                   if (!name.match(a["test"].toString()).hasMatch()) throw std::invalid_argument("a test run is named <name>/run.N");
+                   const fs::path dir = fs::absolute(fs::path(c.workspace.file()).parent_path()) / "testing" / activity.test;
+                   const QJsonObject rec = fs::exists(dir / "run.json") ? readJson(dir / "run.json") : QJsonObject();
+                   activity.recording = dir / "dump.vcd";
+                   if (rec.isEmpty() || !fs::exists(activity.recording)) throw std::invalid_argument("no recording of a test " + activity.test);
+                   if (rec["level"] != "gate" || rec["flow_run"] != a["run"]) throw std::invalid_argument(activity.test + " is not a gate-level test of " + s(a, "run"));
+                   const QString dut = a.contains("dut") ? a["dut"].toString() : rec["dut"].toString();
+                   if (!path.match(dut).hasMatch()) throw std::invalid_argument("give dut: the design's instance in the test, as tb.dut");
+                   activity.scope = dut.split('.').join('/').toStdString();
+               }
+               const std::string corner = s(a, "corner");
+               flow::libertyFor(*run.pdk, corner);
+               QJsonObject analysis;
+               for (const char* k : {"supply_v", "test", "dut", "corner"})
+                   if (a.contains(k)) analysis[k] = a[k];
                fs::create_directories(run.signoff);
-               writeJson(run.signoff / "power.json", {{"state", "running"}});
+               writeJson(run.signoff / "power.json", {{"state", "running"}, {"analysis", analysis}});
                if (!a.contains("wait") || a["wait"].toBool()) {
-                   analyzePower(run, supply, tools, nullptr);
+                   analyzePower(run, supply, activity, corner, analysis, tools, nullptr);
                    return QJsonValue(readJson(run.signoff / "power.json"));
                }
-               jobs(c).start((run.signoff / "power").string(), [run, supply, tools](const std::atomic<bool>& cancel) { analyzePower(run, supply, tools, &cancel); });
+               jobs(c).start((run.signoff / "power").string(), [run, supply, activity, corner, analysis, tools](const std::atomic<bool>& cancel) { analyzePower(run, supply, activity, corner, analysis, tools, &cancel); });
                return QJsonValue(QJsonObject{{"state", "running"}});
            },
            true});

@@ -112,7 +112,7 @@ void JobsPanel::refresh() {
         const QString what = j["kind"].toString() + " " + j["name"].toString() + " (" + id + ")";
         if (!first_ && state == "running" && (!known || was->second != "running")) tell_(what + " started", false);
         if (!first_ && state != "running" && (known ? was->second == "running" : true)) {
-            const bool bad = state != "done" || result == "failed" || result == "does not match";
+            const bool bad = state != "done" || result == "failed" || result == "does not match" || result == "differs";
             tell_(what + " " + (result.isEmpty() || state != "done" ? state : result) + (j.contains("elapsed_s") ? " after " + duration(j["elapsed_s"].toDouble()) : QString()) +
                       (j["error"].toString().isEmpty() ? QString() : ": " + j["error"].toString()), bad);
         }

@@ -208,6 +208,8 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     markers_ = new QPushButton("Show DRC markers", central);
     lvs_ = new QPushButton("Show LVS and ERC findings", central);
     timing_ = new QPushButton("Timing", central);
+    equivalence_ = new QPushButton("Check Equivalence", central);
+    equivalence_->setToolTip("Proves that the routed netlist does what the RTL says, for every input");
     power_ = new QPushButton("IR drop", central);
     macro_ = new QPushButton("Make Block", central);
     macro_->setToolTip("This run's design as a cell to place by hand: its layout on the standard cells of sg13g2_stdcell, a symbol, its netlist for LVS and simulation");
@@ -218,6 +220,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     top->addWidget(stop_);
     top->addWidget(markers_);
     top->addWidget(lvs_);
+    top->addWidget(equivalence_);
     top->addWidget(timing_);
     top->addWidget(power_);
     top->addWidget(macro_);
@@ -258,6 +261,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     connect(lvs_, &QPushButton::clicked, this, [this] { emit showMarkersRequested(run_, "lvs"); });
     pipeline_->setToolTip("Click a finished stage to see the layout at that point");
     connect(pipeline_, &StagePipeline::stageClicked, this, [this](const QString& stage) { emit stageRequested(run_, stage); });
+    connect(equivalence_, &QPushButton::clicked, this, [this] { emit equivalenceRequested(run_); });
     connect(timing_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, true); });
     connect(power_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, false); });
     connect(macro_, &QPushButton::clicked, this, [this] {
@@ -267,7 +271,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
         reasons_->setText(QString("Made %1/%2: %3 pins, %4 standard cells. Place it from the library like any cell.").arg(o["library"].toString(), o["cell"].toString()).arg(o["pins"].toArray().size()).arg(o["standard_cells"].toDouble()));
         session_.call("editor_open", {{"library", o["library"]}, {"cell", o["cell"]}, {"view", "layout"}});
     });
-    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Timing", "timing_view"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
+    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
 
     poll_ = new QTimer(this);
     poll_->setInterval(1000);
@@ -374,6 +378,7 @@ void FlowRunView::fillReport(const QJsonObject& report) {
     markers_->setVisible(hasGds && violations > 0);
     lvs_->setVisible(hasGds && lvsDiffers);
     timing_->setEnabled(hasGds);
+    equivalence_->setEnabled(hasGds);
     power_->setEnabled(hasGds);
     macro_->setEnabled(hasGds);
     if (state == "running") return;

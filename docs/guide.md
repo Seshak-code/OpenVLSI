@@ -104,7 +104,27 @@ In the **Test** stage, **New test** takes a testbench of yours. It passes only i
 
 So a silent testbench does not pass. Every signal is recorded, and the run's tab shows the waveforms: click to place the cursor, scroll to zoom.
 
-### 3. Implement
+### 3. Prove it
+
+A testbench tries some inputs; a proof covers them all. Write what must hold in the RTL, under `` `ifdef FORMAL ``:
+
+```verilog
+`ifdef FORMAL
+  always @(posedge clk) if (rst_n) begin
+    never_over: assert (count <= 8);
+    fills_up: cover (full);
+  end
+`endif
+```
+
+**Prove** in the source editor (or **Prove Properties…** in the Verify stage, `formal_prove`) decides each one from the state a reset leaves:
+- an `assert` is **proven**, for every input and for ever; or it **fails**, and the tab shows the waveform of the shortest way found to break it, with **Show Source** at its line; or it is **vacuous**: its `if` never happens, so it says nothing;
+- a `cover` is **reached**, with the waveform that gets there, or can never be;
+- `assume` restricts the inputs. A property not settled within `timeout_s` (60 s) is undecided, which does not pass.
+
+It reads Verilog's own assert, assume and cover, not SystemVerilog sequences, and one clock.
+
+### 4. Implement
 
 **Implement** in the editor, or **New run** in the Implement stage, runs synthesis, floorplan, placement, clock tree, routing, DRC and LVS. The tab shows:
 - each stage's progress and metrics, with the log beneath;
@@ -117,17 +137,23 @@ Settings beyond clock and utilization are any ORFS variable, as `PLACE_DENSITY=0
 combination is built, several at once, as an ordinary run. The exploration's tab puts them side by side: top frequency against die area on a chart, with the best
 trades joined, and a table of each one's slack, power, energy a cycle, DRC and LVS. The fastest, smallest and least-energy builds are named among those that pass.
 
-### 4. Sign off
+### 5. Sign off
 
 From a run's tab:
 - **Timing:** WNS, TNS, each clock's minimum period and the worst paths step by step, at every corner of the platform. **Show on layout** draws a path over the design. **Setup…** takes more:
   - `modes`: other constraints for the same chip, as `[{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]`. Every mode runs at every corner, and each path names its mode.
   - `rc`: what to multiply the extracted resistance and capacitance by at a corner, as `{"slow": {"r": 1.15, "c": 1.1}}`. The open PDKs extract one RC corner, so this is how the wires get corners; the factors are yours to choose.
+  - `ocv`: on-chip variation, as `{"slow": {"early": 0.95, "late": 1.05}}`: how much faster and slower than nominal the two paths of a check may be.
   - **Analyze** runs the last setup again.
-- **IR drop:** each rail's worst and average drop and largest grid current. **Show on layout** draws the map, red at the worst.
+- **Check Equivalence** (`formal_equivalence`) proves that the routed netlist does what the RTL says, for every input. Registers are matched by name; a state machine that synthesis encoded
+  anew is followed from reset; a memory must see the same inputs on both sides. When something differs, the tab names the outputs and registers. An RV32I core takes about two seconds.
+  From the command it also takes a netlist changed by hand (`netlist`), or any RTL, netlist and Liberty.
+- **IR drop** (`power_analyze`): the power, by kind of cell and the cells that take most; each rail's worst and average drop; and electromigration: every wire and via of the grid
+  against the current the process allows its width or cuts. **Show on layout** draws the drop, red at the worst. The power is an estimate until **Setup…** names a gate-level test (`test`): then it is
+  that test's activity, at the clock it ran.
 - **Show DRC markers** walks the violations, zooming to each.
 
-### 5. Test the chip
+### 6. Test the chip
 
 A testbench on the **routed netlist** runs with the delays of its own layout. It shows the chip failing at a clock its timing cannot meet, where the RTL still passes.
 - **Clock sweep** tries a testbench across periods and reports where it stops working. Write its clock as `` `PERIOD `` in the testbench.

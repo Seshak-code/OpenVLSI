@@ -30,13 +30,13 @@ QString number(double v, int digits = 3) { return QString::number(v, 'f', digits
 
 SignoffView::SignoffView(Session& session, const QString& run, Kind kind, QWidget* parent)
     : QMainWindow(parent, Qt::Window), session_(session), run_(run), kind_(kind) {
-    setWindowTitle((kind == Kind::Timing ? "Timing: " : "Power grid: ") + run);
+    setWindowTitle((kind == Kind::Timing ? "Timing: " : "Power: ") + run);
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
     layout->setContentsMargins(14, 10, 14, 6);
     layout->setSpacing(8);
     auto* top = new QHBoxLayout();
-    title_ = new QLabel((kind == Kind::Timing ? "Timing of " : "Power grid of ") + run, central);
+    title_ = new QLabel((kind == Kind::Timing ? "Timing of " : "Power of ") + run, central);
     QFont big = title_->font();
     big.setPixelSize(15);
     big.setWeight(QFont::DemiBold);
@@ -46,13 +46,11 @@ SignoffView::SignoffView(Session& session, const QString& run, Kind kind, QWidge
     top->addWidget(title_);
     top->addStretch(1);
     top->addWidget(show_);
-    if (kind == Kind::Timing) {
-        auto* set = new QPushButton("Setup…", central);
-        set->setToolTip("Modes, corners and RC derates, then analyze");
-        set->setProperty("api", "timing_analyze");
-        connect(set, &QPushButton::clicked, this, [this] { setup(); });
-        top->addWidget(set);
-    }
+    auto* set = new QPushButton("Setup…", central);
+    set->setToolTip(kind == Kind::Timing ? "Modes, corners and RC derates, then analyze" : "The test whose activity to use, the corner and the supply, then analyze");
+    set->setProperty("api", kind == Kind::Timing ? "timing_analyze" : "power_analyze");
+    connect(set, &QPushButton::clicked, this, [this] { setup(); });
+    top->addWidget(set);
     top->addWidget(analyze_);
     layout->addLayout(top);
     summary_ = new QLabel(central);
@@ -72,13 +70,12 @@ SignoffView::SignoffView(Session& session, const QString& run, Kind kind, QWidge
         t->horizontalHeader()->setStretchLastSection(true);
     }
     list_->setAccessibleName(kind == Kind::Timing ? "Worst paths" : "Power nets");
-    detail_->setAccessibleName(kind == Kind::Timing ? "Selected path" : "Selected net");
-    if (kind == Kind::Power) detail_->hide();
+    detail_->setAccessibleName(kind == Kind::Timing ? "Selected path" : "Where the power goes");
     layout->addWidget(split, 1);
     setCentralWidget(central);
 
     connect(analyze_, &QPushButton::clicked, this, [this] {
-        QJsonObject args = kind_ == Kind::Timing ? report_["analysis"].toObject() : QJsonObject();  // as it was last set up
+        QJsonObject args = report_["analysis"].toObject();  // as it was last set up
         args["run"] = run_;
         args["wait"] = false;
         const cmd::Result r = session_.call(kind_ == Kind::Timing ? "timing_analyze" : "power_analyze", args);
@@ -99,7 +96,8 @@ SignoffView::SignoffView(Session& session, const QString& run, Kind kind, QWidge
 QString SignoffView::summary() const { return summary_->text(); }
 
 bool SignoffView::setup() {
-    const cmd::Command* c = session_.registry().find("timing_analyze");
+    const QString command = kind_ == Kind::Timing ? "timing_analyze" : "power_analyze";
+    const cmd::Command* c = session_.registry().find(command);
     QJsonObject prefill = report_["analysis"].toObject();
     prefill["run"] = run_;
     CommandForm form(*c, prefill, this);
@@ -111,7 +109,7 @@ bool SignoffView::setup() {
         return false;
     }
     args["wait"] = false;
-    const cmd::Result r = session_.call("timing_analyze", args);
+    const cmd::Result r = session_.call(command, args);
     summary_->setText(r.ok ? "Running" : r.error);
     poll_->start();
     return r.ok;
@@ -157,13 +155,15 @@ void SignoffView::refresh() {
             const QJsonObject rc = o["rc"].toObject();
             const bool scaled = rc["r"].toDouble(1) != 1 || rc["c"].toDouble(1) != 1;
             derated = derated || scaled;
+            const QJsonObject ocv = o["ocv"].toObject();
+            const QString varied = ocv["early"].toDouble(1) != 1 || ocv["late"].toDouble(1) != 1 ? QString(", delays ×%1 early ×%2 late").arg(ocv["early"].toDouble(1)).arg(ocv["late"].toDouble(1)) : QString();
             if (!modes.contains(o["mode"].toString())) {
                 modes << o["mode"].toString();
                 lines << QString();
             }
             QString& line = lines[modes.indexOf(o["mode"].toString())];
             line += QString(line.isEmpty() ? "" : "; ") + QString("%1: setup %2 ns, hold %3 ns%4%5").arg(o["corner"].toString(), number(o["setup_slack_ns"].toDouble()), number(o["hold_slack_ns"].toDouble()),
-                        scaled ? QString(", R ×%1 C ×%2").arg(rc["r"].toDouble(1)).arg(rc["c"].toDouble(1)) : QString(), o["met"].toBool() ? "" : ", not met");
+                        scaled ? QString(", R ×%1 C ×%2").arg(rc["r"].toDouble(1)).arg(rc["c"].toDouble(1)) + varied : varied, o["met"].toBool() ? "" : ", not met");
         }
         for (int k = 0; k < modes.size(); ++k)
             if (modes.size() > 1) lines[k] = modes[k] + ". " + lines[k];
@@ -196,10 +196,23 @@ void SignoffView::refresh() {
         double worst = 0;
         for (const auto& n : nets) worst = std::max(worst, n.toObject()["worst_drop_mv"].toDouble());
         const double percent = report_["supply_v"].toDouble() > 0 ? worst / (report_["supply_v"].toDouble() * 1e3) * 100 : 0;
-        summary_->setText(QString("Worst drop %1 mV, %2 % of the %3 V supply.").arg(number(worst, 2), number(percent, 2)).arg(report_["supply_v"].toDouble()));
-        summary_->setStyleSheet(QString("color: %1;").arg((percent < 5 ? t.pass : t.warn).name()));
-        list_->setColumnCount(7);
-        list_->setHorizontalHeaderLabels({"Net", "Worst drop (mV)", "Average (mV)", "Worst (%)", "Largest current (mA)", "Nodes", "Worst at"});
+        double share = 0;
+        int over = 0;
+        QString note;
+        for (const auto& n : nets) {
+            const QJsonObject em = n.toObject()["em"].toObject();
+            share = std::max(share, em["worst_of_limit"].toDouble());
+            over += em["over_limit"].toInt();
+            if (n.toObject().contains("em_note")) note = n.toObject()["em_note"].toString();
+        }
+        const QJsonObject power = report_["power"].toObject();
+        const QString activity = report_["activity"].toString();
+        summary_->setText(QString("%1 mW with the activity of %2. ").arg(number(power["total"].toObject()["total_mw"].toDouble()), activity.startsWith("estimated") ? "an estimate (Setup… takes a gate-level test's)" : activity) +
+                          QString("Worst drop %1 mV, %2 % of the %3 V supply. ").arg(number(worst, 2), number(percent, 2)).arg(report_["supply_v"].toDouble()) +
+                          (!note.isEmpty() ? "Electromigration not judged: " + note + "." : over ? QString("Electromigration: %1 wires or vias over the process's limit.").arg(over) : QString("Electromigration: at most %1 % of the process's limit.").arg(number(share * 100, 1))));
+        summary_->setStyleSheet(QString("color: %1;").arg((over ? t.fail : percent < 5 ? t.pass : t.warn).name()));
+        list_->setColumnCount(8);
+        list_->setHorizontalHeaderLabels({"Net", "Worst drop (mV)", "Average (mV)", "Worst (%)", "Largest current (mA)", "Of the current limit", "Nodes", "Worst at"});
         list_->setRowCount((int)nets.size());
         for (int k = 0; k < (int)nets.size(); ++k) {
             const QJsonObject n = nets[k].toObject();
@@ -208,9 +221,29 @@ void SignoffView::refresh() {
             list_->setItem(k, 2, cell(number(n["average_drop_mv"].toDouble(), 3), true));
             list_->setItem(k, 3, cell(number(n["worst_percent"].toDouble(), 3), true));
             list_->setItem(k, 4, cell(number(n["max_current_ma"].toDouble(), 4), true));
-            list_->setItem(k, 5, cell(QLocale().toString((qlonglong)n["nodes"].toDouble()), true));
-            list_->setItem(k, 6, cell(n["worst_instance"].toString()));
+            const QJsonObject em = n["em"].toObject(), at = em["worst"].toObject();
+            auto* limit = cell(em.isEmpty() ? QString("not judged") : QString("%1 % (%2 at %3, %4)").arg(number(em["worst_of_limit"].toDouble() * 100, 1), at["layer"].toString(), number(at["x_um"].toDouble(), 1), number(at["y_um"].toDouble(), 1)), true);
+            if (em["over_limit"].toInt()) limit->setForeground(t.fail);
+            list_->setItem(k, 5, limit);
+            list_->setItem(k, 6, cell(QLocale().toString((qlonglong)n["nodes"].toDouble()), true));
+            list_->setItem(k, 7, cell(n["worst_instance"].toString()));
         }
+        // Where the power goes: by kind of cell, then the cells that take most
+        detail_->clear();
+        detail_->setColumnCount(5);
+        detail_->setHorizontalHeaderLabels({"Cells", "Internal (mW)", "Switching (mW)", "Leakage (mW)", "Total (mW)"});
+        detail_->setRowCount(0);
+        const auto add = [&](const QString& name, const QJsonObject& o) {
+            const int row = detail_->rowCount();
+            detail_->insertRow(row);
+            detail_->setItem(row, 0, cell(name));
+            int c = 1;
+            for (const char* key : {"internal_mw", "switching_mw", "leakage_mw", "total_mw"}) detail_->setItem(row, c++, cell(o.contains(key) ? number(o[key].toDouble(), 5) : QString(), true));
+        };
+        for (const auto& [key, title] : {std::pair{"clock", "Clock tree"}, {"sequential", "Registers"}, {"combinational", "Logic"}, {"macro", "Macros"}, {"pad", "Pads"}, {"total", "All"}})
+            if (power.contains(key)) add(title, power[key].toObject());
+        for (const auto& v : report_["highest"].toArray()) add("  " + v.toObject()["instance"].toString(), v.toObject());
+        detail_->resizeColumnsToContents();
     }
     list_->resizeColumnsToContents();
     if (list_->rowCount()) selectRow(0);

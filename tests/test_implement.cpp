@@ -1,6 +1,8 @@
 // test_implement: the Implement stage, offscreen, on run records written here: the pipeline follows a run's stages, a report's
 // failures are shown with their reasons, a finished flow is not called clean. A real run is tools/m5_gate.py's.
 #include "app/explore.h"
+#include "app/formal_view.h"
+#include "app/test_stage.h"
 #include "app/implement.h"
 #include "app/shell.h"
 
@@ -141,6 +143,26 @@ int main(int argc, char** argv) {
             if (b->text() == "Open Run") b->click();
         check(shell.tabTitles().contains("gcd run.4"), "Open Run opens the chosen point's run");
         for (const char* bad : {"gcd/explore.9", "../explore.1", "gcd/run.3"}) check(!session.call("flow_explore_view", {{"explore", bad}}).ok, std::string(bad) + " is no exploration");
+
+        // A formal run: the failing property chosen at once, with its waveform, and its line in the source
+        const fs::path formal = dir / "formal" / "gcd" / "properties.1", other = dir / "formal" / "gcd" / "equivalence.1";
+        fs::create_directories(formal);
+        fs::create_directories(other);
+        std::ofstream(dir / "gcd.v") << "module gcd (input clk);\n\nendmodule\n";
+        std::ofstream(formal / "p2.vcd") << "$timescale 1ns $end\n$scope module gcd $end\n$var wire 1 a clk $end\n$var wire 2 b count [1:0] $end\n$var wire 1 c bad_EN $end\n$upscope $end\n$enddefinitions $end\n#0\n0a\nb00 b\n1c\n#10\nb01 b\n#20\n";
+        const QString source = QString::fromStdString((dir / "gcd.v").string()) + ":2.1-2.9";
+        std::ofstream(formal / "run.json") << QJsonDocument(QJsonObject{{"run", "gcd/properties.1"}, {"kind", "properties"}, {"design", "gcd"}, {"state", "done"}, {"passed", false}, {"properties", QJsonArray{
+            QJsonObject{{"name", "good"}, {"kind", "assert"}, {"state", "proven"}, {"source", source}}, QJsonObject{{"name", "bad"}, {"kind", "assert"}, {"state", "fails"}, {"cycles", 2}, {"source", source}, {"vcd", QString::fromStdString((formal / "p2.vcd").string())}}}}}).toJson().toStdString();
+        std::ofstream(other / "run.json") << QJsonDocument(QJsonObject{{"run", "gcd/equivalence.1"}, {"kind", "equivalence"}, {"design", "gcd"}, {"state", "done"}, {"equivalent", false}, {"points", 9}, {"registers_matched", 4},
+            {"differ_count", 1}, {"undecided_count", 0}, {"differ", QJsonArray{"count[1].d"}}, {"undecided", QJsonArray{}}}).toJson().toStdString();
+        check(session.call("formal_view", {{"run", "gcd/properties.1"}}).value == "1 of 2 hold" && shell.tabTitles().contains("gcd properties.1"), "formal_view opens a run as a tab with its verdict");
+        auto* proofs = shell.findChild<app::FormalView*>();
+        check(proofs && proofs->table()->currentRow() == 1 && proofs->waves()->shown() == QStringList{"gcd.clk", "gcd.count"}, "the property that fails is chosen, its waveform shown without the prover's own signals: " + (proofs ? proofs->waves()->shown().join(" ").toStdString() : ""));
+        if (proofs)
+            for (auto* b : proofs->findChildren<QPushButton*>())
+                if (b->text() == "Show Source") b->click();
+        check(session.call("rtl_view_state", {{"file", QString::fromStdString((dir / "gcd.v").string())}}).value.toObject()["line"] == 2, "Show Source opens the source at its line");
+        check(session.call("formal_view", {{"run", "gcd/equivalence.1"}}).value.toString().startsWith("Not equivalent: 1 point differs") && !session.call("formal_view", {{"run", "gcd/equivalence.7"}}).ok, "an equivalence that fails says how many points differ; a missing run is refused");
     }
     QSettings().clear();
     fs::remove_all(dir);

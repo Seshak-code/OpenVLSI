@@ -4,6 +4,7 @@
 // read back comes from those files, so runs survive the app. flow_report reads ORFS's per-stage metrics files and the
 // decks' reports; what is not there is an error in that stage's entry.
 #include "cmd/registry.h"
+#include "cmd/run_record.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
@@ -363,18 +364,6 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     return cfg;
 }
 
-// A new numbered directory <design>/<prefix>N
-std::pair<fs::path, int> newDirectory(const fs::path& base, const std::string& prefix) {
-    fs::create_directories(base);
-    int n = 0;
-    for (const auto& e : fs::directory_iterator(base)) {
-        const std::string name = e.path().filename().string();
-        if (name.rfind(prefix, 0) == 0) n = std::max(n, std::atoi(name.c_str() + prefix.size()));
-    }
-    while (!fs::create_directory(base / (prefix + std::to_string(++n)))) {}  // another process may take a number too
-    return {base / (prefix + std::to_string(n)), n};
-}
-
 // A run about to start: its directory and its record in it
 struct Run {
     fs::path dir;
@@ -383,7 +372,7 @@ struct Run {
 };
 Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     const flow::Platform& pdk = *flow::findPlatform(cfg.platform);
-    const auto [dir, n] = newDirectory(root / cfg.design, "run.");
+    const auto [dir, n] = numberedDirectory(root / cfg.design, "run.");
     cfg.workDir = dir.string();
     QJsonArray stages, verilog;
     for (int i = 0; i < (int)std::size(kStages); ++i) {
@@ -670,7 +659,7 @@ void addFlowCommands(Registry& r) {
                    records.append(QJsonObject{{"values", p}, {"state", "pending"}});
                }
                a["points"] = list;
-               const auto [dir, n] = newDirectory(root(c) / s(a, "design"), "explore.");
+               const auto [dir, n] = numberedDirectory(root(c) / s(a, "design"), "explore.");
                const QJsonObject rec{{"run", a["design"].toString() + "/explore." + QString::number(n)}, {"kind", "explore"}, {"design", a["design"]}, {"platform", a["platform"]}, {"sweep", a["sweep"]},
                                      {"points", records}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
                if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the exploration's record in " + dir.string());

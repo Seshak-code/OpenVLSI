@@ -3,6 +3,7 @@
 #include "app/library_manager.h"
 #include "app/ade_explorer.h"
 #include "app/explore.h"
+#include "app/formal_view.h"
 #include "app/implement.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
@@ -155,6 +156,20 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                          },
                          true});
 
+    session_.addCommand({"formal_view", "Opens a formal run as a tab: its properties and the waveform of what breaks them, or what differs (the GUI's command).",
+                         cmd::object({{"run", cmd::param("string", "a formal run: <design>/properties.N or <design>/equivalence.N")}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const QString run = a["run"].toString();
+                             const cmd::Result known = session_.call("formal_result", {{"run", run}});
+                             if (!known.ok) throw std::runtime_error(known.error.toStdString());
+                             auto& view = formalViews_[run];
+                             if (!view) view = new FormalView(session_, run, this);
+                             view->refresh();
+                             present(view);
+                             return QJsonValue(view->verdict());
+                         },
+                         true});
+
     session_.addCommand({"flow_view", "Opens an implementation run as a tab (the GUI's command).", cmd::object({{"run", cmd::param("string", "a run: <design>/run.N")}}),
                          [this](cmd::Context&, const QJsonObject& a) {
                              const QString run = a["run"].toString();
@@ -173,6 +188,11 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      const cmd::Result layout = session_.call("flow_stage_layout", args);
                                      if (layout.ok) session_.call("editor_open", layout.value.toObject());
                                      else runLine("flow_stage_layout " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+                                 });
+                                 connect(view, &FlowRunView::equivalenceRequested, this, [this](const QString& r) {
+                                     const cmd::Result e = session_.call("formal_equivalence", {{"flow_run", r}, {"wait", false}});
+                                     if (e.ok) session_.call("formal_view", {{"run", e.value.toObject()["run"]}});
+                                     else note(e.error, true);
                                  });
                                  connect(view, &FlowRunView::signoffRequested, this, [this](const QString& r, bool timing) {
                                      session_.call(timing ? "timing_view" : "power_view", {{"run", r}});
@@ -356,6 +376,11 @@ RtlEditor* Ciw::rtlEditor(const QString& file, const QString& design) {
             const cmd::Result run = session_.call("flow_run", args);
             if (run.ok) session_.call("flow_view", {{"run", run.value.toObject()["run"]}});
             else runLine("flow_run " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+        });
+        connect(view, &RtlEditor::proveRequested, this, [this, view = view.data()](const QString& name) {
+            const cmd::Result run = session_.call("formal_prove", {{"design", name}, {"wait", false}});
+            if (run.ok) session_.call("formal_view", {{"run", run.value.toObject()["run"]}});
+            else view->say(run.error);
         });
         connect(view, &RtlEditor::simulateRequested, this, [this](const QString& name) {
             const cmd::Result d = session_.call("rtl_design_get", {{"design", name}});

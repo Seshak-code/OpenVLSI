@@ -255,6 +255,25 @@ def main():
     below = test("gate_below", "gate", round(min_period * 0.4, 3))
     check(not below["passed"], f"and fails at 0.4 x it, {min_period * 0.4:.2f} ns: simulation and STA tell one story")
 
+    base = {c["corner"]: c for c in t["corners"]}
+    varied = m("timing_analyze", run=run, corners=["slow"], ocv={"slow": {"early": 0.95, "late": 1.05}})["corners"][0]
+    check(varied["setup_slack_ns"] < base["slow"]["setup_slack_ns"] and varied["hold_slack_ns"] < base["slow"]["hold_slack_ns"],
+          f"on-chip variation of 5 % takes from both checks: setup {base['slow']['setup_slack_ns']:.3f} to {varied['setup_slack_ns']:.3f} ns, hold {base['slow']['hold_slack_ns']:.3f} to {varied['hold_slack_ns']:.3f} ns")
+    check("early, above 0 to 1" in refusal(ocv={"slow": {"early": 1.2}}), "an early path that is slower than nominal is refused")
+    m("timing_analyze", run=run)
+
+    print("Formal: the routed netlist against the RTL", flush=True)
+    same = m("formal_equivalence", flow_run=run)
+    check(same["equivalent"] and same["registers_matched"] == 32, f"the routed netlist is proven to do what the RTL says: {same['points']} points, {same['registers_matched']} registers matched, {same['registers_followed']} followed from reset")
+    routed = next(f for f in m("flow_artifacts", run=run)["results"] if f.endswith("6_final.v"))
+    text = open(routed).read()
+    first = text.index("sg13g2_nand2_1 ")
+    wrong = os.path.join(work, "wrong.v")
+    with open(wrong, "w") as f:
+        f.write(text[:first] + "sg13g2_nor2_1 " + text[first + len("sg13g2_nand2_1 "):])
+    broken = m("formal_equivalence", flow_run=run, netlist=wrong)
+    check(not broken["equivalent"] and broken["differ_count"] > 0, f"with one NAND2 turned into a NOR2 it is not: {broken['differ'][:3]}")
+
     p_ = m("power_analyze", run=run)
     check(p_["state"] == "done" and len(p_.get("nets", [])) == 2, f"power_analyze: both rails {p_.get('error', '')}")
     vdd = next(n for n in p_["nets"] if n["net"] == "VDD")
@@ -262,6 +281,18 @@ def main():
     check(vdd["average_drop_mv"] <= vdd["worst_drop_mv"], "the average is under the worst")
     mp = m("power_map", run=run, net="VDD")
     check(abs(max(n[2] for n in mp["nodes"]) - vdd["worst_drop_mv"]) < 1e-6 and len(mp["nodes"]) == vdd["nodes"], "power_map holds the same nodes and the same worst")
+    busy = m("power_analyze", run=run, test=gate["run"])
+    est, real = p_["power"]["total"]["total_mw"], busy["power"]["total"]["total_mw"]
+    check(busy["state"] == "done" and busy["pins_from_test"] > 0.8 and 0 < real < est and abs(busy["clock_period_ns"] - 10) < 0.01,
+          f"with the gate-level test's activity ({busy.get('pins_from_test', 0):.0%} of the pins) it takes {real:.3f} mW, at the test's {busy['clock_period_ns']:g} ns clock, not the {est:.3f} estimated {busy.get('error', '')}")
+    em = [n["em"] for n in busy["nets"]]
+    check(all(0 < e["worst_of_limit"] < 1 and e["over_limit"] == 0 and e["judged"] > 1000 for e in em), f"electromigration: at most {max(e['worst_of_limit'] for e in em):.1%} of the process's limits, {sum(e['judged'] for e in em):.0f} wires and vias judged")
+    try:
+        m("power_analyze", run=run, test=rtl["run"])
+        why = ""
+    except RuntimeError as e:
+        why = str(e)
+    check("not a gate-level test" in why, "an RTL test's activity is refused: its names are not the netlist's")
     files = m("flow_artifacts", run=run)
     check(any(f.endswith("6_final.gds") for f in files["results"]) and any(f.endswith("6_final.spef") for f in files["results"]), "flow_artifacts lists the GDS and the SPEF")
 

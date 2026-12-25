@@ -90,8 +90,8 @@ should be as usable as Virtuoso + ADE Explorer + Spectre for the same circuit.
 | ADE Verifier | Requirements traced to Assembler results | ours | M4 |
 | Genus | Synthesis views (physical-aware later, MCMM) | Yosys, OpenROAD | M5 |
 | Innovus | Floorplan, power grid, place, CTS, route views | OpenROAD (ORFS) | M5 |
-| Tempus | STA views | OpenSTA | M5 |
-| Voltus | IR drop / EM views | OpenROAD PDN/PSM | M6 |
+| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once) | AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
+| Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |
 
 ## Milestone 1: the analog loop
 
@@ -373,10 +373,10 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, resistors, MIM), layout from schematic, flight lines, pad and seal rings, fill | Guard rings, stretch/chop, constraint manager (symmetry, matching), analog router, multi-patterning, in-layout RC/EM |
 | Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
 | Xcelium | Icarus with SDF | SystemVerilog/UVM, coverage, X-propagation, UPF power-aware simulation |
-| Jasper, Conformal | — | Property checking (BMC, k-induction, PDR), equivalence (RTL to netlist), CDC/RDC |
+| Jasper, Conformal | `formal_prove`: assert and cover statements proven by reachability (ABC's PDR) or broken with a waveform, vacuous ones told apart; `formal_equivalence`: a routed netlist against its RTL, registers matched and cut, recoded state machines followed from reset, macros by their pins (RV32I, 1,104 points, 2 s) | SystemVerilog sequences, several clocks, CDC/RDC |
 | Verisium, SimVision | Waveforms, cross-probe | Driver/load tracing, schematic from RTL |
 | Palladium, Protium | — | Out of scope: emulation hardware |
-| Genus, Joules | Yosys through ORFS, any ORFS setting; OpenSTA power at every stage | Clock gating and retiming knobs, power from activity (VCD/SAIF) |
+| Genus, Joules | Yosys through ORFS, any ORFS setting; power at every stage, and a routed design's with a gate-level test's activity at its clock (`power_analyze`) | Clock gating and retiming knobs |
 | Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring | Interactive floorplan and power planning, ECO |
 | Modus | — | Scan insertion, ATPG, BIST |
 | Tempus | OpenSTA at every corner and mode, RC derates | OCV/AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
@@ -392,7 +392,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 1. SkyWater 130 through testing (its SPICE models need the owner's download).
 2. Tcl and Python consoles (done 2026-11-21); menus and forms added by a script.
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
-4. Formal and equivalence (open tools: SymbiYosys, eqy; a download to ask for).
+4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
 5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
 6. `sp` and accuracy presets in TreeSPICE.
 7. Layout: guard rings, stretch and chop, symmetry and matching constraints.
