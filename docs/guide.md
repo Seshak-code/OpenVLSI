@@ -32,7 +32,19 @@ set r [lib_characterize -library sg13g2_stdcell -cell sg13g2_nand2_1 -corner typ
 dict get $r liberty
 ```
 
-Combinational cells only, for now; give `slews` and `loads` for other indices, `predriver ramp` for a linear input.
+A cell's own netlist counts every transistor's diffusions whole, where a layout shares them. For the cell as drawn, run LVS and `verify_extract`
+on it first and pass `-view extracted` (with `-wiring false` for its transistors alone, which is what IHP's gate tables hold):
+
+```tcl
+set lvs [verify_lvs -library sg13g2_stdcell -cell sg13g2_nand2_1]
+verify_extract -run [dict get $lvs run]
+lib_characterize -library sg13g2_stdcell -cell sg13g2_nand2_1 -view extracted -wiring false
+```
+
+Leakage per input state, each edge's energy and the pins' capacitance come with it. A flip-flop (one clock, one data pin, an optional clear and
+preset, as its reference Liberty's `ff` group says) also gets its setup, hold, recovery and removal: the closest offset at which clock to output is
+at most 10 % slower. It takes a few minutes. Scan flip-flops and latches are refused for now. Give `slews` and `loads` for other indices, `predriver ramp`
+for a linear input.
 
 ## Tcl and Python consoles
 
