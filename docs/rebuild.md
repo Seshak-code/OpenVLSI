@@ -370,7 +370,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Schematic, config views, ERC (Virtuoso) | Editors, hierarchy editor, ERC, CDL and Verilog netlists | Buses, CDF callbacks, behavioral (Verilog-A) views in a config, EDIF/CDL import |
 | ADE, Spectre X/FX | DC, AC, tran, noise, sens, tf, pz, stb, PSS, PAC, PNoise, HB, sp (S, Y, Z and noise figures, a Smith chart); corners, temperature, accuracy presets, Monte Carlo, yield, Assembler, Verifier | LHS/Sobol sampling, high-sigma, aging (HCI, BTI), EM |
 | AMS Designer | Firmware and digital co-simulation with SPICE (lockstep) | Verilog-AMS, connect modules, `wreal` |
-| Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, matched pairs, current mirrors, resistors, MIM), layout from schematic (matched pairs and mirrors by a constraint on it), flight lines, pad and seal rings, guard rings, chop, fill | Symmetry constraints, matched groups in two rows, analog router, multi-patterning, in-layout RC/EM |
+| Layout (Virtuoso XL/GXL) | Editing, Pcells (MOS, matched pairs, current mirrors, resistors, MIM), layout from schematic (matched pairs, mirrors and symmetry by a constraint on it), flight lines, pad and seal rings, guard rings, chop, fill | Matched groups in two rows, analog router, multi-patterning, in-layout RC/EM |
 | Liberate | `lib_characterize` on TreeSPICE: gates (function, every arc in every state, `when` groups) flip-flops, scan too, and latches (clock to output, through an open latch, clear and preset, setup, hold, recovery, removal, minimum pulse widths), with leakage, edge energy (also where no output moves) and pin capacitance ranges, from the cell as laid out; compared point by point with the PDK's own. IHP's gates within 2 % on average (5.3 % worst), a register-to-register path at 0.4617 ns against 0.4614 | Clock gates, flip-flops with an enable, CCS, LVF |
 | Xcelium | Icarus with SDF; Verilator for the RTL, with line, branch, condition, signal-bit and state coverage added up over tests (`test_coverage`) | UVM, covergroups in a report, X-propagation, UPF power-aware simulation |
 | Jasper, Conformal | `formal_prove`: assert and cover statements proven by reachability (ABC's PDR) or broken with a waveform, vacuous ones told apart; `formal_equivalence`: a routed netlist against its RTL, registers matched and cut, recoded state machines followed from reset, macros by their pins (RV32I, 1,104 points, 2 s) | SystemVerilog sequences, several clocks, CDC/RDC |
@@ -395,7 +395,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
 5. Flow exploration: `flow_run` settings swept in parallel, PPA side by side (done 2026-12-24).
 6. `sp` in TreeSPICE (done 2026-12-24); accuracy presets (done 2026-12-25).
-7. Layout: guard rings, chop and matched pairs (done 2026-12-24); mirrors (done 2026-12-25); symmetry.
+7. Layout: guard rings, chop and matched pairs (done 2026-12-24); mirrors and symmetry (done 2026-12-25).
 8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
 9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk, dynamic IR (done 2026-12-24).
 

@@ -631,7 +631,7 @@ def step_mirror(m, a, work):
     for k, pin in enumerate(["iref", "out1", "out2", "vss"]):
         m("pin_add", **sch, name=pin, direction="inputOutput", x=-2000, y=1000 - 300 * k)
     m("constraint_add", **sch, type="current_mirror", instances=["M1", "M2", "M3"])
-    check("already matched" in m.refused("constraint_add", **sch, type="matched_pair", instances=["M2", "M3"]) and [i.get("matched") for i in m("view_get", **sch)["instances"]] == ["M2, M3", "M1, M3", "M1, M2"],
+    check("already matched" in m.refused("constraint_add", **sch, type="symmetry", instances=["M2", "M3"]) and [i.get("matched") for i in m("view_get", **sch)["instances"]] == ["M2, M3", "M1, M3", "M1, M2"],
           "each says whom it is matched with, and is in one constraint only")
     made = m("layout_generate", **lib)
     objects = m("layout_objects_get", **lib)
@@ -666,6 +666,41 @@ def step_mirror(m, a, work):
     rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
     lvs = m("verify_lvs", **lib)
     check(drc.get("clean") is True and lvs.get("matched") is True and lvs["devices_layout"] == 3, f"IHP's decks: DRC clean {rules}, LVS matched, {lvs.get('devices_layout')} devices ({lvs.get('error', '')})")
+
+
+def step_symmetry(m, a, work):
+    """An amplifier with resistor loads: the input pair and the tail on one axis, what comes in twos mirrored about it, by constraints on the schematic."""
+    print("An amplifier drawn about one axis", flush=True)
+    lib = dict(library="design", cell="amp")
+    sch = dict(**lib, view="schematic")
+    m("cell_create", **lib)
+    m("view_create", **sch, type="schematic")
+    n = {"w": "4u", "l": "0.5u", "ng": "4"}
+    for k, (name, cell, nets, params) in enumerate((
+            ("M1", "sg13_lv_nmos", {"D": "x", "G": "inp", "S": "tail", "B": "vss"}, n), ("M2", "sg13_lv_nmos", {"D": "y", "G": "inn", "S": "tail", "B": "vss"}, n),
+            ("M3", "sg13_lv_pmos", {"D": "x", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "3u", "l": "0.5u", "ng": "1"}), ("M4", "sg13_lv_pmos", {"D": "y", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "3u", "l": "0.5u", "ng": "1"}),
+            ("M6", "sg13_lv_pmos", {"D": "o1", "G": "x", "S": "vdd", "B": "vdd"}, {"w": "6u", "l": "0.5u", "ng": "2"}), ("M7", "sg13_lv_pmos", {"D": "o2", "G": "y", "S": "vdd", "B": "vdd"}, {"w": "6u", "l": "0.5u", "ng": "2"}),
+            ("R1", "rppd", {"PLUS": "o1", "MINUS": "vss", "B": "vss"}, {"w": "0.5u", "l": "5u"}), ("R2", "rppd", {"PLUS": "o2", "MINUS": "vss", "B": "vss"}, {"w": "0.5u", "l": "5u"}))):
+        place(m, "design", "amp", name, "sg13g2", cell, 1000 * k, 0, nets, params)
+    check("differ in kind or size" in m.refused("constraint_add", **sch, type="symmetry", instances=["M3", "M6"]), "two devices of unlike size cannot be symmetric")
+    m("constraint_add", **sch, type="matched_pair", instances=["M1", "M2"])
+    for two in (["M3", "M4"], ["M6", "M7"], ["R1", "R2"]):
+        m("constraint_add", **sch, type="symmetry", instances=two)
+    m("layout_generate", **lib)
+    objects = m("layout_objects_get", **lib)
+    nets = m("prop_get", library="design", cell="amp", view="layout", key="connectivity")
+    names = {k: v["instance"] for k, v in (json.loads(nets) if isinstance(nets, str) else nets)["instances"].items()}
+    def middle(i):  # of its own shapes, as drawn
+        xs = [p[0] for s in m("layout_objects_get", library="design", cell=i["cell"])["shapes"] for p in s["points"]]
+        return i["at"][0] + (-1 if i.get("mirrorX") else 1) * (min(xs) + max(xs)) / 2
+    at = {names[str(int(i["id"]))]: middle(i) for i in objects["instances"]}
+    axis = at["M1 M2"]
+    off = {f"{x}, {y}": (at[x] + at[y]) / 2 - axis for x, y in (("M3", "M4"), ("M6", "M7"), ("R1", "R2"))}
+    flipped = sorted(names[str(int(i["id"]))] for i in objects["instances"] if i.get("mirrorX"))
+    check(all(abs(v) <= 5 for v in off.values()) and flipped == ["M4", "M7", "R2"] and at["M6"] < at["M3"] < axis, f"the input pair at {axis:.0f} nm, and every two as far from it on either side: off by {off} nm, {flipped} mirrored")
+    drc = m("verify_drc", **lib)
+    rules = [r["rule"] for r in m("verify_markers", run=drc["run"])["rules"]] if not drc.get("clean") else []
+    check(set(rules) <= {"LU.a", "LU.b"}, f"IHP's DRC deck, before any wire: nothing but what a tie nearby will settle {rules} {drc.get('error', '')}")
 
 
 def step_resistors(m, a, work):
@@ -821,6 +856,7 @@ def main():
     step_hierarchy(m, a, work)
     step_pair(m, a, work)
     step_mirror(m, a, work)
+    step_symmetry(m, a, work)
     step_resistors(m, a, work)
     step_capacitor(m, a, work)
     m.p.stdin.close()

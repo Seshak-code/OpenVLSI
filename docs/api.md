@@ -419,7 +419,7 @@ Adds a layout constraint to a schematic's instances; layout_generate draws by it
 | `cell` | string | yes | cell name |
 | `instances` | array | yes | the instances' names |
 | `library` | string | yes | library name |
-| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4) |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4). symmetry: two devices alike, of any kind, drawn as each other's mirror image about the layout's axis |
 | `view` | string | yes | view name |
 
 ### `constraint_delete`
