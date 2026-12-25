@@ -53,6 +53,7 @@ public:
 
 public slots:
     void run(const QString& mode = "corners");  // corners and sweeps, or montecarlo
+    bool highSigma(const QString& output = "");  // how often this output (the selected one) misses its spec, however rarely: ade_high_sigma, its answer in the Derivation pane
     void runPlan();                             // corners, then Monte Carlo when the setup has it
     void stop();
     void load();  // the setup, from the database
@@ -62,6 +63,7 @@ private:
     void commit();
     void poll();
     void showHistory(const QString& name);
+    void followHighSigma();
     QJsonObject args() const;
 
     Session& session_;
@@ -78,6 +80,8 @@ private:
     QPlainTextEdit* derivation_;
     QTimer* poll_;
     QString running_;
+    QString rare_;  // the high-sigma run being followed
+    QTimer* rarePoll_;
     QStringList queue_;  // a run plan's runs still to start
     QJsonArray shownPoints_;  // the history the outputs table shows
     QJsonObject shownStats_;  // a Monte Carlo history's statistics (its columns), else empty

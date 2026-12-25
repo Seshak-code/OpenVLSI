@@ -544,6 +544,12 @@ void addUiCommands(Session& session, Shell& shell) {
              explorer(a)->runPlan();
              return QJsonValue(true);
          }});
+    add({"ade_view_high_sigma", "Runs ade_high_sigma on an output from an ADE Explorer, in the background; the answer comes up in its Derivation pane.", viewParams({{"output", cmd::param("string", "the output's name")}}),
+         [explorer](cmd::Context&, const QJsonObject& a) {
+             AdeExplorer* e = explorer(a);
+             if (!e->highSigma(a["output"].toString())) throw std::runtime_error(e->status().toStdString());
+             return QJsonValue(true);
+         }});
     add({"ade_view_stop", "Stops an ADE Explorer's run.", viewParams(),
          [explorer](cmd::Context&, const QJsonObject& a) {
              explorer(a)->stop();

@@ -62,7 +62,7 @@ target_link_libraries(openvlsi_sch PUBLIC oadb)
 # ── Worker processes (a process group with a watchdog), and simulation: netlister, TreeSPICE runs, raw files ─────
 add_library(openvlsi_proc STATIC flow/subprocess.cpp)
 target_include_directories(openvlsi_proc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-add_library(openvlsi_sim STATIC sim/netlist.cpp sim/run.cpp sim/calc.cpp sim/ade.cpp sim/verifier.cpp sim/chip_deck.cpp flow/vcd.cpp)
+add_library(openvlsi_sim STATIC sim/netlist.cpp sim/run.cpp sim/calc.cpp sim/ade.cpp sim/verifier.cpp sim/chip_deck.cpp sim/high_sigma.cpp flow/vcd.cpp)
 target_link_libraries(openvlsi_sim PUBLIC openvlsi_sch openvlsi_proc Qt6::Core)
 
 add_library(openvlsi_cmd STATIC cmd/registry.cpp cmd/core_commands.cpp cmd/schematic_commands.cpp cmd/sim_commands.cpp
@@ -166,7 +166,7 @@ set_tests_properties(test_library_manager test_view_editor test_ade_explorer tes
 target_compile_definitions(test_mcp PRIVATE OPENVLSI_MCP_EXE="$<TARGET_FILE:openvlsi-mcp>")
 
 # The flow and SoC gates skip (and pass) without their tools: ~/eda (scripts/setup_eda_tools.sh), datasets/
-foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal test_dft test_crosstalk test_dynamic)
+foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal test_dft test_crosstalk test_dynamic test_high_sigma)
     add_executable(${t} tests/${t}.cpp)
     add_test(NAME ${t} COMMAND ${t})
     target_link_libraries(${t} PRIVATE openvlsi_flow openvlsi_soc)
@@ -175,6 +175,7 @@ endforeach()
 target_link_libraries(test_flow_commands PRIVATE openvlsi_cmd)
 target_link_libraries(test_formal PRIVATE openvlsi_cmd)
 target_link_libraries(test_dft PRIVATE openvlsi_cmd)
+target_link_libraries(test_high_sigma PRIVATE openvlsi_sim)
 
 if(APPLE)
     # Real mouse and keyboard from outside the app, for tools/ui_test.py --backend os (macOS asks for Accessibility permission)

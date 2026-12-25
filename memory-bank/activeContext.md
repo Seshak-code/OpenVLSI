@@ -17,9 +17,13 @@
   - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
     characterization step (its scan-enable check restated).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
+  - `ade_high_sigma` (`sim/high_sigma`, ADE's High Sigma): importance sampling. TreeSPICE's `.options draws=FILE` (each draw a normal variable's value) and `treespice --draws` (their names). A small PDK run is 2.4 times
+    faster (OSDI parameters by a map, words split without streams); ADE writes a history a few times a second, not at every point.
   - `patterns.stil` (`dft::stil`), played on the netlist by `tools/stil_play.py` in m5_gate. m7_gate cells, chip, rv32i 32/32.
   - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
 - **Learned:**
+  - Scaled-sigma sampling (fit failure rates at widened spreads) is off by a decade at 5,000 runs; do not go back to it. A normal tail stretched from 200 samples was 10 times too hopeful on the op-amp.
+  - A gate piped into `tail` or `grep` returns their exit code: judge it by its summary line.
   - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
   - OpenSTA's average power is 65 % over what a gate-level test's events cost on gcd: it takes a flip-flop's data and what it holds for unrelated.
   - ORFS's step hooks (`PRE_GLOBAL_ROUTE_TCL`, ...) run inside a proc: their variables are not global. Copied stages of one age make `make finish` start where a stage is missing.

@@ -32,4 +32,7 @@ struct Run {
 Run simulate(const std::string& simulator, const std::string& dir, const std::string& netlist, std::chrono::seconds timeout,
              const std::atomic<bool>* cancel = nullptr, int threads = 0);
 
+// A name for each random number dir/input.cir draws, in order: the instance's path and the parameter it is for (treespice --draws)
+std::vector<std::string> drawNames(const std::string& simulator, const std::string& dir, const std::string& netlist);
+
 }  // namespace sim

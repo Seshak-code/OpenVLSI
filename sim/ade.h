@@ -63,6 +63,8 @@
 
 namespace sim {
 
+struct HighSigmaOptions;
+
 void validateSetup(const QJsonObject& setup);  // throws, naming what is wrong
 
 struct Point {
@@ -86,6 +88,12 @@ Job prepare(oadb::Workspace& ws, const std::string& lib, const std::string& cell
 // Runs the points, several at once (no database: any thread), evaluates their outputs, and rewrites history.json as
 // each finishes. A set `cancel` kills the runs in flight; what did not finish is "stopped". Returns the history.
 QJsonObject execute(const Job& job, const std::string& simulator, std::chrono::seconds timeout, const std::atomic<bool>* cancel);
+
+// How often one output misses its spec under the setup's montecarlo section, when that is too rarely to wait for (sim/high_sigma.h). prepare (the database's thread)
+// netlists its test for one sample, in dir; run (any thread) returns {probability, low, high, sigma, distance, runs, failures, errors, nominal, worst: [{draw, sigmas}],
+// worst_value, worst_dir}: the draws of the likeliest failing sample, the largest first, and that sample's run, kept. say hears what it is doing
+Job prepareHighSigma(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view, const std::string& output);
+QJsonObject runHighSigma(const Job& job, const std::string& dir, const std::string& simulator, std::chrono::seconds timeout, const HighSigmaOptions& options);
 
 QJsonObject readHistory(const std::string& dir);
 void abandon(const Job& job, const std::string& why);  // a prepared run that will not run: its history says stopped, and why

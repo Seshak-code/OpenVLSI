@@ -1,13 +1,18 @@
 // ADE Explorer's commands: a maestro view's setup, its runs (waited for, or in the background) and their histories
 #include "cmd/registry.h"
+#include "cmd/run_record.h"
 #include "oadb/oadb.h"
 #include "sim/ade.h"
+#include "sim/high_sigma.h"
 
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QRegularExpression>
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace cmd {
@@ -81,6 +86,60 @@ void addAdeCommands(Registry& r) {
                    }
                });
                return QJsonValue(QJsonObject{{"name", job->name}, {"status", "running"}, {"points", (int)job->points.size()}});
+           },
+           true});
+    r.add({"ade_high_sigma", "How often an output misses its spec under the setup's Monte Carlo section when that is rare, a part in a million or a billion: importance sampling about the likeliest failing points, "
+                             "each sample counted by how likely it is in truth. Returns the probability with its 95 % interval, as sigmas, the runs it took (some 3,000), and the random draws of the likeliest "
+                             "failing sample, whose run is kept. A sample that gives no value counts as a failure. The spec's own min and max are what fails.",
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"output", param("string", "the output's name; it needs a min or a max")}},
+                  {{"samples", param("integer", "of the last round, the one that counts (default 1000: within about 15 %)")}, {"seed", param("integer", "of the random numbers (default 1)")},
+                   {"timeout", param("integer", "seconds per simulation (default 600)")},
+                   {"wait", param("boolean", "wait for it (default true); false starts it in the background (ade_high_sigma_result, jobs_list, job_stop)")}}),
+           [](Context& c, const QJsonObject& a) {
+               maestro(c, a);
+               const int samples = a["samples"].toInt(1000), seed = a["seed"].toInt(1), timeout = a["timeout"].toInt(600);
+               if (samples < 100 || samples > 1000000) throw std::invalid_argument("samples is 100 to 1,000,000");
+               if (seed < 1 || timeout < 1) throw std::invalid_argument("seed and timeout are positive whole numbers");
+               auto job = std::make_shared<sim::Job>(sim::prepareHighSigma(c.workspace, s(a, "library"), s(a, "cell"), s(a, "view"), s(a, "output")));
+               const auto [dir, n] = numberedDirectory(base(c, a), "HighSigma.");
+               auto record = std::make_shared<RunRecord>(RunRecord{dir, "high_sigma.log", QJsonObject{{"kind", "high_sigma"}, {"name", "HighSigma." + QString::number(n)}, {"output", a["output"]}, {"state", "running"},
+                                                                                                    {"pid", QCoreApplication::applicationPid()}, {"started", RunRecord::now()}, {"dir", QString::fromStdString(dir.string())}}});
+               const QJsonObject o = job->setup["outputs"].toArray()[0].toObject();
+               for (const char* k : {"min", "max"}) if (!o[k].toString().isEmpty()) record->rec[k] = o[k];
+               record->write();
+               const auto work = [job, record, samples, seed, timeout, simulator = c.simulator](const std::atomic<bool>* cancel) {
+                   record->cancel = cancel;
+                   try {
+                       sim::HighSigmaOptions options;
+                       options.samples = samples, options.seed = unsigned(seed), options.cancel = cancel;
+                       options.say = [&](const std::string& what) { record->stage(what); };
+                       const QJsonObject result = sim::runHighSigma(*job, record->dir.string(), simulator, std::chrono::seconds(timeout), options);
+                       for (auto it = result.begin(); it != result.end(); ++it) record->rec[it.key()] = it.value();
+                       record->finish("done");
+                   } catch (const std::exception& e) {
+                       record->finish(record->stopped() ? "stopped" : "failed", record->stopped() ? "" : e.what());
+                   }
+                   std::error_code ec;
+                   fs::remove_all(record->dir / "samples", ec);
+               };
+               if (a["wait"].toBool(true)) {
+                   work(nullptr);
+                   if (record->rec["state"] != "done") throw std::runtime_error(record->rec["error"].toString().toStdString());
+                   return QJsonValue(record->rec);
+               }
+               jobs(c).start(dir.string(), [work](const std::atomic<bool>& cancel) { work(&cancel); });
+               return QJsonValue(record->rec);
+           },
+           true});
+    r.add({"ade_high_sigma_result", "A high-sigma run's record: its state and, once done, what ade_high_sigma returned.",
+           object({{"library", kLib}, {"cell", kCell}, {"view", kView}, {"run", param("string", "HighSigma.N")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^HighSigma\\.[0-9]+$");
+               if (!name.match(a["run"].toString()).hasMatch()) throw std::invalid_argument("a high-sigma run is named HighSigma.N");
+               std::ifstream f(base(c, a) / s(a, "run") / "run.json");
+               if (!f) throw std::invalid_argument("no run " + s(a, "run"));
+               const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+               return QJsonValue(QJsonDocument::fromJson(QByteArray::fromStdString(text)).object());
            },
            true});
     r.add({"ade_stop", "Stops a background ADE run; its unfinished points are marked stopped.",

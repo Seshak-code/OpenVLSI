@@ -285,6 +285,23 @@ int main() {
         check(trs2["n"].toInt() == 60 && off < 0.002 && std::abs(trs2["sd"].toDouble() / tr0 / 0.1 - 1) < 0.05,
               "Latin hypercube sampling: 60 samples give the mean within " + std::to_string(off * 100) + " % (at random " + std::to_string(chance * 100) + ") and the spread, 10 %, as " + std::to_string(trs2["sd"].toDouble() / tr0 * 100));
         check(has(error("ade_setup_set", with(view, {{"setup", QJsonObject{{"montecarlo", QJsonObject{{"samples", 9}, {"sampling", "best"}}}}}})), "random or lhs"), "a way of sampling there is none of is refused");
+        // High sigma: the rise time is ln 9 R C and R a normal variable, so past 1.45 of its mean it is out once in 1 / Q(4.5), 294,000 times
+        {
+            QJsonObject rare = mcSetup;
+            const double limit = std::log(9.0) * 1e-6 * 1.45, truth = 0.5 * std::erfc(4.5 / std::sqrt(2.0));
+            rare["outputs"] = QJsonArray{QJsonObject{{"name", "tr"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}, {"max", QString::number(limit, 'g', 12)}}, QJsonObject{{"name", "free"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}},
+                                         QJsonObject{{"name", "out"}, {"test", "tran"}, {"expression", "riseTime(VT(out))"}, {"max", "1u"}}};
+            must("ade_setup_set", with(view, {{"setup", rare}}));
+            const QJsonObject h = must("ade_high_sigma", with(view, {{"output", "tr"}, {"samples", 400}})).toObject(), worst = h["worst"].toArray().at(0).toObject();
+            check(h["low"].toDouble() < truth && truth < h["high"].toDouble() && h["high"].toDouble() < 1.6 * h["low"].toDouble() && h["runs"].toInt() < 3000 && h["variables"].toInt() == 1 && h["errors"].toInt() == 0,
+                  "ade_high_sigma: " + std::to_string(h["probability"].toDouble() * 1e6) + " in a million, where it is " + std::to_string(truth * 1e6) + ", in " + std::to_string(h["runs"].toInt()) + " runs");
+            check(worst["draw"] == "RVAL" && near(worst["sigmas"].toDouble(), 4.5, 0.02) && near(h["worst_value"].toDouble(), limit, 0.01) && fs::exists(fs::path(h["worst_dir"].toString().toStdString()) / "out.raw"),
+                  "its likeliest failing sample: RVAL at " + std::to_string(worst["sigmas"].toDouble()) + " sigma, and that run is there to look at");
+            check(!fs::exists(fs::path(h["dir"].toString().toStdString()) / "samples") && must("ade_high_sigma_result", with(view, {{"run", h["name"]}})).toObject()["sigma"] == h["sigma"], "its samples are cleared away, and its record is read back");
+            check(has(error("ade_high_sigma", with(view, {{"output", "free"}})), "no spec") && has(error("ade_high_sigma", with(view, {{"output", "none"}})), "no output none") && has(error("ade_high_sigma", with(view, {{"output", "out"}})), "misses the spec already"),
+                  "an output with no spec, one there is none of, and one that fails already are refused");
+            must("edit_undo", {{"library", "sims"}});
+        }
         mcSetup["montecarlo"] = QJsonObject{{"samples", 0}};
         check(has(error("ade_setup_set", with(view, {{"setup", mcSetup}})), "montecarlo.samples"), "zero samples are refused");
         mcSetup["montecarlo"] = QJsonObject{{"samples", 3}};

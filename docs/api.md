@@ -931,6 +931,17 @@ A result's derivation, by its table's row and column: its equation, parameters, 
 | `row` | integer | yes | from 0 |
 | `view` | string | yes | the view |
 
+### `ade_view_high_sigma`
+
+Runs ade_high_sigma on an output from an ADE Explorer, in the background; the answer comes up in its Derivation pane.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `output` | string | yes | the output's name |
+| `view` | string | yes | the view |
+
 ### `ade_view_history`
 
 Shows a history's results in an ADE Explorer.
@@ -1007,6 +1018,32 @@ Compares two histories point by point: each output's change, specs that flipped,
 | `cell` | string | yes | cell name |
 | `history` | string | yes | a history: Interactive.N |
 | `library` | string | yes | library name |
+| `view` | string | yes | the ADE (maestro) view |
+
+### `ade_high_sigma`
+
+How often an output misses its spec under the setup's Monte Carlo section when that is rare, a part in a million or a billion: importance sampling about the likeliest failing points, each sample counted by how likely it is in truth. Returns the probability with its 95 % interval, as sigmas, the runs it took (some 3,000), and the random draws of the likeliest failing sample, whose run is kept. A sample that gives no value counts as a failure. The spec's own min and max are what fails.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `output` | string | yes | the output's name; it needs a min or a max |
+| `samples` | integer |  | of the last round, the one that counts (default 1000: within about 15 %) |
+| `seed` | integer |  | of the random numbers (default 1) |
+| `timeout` | integer |  | seconds per simulation (default 600) |
+| `view` | string | yes | the ADE (maestro) view |
+| `wait` | boolean |  | wait for it (default true); false starts it in the background (ade_high_sigma_result, jobs_list, job_stop) |
+
+### `ade_high_sigma_result`
+
+A high-sigma run's record: its state and, once done, what ade_high_sigma returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `run` | string | yes | HighSigma.N |
 | `view` | string | yes | the ADE (maestro) view |
 
 ### `ade_history_get`

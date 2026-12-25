@@ -6,6 +6,8 @@
 #include "sim/calc.h"
 
 #include <QApplication>
+#include <QRegularExpression>
+#include <QPlainTextEdit>
 #include <QElapsedTimer>
 #include <QTableWidget>
 
@@ -114,6 +116,19 @@ int main(int argc, char** argv) {
         check(md.contains("Monte Carlo over 8 samples (seeds 1 .. 8") && md.contains("σ    = √(Σ(x − mean)² / (n − 1))") &&
                   md.contains("yield = pass / (pass + fail)") && md.contains("variables    rval = agauss(1k,100,1)"),
               "its derivation: the samples and seeds, the parameters, each statistic's formula and value\n" + md.toStdString());
+        // High sigma: vout, half of 1 V, leaves 0.4 .. 0.6 when rval, 1k with a spread of 100, is under 667 (3.33 sigma) or past 1.5k (5)
+        {
+            o->setCurrentCell(-1, -1);
+            check(!ade->highSigma() && ade->status().contains("select an output"), "High Sigma with no output selected says to select one");
+            o->setCurrentCell(0, 1);
+            const bool started = ade->highSigma();
+            auto* pane = ade->findChild<QPlainTextEdit*>();
+            t.restart();
+            while (!ade->status().contains(": done") && t.elapsed() < 90000) qapp.processEvents(QEventLoop::AllEvents, 50);
+            static const QRegularExpression sigma("or ([0-9.]+) sigma");
+            const double s = sigma.match(pane->toPlainText()).captured(1).toDouble();
+            check(started && std::abs(s - 3.333) < 0.06 && pane->toPlainText().contains("RVAL"), "High Sigma on the selected output: " + pane->toPlainText().toStdString() + " [" + ade->status().toStdString() + "]");
+        }
         // Assembler: the summary of the corners run, a run plan, comparing with the first run
         ade->select("Interactive.1");
         QTableWidget* sum = ade->summary();
