@@ -1,5 +1,28 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-25 — the suite, continued, on `rebuild/suite2` (after #70, merged): one PR, #71 (draft); TreeSPICE's is #40, to merge first**
+
+- **Done, each with its check:**
+  - Gate-level tests read all of their delays: Icarus stops at an SDF's first bus bit and at a memory's conditional checks, so every cell after a memory had run with none
+    (`sdfForIcarus`; a run whose delays were not all read fails). The PDK's macro models come with the test, their delayed pins driven. `tools/rv32i/tb_core.v` in m7_gate.
+  - Coverage: `test_run {coverage, engine}` in Verilator, `test_coverage`, `coverage_view` (a tab). `flow/coverage`.
+  - The voltage drop over time held to the transistors (`tools/drop_check.py`, about 20 minutes, by hand): it was 2.7 times too high. Events priced by Liberty in the recording's state
+    (`readEnergies`), pulses 2.5 slews long, a register's after its edge. Now 1.32 on average, 1.06 to 1.66 for nine cells in ten.
+  - TreeSPICE: `.options minbreak`, the energy check no longer walks every capacitor per source (RV32I's grid: 568 s to 50), an unknown `.save` name refused before the run.
+  - `flow_eco` (swap, buffer, connect, repair margins, on the finished placement), `flow_cell_alternatives`, the timing tab's right click. m5_gate step_eco.
+  - `constraint_add {type: current_mirror}`, `layout_pcell_mirror` (`commonCentroid`); m3_gate step_mirror. ADE accuracy presets.
+  - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
+- **Learned:**
+  - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
+  - OpenSTA's average power is 65 % over what a gate-level test's events cost on gcd: it takes a flip-flop's data and what it holds for unrelated.
+  - ORFS's step hooks (`PRE_GLOBAL_ROUTE_TCL`, ...) run inside a proc: their variables are not global. Copied stages of one age make `make finish` start where a stage is missing.
+  - Verilator cannot build under a path with a space; an `if` / `else if` chain is `line` coverage to it, an `if` / `else` `branch`.
+  - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
+- **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core loses 161 mV for a moment at a clock buffer by the model (static: 0.6 mV): worth a look with the owner.
+- **Next:** docs/rebuild.md, "Order"; clock gates in characterization; STIL; symmetry.
+
+---
+
 **Last session: Claude Code (dev), 2026-12-24 — the suite, continued, on `rebuild/suite` (after #68, #69, merged): one PR, #70, kept growing**
 
 - **Owner (2026-12-24):** away; loop until the credits run out, everything in one PR for them to merge.
