@@ -2,6 +2,7 @@
 #include "cmd/registry.h"
 #include "cmd/run_record.h"
 #include "dft/atpg.h"
+#include "flow/crosstalk.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "oadb/oadb.h"
@@ -111,23 +112,89 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     // Slow nets are stuck-at faults of the circuit unrolled over two clocks; what comes back is cut to the chip's own inputs
     const bool fast = a["faults"] == "transition";
     const double period = fast ? a["period_ns"].toDouble() : 0;
-    const dft::AtSpeed two = fast ? dft::atSpeed(c) : dft::AtSpeed{};
-    const dft::Circuit& where = fast ? two.circuit : c;
+    const bool shorts = a["faults"] == "bridge";
+    dft::AtSpeed two = fast ? dft::atSpeed(c) : dft::AtSpeed{};
+    QJsonObject bridged;
+    std::vector<std::pair<int, int>> later;
+    if (shorts) {  // between the nets that run beside each other, by the layout's own coupling: the closest and longest first
+        const flow::Spef spef = flow::readSpef(s(a, "spef"));
+        std::map<std::string, int> named;
+        for (size_t n = 0; n < c.nets.size(); ++n)
+            if (!c.internal.count(int(n))) named.emplace(c.nets[n], int(n));
+        std::vector<std::tuple<double, int, int>> beside;
+        size_t unknown = 0;
+        for (size_t n = 0; n < spef.nets.size(); ++n) {
+            std::map<int, double> to;
+            for (const auto& [other, pf] : spef.nets[n].coupling)
+                if (other > int(n)) to[other] += pf;
+            for (const auto& [other, pf] : to) {
+                const auto x = named.find(spef.nets[n].name), y = named.find(spef.nets[size_t(other)].name);
+                if (x == named.end() || y == named.end()) ++unknown;
+                else beside.push_back({-pf, x->second, y->second});
+            }
+        }
+        std::sort(beside.begin(), beside.end());
+        const size_t all = beside.size(), most = size_t(a["pairs"].toInt(1000));
+        if (beside.size() > most) beside.resize(most);
+        std::vector<std::pair<int, int>> pairs;
+        for (const auto& [pf, x, y] : beside) pairs.push_back({x, y});
+        dft::Bridged b = dft::bridges(c, pairs);
+        if (b.faults.empty()) throw std::runtime_error("no two nets of the layout run beside each other: nothing to bridge");
+        later = b.later;
+        two = {std::move(b.circuit), std::move(b.faults), std::move(b.sites)};
+        bridged = {{"pairs", qint64(pairs.size())}, {"pairs_beside", qint64(all)}, {"pairs_unknown", qint64(unknown)}, {"loops", b.loops}, {"clock_or_scan", b.carriers}};
+    }
+    const bool rewritten = fast || shorts;
+    const dft::Circuit& where = rewritten ? two.circuit : c;
     o.faults = two.faults;
     dft::Result found = dft::generate(where, o);
     if (fast)
         for (auto& p : found.patterns) p.inputs.resize(c.inputs.size()), p.outputs.assign(c.outputs.size(), -1);  // a tester cannot look at the outputs that fast
+    std::vector<std::string> names;
+    std::vector<char> hidden;  // behind a memory
+    const auto describe = [&](const dft::Circuit& in, const std::vector<dft::Fault>& faults) {
+        for (const auto& f : faults) names.push_back(nameOf(in, f)), hidden.push_back(f.state == dft::Fault::untestable && dft::behindMemory(in, f));
+    };
+    describe(where, found.faults);
+    if (shorts) {
+        for (auto& p : found.patterns) p.inputs.resize(c.inputs.size());
+        // The shorts that would have made a loop beside the others, on circuits of their own: what the patterns so far show of them, and then the search for the rest
+        while (!later.empty() && !job.stopped()) {
+            dft::Bridged b = dft::bridgesOneWay(c, later);
+            later = b.later;
+            std::vector<dft::Pattern> had = found.patterns;
+            for (auto& p : had) p.inputs.push_back(1), p.inputs.push_back(0);  // the sites' constants
+            dft::simulate(b.circuit, had, b.faults, job.cancel);
+            o.faults.clear();
+            for (const auto& f : b.faults)
+                if (f.state == dft::Fault::open) o.faults.push_back(f);
+            if (!o.faults.empty()) {
+                dft::Result more = dft::generate(b.circuit, o);
+                size_t at = 0;
+                for (auto& f : b.faults)
+                    if (f.state == dft::Fault::open) {
+                        f = more.faults[at++];
+                        if (f.pattern >= 0) f.pattern += int(found.patterns.size());
+                    }
+                for (auto& p : more.patterns) p.inputs.resize(c.inputs.size()), found.patterns.push_back(p);
+            }
+            describe(b.circuit, b.faults);
+            found.faults.insert(found.faults.end(), b.faults.begin(), b.faults.end());
+            two.sites.insert(two.sites.end(), b.sites.begin(), b.sites.end());
+        }
+    }
     if (job.stopped()) throw std::runtime_error("stopped");
     fs::remove_all(job.dir / "solve");
     std::map<int, int> count;
     QJsonArray missed;
     int shadowed = 0;
-    for (const auto& f : found.faults) {
+    for (size_t k = 0; k < found.faults.size(); ++k) {
+        const dft::Fault& f = found.faults[k];
         ++count[f.state];
-        const bool memory = f.state == dft::Fault::untestable && dft::behindMemory(where, f);
+        const bool memory = hidden[k];
         shadowed += memory;
         if ((f.state == dft::Fault::aborted || f.state == dft::Fault::open || f.state == dft::Fault::untestable) && missed.size() < 200)
-            missed.append(QJsonObject{{"fault", q(nameOf(where, f))}, {"why", memory ? "no pattern can show it: a memory, whose contents the scan does not set or read, is in its way" : f.state == dft::Fault::untestable ? "no pattern can show it" : "not found in the search allowed"}});
+            missed.append(QJsonObject{{"fault", q(names[k])}, {"why", memory ? "no pattern can show it: a memory, whose contents the scan does not set or read, is in its way" : f.state == dft::Fault::untestable ? "no pattern can show it" : "not found in the search allowed"}});
     }
     const double total = double(found.faults.size()), seen = double(count[dft::Fault::detected] + count[dft::Fault::chain]), testable = total - count[dft::Fault::untestable];
     // the coverage as the patterns build it up: what each one adds
@@ -155,7 +222,7 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
         if (said.find("PASS ") == std::string::npos) throw std::runtime_error("the patterns do not pass on the good netlist in Icarus: " + said.substr(0, 400));
         std::vector<const dft::Fault*> whole;  // on a net, not on one of its branches; a slow one's place in the chip
         for (size_t k = 0; k < found.faults.size(); ++k) {
-            const dft::Fault &f = found.faults[k], &at = fast ? two.sites[k] : f;
+            const dft::Fault &f = found.faults[k], &at = rewritten ? two.sites[k] : f;
             if (at.gate < 0 && !c.internal.count(at.net) && (f.state == dft::Fault::detected || f.state == dft::Fault::chain)) whole.push_back(&at);
         }
         const size_t sample = std::min<size_t>(whole.size(), size_t(std::max(0, a["sample"].toInt(24))));
@@ -174,9 +241,11 @@ QJsonObject patterns(const QJsonObject& a, RunRecord& job) {
     size_t longest = 0;
     for (const auto& ch : c.chains) longest = std::max(longest, ch.registers.size());
     const double cycles = double(found.patterns.size() + 1) * double(longest + (fast ? 2 : 1));
-    return {{"kind", fast ? "transition" : "stuck"}, {"period_ns", fast ? QJsonValue(period) : QJsonValue()}, {"faults", total}, {"detected", count[dft::Fault::detected]}, {"by_chain_test", count[dft::Fault::chain]}, {"untestable", count[dft::Fault::untestable]}, {"untestable_behind_memory", shadowed}, {"undecided", count[dft::Fault::aborted] + count[dft::Fault::open]},
+    QJsonObject out{{"kind", fast ? "transition" : shorts ? "bridge" : "stuck"}, {"period_ns", fast ? QJsonValue(period) : QJsonValue()}, {"faults", total}, {"detected", count[dft::Fault::detected]}, {"by_chain_test", count[dft::Fault::chain]}, {"untestable", count[dft::Fault::untestable]}, {"untestable_behind_memory", shadowed}, {"undecided", count[dft::Fault::aborted] + count[dft::Fault::open]},
             {"fault_coverage", seen / total}, {"test_coverage", testable > 0 ? seen / testable : 0.0}, {"patterns", qint64(found.patterns.size())}, {"registers", qint64(c.registers.size())}, {"chains", qint64(c.chains.size())},
             {"longest_chain", qint64(longest)}, {"cycles", cycles}, {"not_seen", missed}, {"curve", curve}, {"checked", checked}, {"testbench", q((job.dir / "patterns.v").string())}, {"vectors", q((job.dir / "patterns.mem").string())}, {"stil", q((job.dir / "patterns.stil").string())}};
+    if (shorts) out["bridges"] = bridged;
+    return out;
 }
 
 }  // namespace
@@ -186,8 +255,10 @@ void addDftCommands(Registry& r) {
                            "finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the "
                            "coverage, the counts, what is not seen and why, a testbench with its vectors, and the same test as STIL (IEEE 1450), which testers read.",
            object({{"run", param("string", "an implementation run with scan: <design>/run.N")}},
-                  {{"faults", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"stuck", "transition"}}, {"description", "stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks "
-                                                                                                                     "a period apart after the scan (launch on capture), the inputs held"}}},
+                  {{"faults", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"stuck", "transition", "bridge"}}, {"description", "stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks "
+                                                                                                                     "a period apart after the scan (launch on capture), the inputs held. bridge: two nets that run beside each other in the layout "
+                                                                                                                     "shorted together, each pulled to 0 or to 1 by the other"}}},
+                   {"pairs", param("integer", "bridge: at most this many pairs, those with the most coupling first (default 1000)")},
                    {"period_ns", param("number", "transition: from launch to capture (default the run's clock period)")}, {"scan_enable", param("string", "the scan enable input (default scan_enable_0, the flow's)")}, {"clock", param("string", "the clock input (default the run's)")},
                    {"random_blocks", param("integer", "at most this many blocks of 64 random patterns (default 32)")}, {"backtracks", param("integer", "how long to search for one fault before it goes to the SAT solver (default 200)")},
                    {"check", param("boolean", "run them on the netlist in Icarus (default true)")}, {"sample", param("integer", "faults to force in that check (default 24)")},
@@ -211,6 +282,9 @@ void addDftCommands(Registry& r) {
                if (!a.contains("scan_enable")) a["scan_enable"] = "scan_enable_0";
                for (const char* k : {"clock", "scan_enable"})
                    if (!std::regex_match(s(a, k), plain)) throw std::invalid_argument(std::string(k) + " is an input's plain name");
+               a["spef"] = q((dir / "results" / s(rec, "platform") / design / "base" / "6_final.spef").string());
+               if (a["faults"] == "bridge" && !fs::exists(s(a, "spef"))) throw std::invalid_argument(run + " has no extracted wiring (6_final.spef): which nets run beside each other is not known");
+               if (a.contains("pairs") && a["pairs"].toInt() < 1) throw std::invalid_argument("pairs is at least 1");
                if (!a.contains("period_ns")) a["period_ns"] = rec["clock_period_ns"];
                if (!(a["period_ns"].toDouble() > 0)) throw std::invalid_argument("period_ns is more than 0");
                QJsonArray liberty;

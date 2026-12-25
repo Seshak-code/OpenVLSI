@@ -566,6 +566,11 @@ def main():
               f"at speed, {p['patterns']} patterns, each launched and captured {p['period_ns']:g} ns apart, show {p['detected']} of {p['faults']} slow rises and falls ({p['fault_coverage']:.1%}), the rest proven beyond "
               "two clocks; in Icarus the good chip passes and each of 200 nets held back over the second clock fails")
         on_a_tester(m, p)
+        p = m("dft_patterns", run=scan["run"], faults="bridge", sample=200)
+        b = p["bridges"]
+        check(p["test_coverage"] == 1 and p["undecided"] == 0 and p["fault_coverage"] > 0.8 and p["checked"].get("faults_seen") == 200 and p["faults"] + b["loops"] + b["clock_or_scan"] == 4 * b["pairs"] and b["pairs_unknown"] == 0,
+              f"of the {b['pairs']:.0f} pairs of nets with the most coupling, {p['patterns']} patterns show {p['detected']} of {p['faults']} shorts, the rest proven beyond any pattern; in Icarus each of 200 neighbours shorted fails")
+        on_a_tester(m, p)
         try:
             m("dft_patterns", run=run)
             why = ""

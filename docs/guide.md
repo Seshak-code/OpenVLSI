@@ -205,6 +205,8 @@ chains, so that a tester can load and read them all. Then **Test Patterns** on t
 - runs them on the routed netlist in Icarus: the good chip must pass, and must fail with each of a sample of faults forced on it;
 - the same button makes patterns for nets that are **too slow** (`faults` transition): the scan loads a state, two clocks a period apart launch and capture, and the answer is shifted out. A chip that passes
   the stuck-at test at a tester's slow clock can still fail at its own; these show it. gcd: 89 % of all slow rises and falls with 135 patterns, the rest proven to be out of reach of two clocks;
+- and for **neighbours shorted together** (`faults` bridge): the layout's own coupling says which nets run beside each other, and the closest 1,000 pairs (`pairs`) are tried, each net pulled to 0 and to 1 by the other. gcd: 67 patterns show 2,684 of
+  3,002 such faults, the rest proven beyond any pattern. Not counted: a short that would feed a net back to itself, and those on the clock or the scan's own wires;
 - gives a testbench and its vectors, and the same test as **STIL** (IEEE 1450), the file a tester reads: `patterns.stil`. `tools/stil_play.py` plays such a file on a netlist, knowing nothing else. No tester's own
   software has read ours yet. The tab shows how the coverage grows with the patterns, and each fault not shown, with why.
 

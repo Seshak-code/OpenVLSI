@@ -188,6 +188,40 @@ static std::vector<int> captured(const dft::Circuit& c, const std::vector<int>& 
     return clock(now, launched, slow != nullptr);
 }
 
+// What a tester sees, outputs then registers, with one net shorted to another that pulls it to a value, by the definition: the net takes the value where the other has it
+static std::vector<int> seenWith(const dft::Circuit& c, const std::vector<int>& inputs, const std::vector<int>& state, const dft::Fault* bridge) {
+    std::vector<int> v(c.nets.size(), -1);
+    const auto run = [&](int pulled) {  // pulled: what the net is, or -2
+        const auto put = [&](int n, int value) { v[size_t(n)] = pulled != -2 && n == bridge->net ? pulled : value; };
+        for (size_t k = 0; k < c.inputs.size(); ++k) put(c.inputs[k], inputs[k]);
+        for (size_t k = 0; k < c.registers.size(); ++k) put(c.registers[k].q, state[k]);
+        for (const auto& g : c.gates) {
+            int seen = -2;
+            const auto at = [&](size_t k) {  // what a register holds inside stays, whatever pulls at its output's wire
+                for (size_t q = 0; g.pins[k] == "what it holds" && q < c.registers.size(); ++q)
+                    if (c.registers[q].q == g.in[k]) return state[q];
+                return v[size_t(g.in[k])];
+            };
+            for (unsigned b = 0; b < (1u << g.in.size()); ++b) {
+                bool fits = true;
+                for (size_t k = 0; k < g.in.size(); ++k) fits = fits && (at(k) < 0 || at(k) == int(b >> k & 1));
+                if (fits) seen = seen == -2 || seen == int(g.function->table[b]) ? int(g.function->table[b]) : -1;
+                if (seen == -1) break;
+            }
+            put(g.out, seen);
+        }
+    };
+    run(-2);
+    if (bridge) {
+        const int own = v[size_t(bridge->net)], other = v[size_t(bridge->other)], to = bridge->stuck;
+        run(other == to || own == to ? to : other < 0 || own < 0 ? -1 : own);
+    }
+    std::vector<int> out;
+    for (const int n : c.outputs) out.push_back(v[size_t(n)]);
+    for (const auto& r : c.registers) out.push_back(v[size_t(r.next)]);
+    return out;
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("dft" + std::to_string(::getpid()));
@@ -311,6 +345,48 @@ int main() {
     }
     check(slowFaults > 1500 && shownSlow > 600 && shownSlow < slowFaults, std::to_string(slowFaults) + " slow rises and falls, " + std::to_string(shownSlow) + " of which some pattern shows, with " + std::to_string(slowPatterns) + " patterns");
     check(!falsely && !overlooked && !badly, "each is shown exactly when it can be, by the definition (" + std::to_string(falsely) + ", " + std::to_string(overlooked) + ", " + std::to_string(badly) + ")");
+
+    // Two nets shorted: every pair there is in small circuits, held to every pattern there is and to the definition
+    int shorts = 0, shownShorts = 0, looped = 0, left = 0, wrongly = 0;
+    for (unsigned seed = 1; seed <= 45 && !g_fail; ++seed) {
+        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0, seed % 4 == 0);
+        const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
+        std::mt19937 r(seed);
+        std::vector<std::pair<int, int>> pairs;
+        for (int k = 0; k < 12; ++k) pairs.push_back({int(r() % c.nets.size()), int(r() % c.nets.size())});
+        const dft::Bridged two = dft::bridges(c, pairs);
+        looped += two.loops, left += int(2 * two.later.size());
+        dft::Options o;
+        o.randomBlocks = seed % 2 ? 1 : 0;
+        o.seed = seed, o.faults = two.faults;
+        o.solve = [&](const std::vector<std::string>& problems) {
+            std::vector<dft::Options::Answer> answers;
+            for (const auto& x : problems) answers.push_back(bruteForce(x));
+            return answers;
+        };
+        if (two.faults.empty()) continue;
+        const dft::Result got = dft::generate(two.circuit, o);
+        for (const auto& p : got.patterns) {
+            std::vector<int> wanted(p.outputs.begin(), p.outputs.end());
+            wanted.insert(wanted.end(), p.capture.begin(), p.capture.end());
+            wrongly += seenWith(c, {p.inputs.begin(), p.inputs.begin() + long(c.inputs.size())}, {p.state.begin(), p.state.end()}, nullptr) != wanted;
+        }
+        for (size_t k = 0; k < got.faults.size(); ++k) {
+            bool can = false;
+            for (unsigned bits = 0; bits < 512 && !can; ++bits) {
+                std::vector<int> in, state;
+                unsigned at = 0;
+                for (const int n : c.inputs) in.push_back(c.held.count(n) ? c.held.at(n) : n == c.clock ? 0 : int(bits >> at++ & 1));
+                for (size_t q = 0; q < c.registers.size(); ++q) state.push_back(int(bits >> at++ & 1));
+                const std::vector<int> good = seenWith(c, in, state, nullptr), bad = seenWith(c, in, state, &two.sites[k]);
+                for (size_t q = 0; q < good.size(); ++q) can = can || (good[q] >= 0 && bad[q] >= 0 && good[q] != bad[q]);
+            }
+            ++shorts, shownShorts += can;
+            wrongly += (got.faults[k].state == dft::Fault::detected) != can || (!can && got.faults[k].state != dft::Fault::untestable);
+        }
+    }
+    check(shorts > 400 && shownShorts > 200 && shownShorts < shorts && looped > 50, std::to_string(shorts) + " shorts between two nets, " + std::to_string(shownShorts) + " of which some pattern shows; " + std::to_string(looped) + " more feed themselves, " + std::to_string(left) + " are for another circuit");
+    check(!wrongly, "each is shown exactly when it can be, by the definition (" + std::to_string(wrongly) + ")");
 
     // As a tester reads it (tools/stil_play.py runs such files on a chip): a load per pattern, one before and after for the chain, the resets', and the last capture; a ! per inversion
     {

@@ -24,6 +24,7 @@
     with height), so with coupling the ground part is solved for too. IHP's RCX table has zero coupling for Metal1: unusable. KLayout's `separation_check` finds nothing if the other region holds the first one's own shape, and its
     `shielded` does not clip edges partly hidden.
   - `test_spice {coupling}` (default true): the SPEF's coupling between nets, one capacitor a pair. gcd: 1,144, the same speed, edges move by up to 5 ps.
+  - `dft_patterns {faults: bridge}` (`dft::bridges`): shorts between the nets with the most coupling in the SPEF, as stuck-at faults of a rewritten circuit, in rounds where sites together would loop. test_dft by brute force.
   - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.
@@ -51,7 +52,7 @@
   - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
   - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
 - **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core lost 161 mV for a moment at a clock buffer by the model; 110 with clock gates, 56 with straps 5 um wide every 37.8 too (clean, its firmware runs). Whether that is enough is the owner's.
-- **Next:** docs/rebuild.md, "Order"; bridging faults; AOCV.
+- **Next:** docs/rebuild.md, "Order"; m5_gate with `--scan` on the final code (its bridge step ran alone).
 
 ---
 

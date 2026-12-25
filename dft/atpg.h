@@ -70,6 +70,7 @@ struct Fault {
     bool stuck = false;
     enum State : uint8_t { open, detected, chain, untestable, aborted } state = open;
     int pattern = -1;           // the first pattern that shows it
+    int other = -1;             // a bridge's: the net that pulls this one to stuck whenever it is there itself
 };
 std::vector<Fault> faultsOf(const Circuit& c);
 std::string nameOf(const Circuit& c, const Fault& f);
@@ -84,6 +85,19 @@ struct AtSpeed {
     std::vector<Fault> sites;   // the same faults' places in the circuit given: stuck at the value the net is slow to leave; a branch with its gate and input
 };
 AtSpeed atSpeed(const Circuit& c);
+
+// Two nets shorted together, each pulled to 0 or to 1 by the other (four faults a pair), as stuck-at faults: behind a net in a pair, a gate for each partner passes the
+// net's value, but with its fault the net's AND the partner's, or its OR. A net the partner itself depends on is no such fault: the short would be a loop.
+struct Bridged {
+    Circuit circuit;
+    std::vector<Fault> faults;  // of it: what generate is given in Options::faults
+    std::vector<Fault> sites;   // the same faults' places in the circuit given
+    int loops = 0;              // faults left out: the short feeds the net back to itself
+    int carriers = 0;           // or a net carries the clock, a reset, the scan enable or scan data alone: the chain test's
+    std::vector<std::pair<int, int>> later;  // (net, partner): a loop would come of these sites together, though not of this one: for another circuit
+};
+Bridged bridges(const Circuit& c, const std::vector<std::pair<int, int>>& pairs);     // each net of a pair pulled by the other, the first pairs first
+Bridged bridgesOneWay(const Circuit& c, const std::vector<std::pair<int, int>>& pulls);  // (net, partner): the net pulled alone
 
 struct Pattern {
     std::vector<int8_t> inputs, state;     // applied: per input port, per register (0, 1)
@@ -113,7 +127,7 @@ void expect(const Circuit& c, Pattern& p);  // fills in outputs and capture
 
 // A testbench for the netlist itself, on another simulator: it shifts a pattern of its own through the chains, tests the resets, then shifts every
 // pattern in and its capture out and checks each output. It prints PASS, or FAIL with the number of mismatches after the first ten.
-// Given fault (a whole net's), that net is forced to its stuck value throughout: then it should fail. With periodNs, each pattern gets two clocks that far apart, as
+// Given fault (a whole net's), that net is forced to its stuck value throughout (a bridge's: once a pattern is in, where its partner is at that value): then it should fail. With periodNs, each pattern gets two clocks that far apart, as
 // atSpeed's patterns want (cut to this circuit's inputs), and the fault, one of its sites, holds the net at its old value over the second.
 struct Bench {
     std::string verilog, patterns;  // patterns: for $readmemb, as patterns.mem

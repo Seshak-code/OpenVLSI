@@ -2218,7 +2218,8 @@ Makes the manufacturing test of a run built with scan chains (flow_run's scan): 
 | `backtracks` | integer |  | how long to search for one fault before it goes to the SAT solver (default 200) |
 | `check` | boolean |  | run them on the netlist in Icarus (default true) |
 | `clock` | string |  | the clock input (default the run's) |
-| `faults` | string |  | stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks a period apart after the scan (launch on capture), the inputs held |
+| `faults` | string |  | stuck (default): nets held at 0 or 1. transition: nets slow to rise or to fall, by two clocks a period apart after the scan (launch on capture), the inputs held. bridge: two nets that run beside each other in the layout shorted together, each pulled to 0 or to 1 by the other |
+| `pairs` | integer |  | bridge: at most this many pairs, those with the most coupling first (default 1000) |
 | `period_ns` | number |  | transition: from launch to capture (default the run's clock period) |
 | `random_blocks` | integer |  | at most this many blocks of 64 random patterns (default 32) |
 | `run` | string | yes | an implementation run with scan: <design>/run.N |
