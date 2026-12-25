@@ -242,6 +242,9 @@ Timing reads each block's own at every corner; a gate-level test simulates each 
 - **Symmetry:** select two devices alike, of any kind, and choose **Edit > Make Symmetric**. `layout_generate` then draws the whole layout about one axis: each such two as mirror images on either side, and a device alone (a matched pair, a mirror, a tail) on the axis.
 - **Verifier:** a `verifier` view holds requirements mapped to outputs; a requirement passes only on what was measured.
 - **Layout:** attach a process (`layout_tech_set`). `layout_generate` draws a layout from the schematic: its transistors in two rows, its poly resistors (rsil, rppd, rhigh) and MIM capacitors (cap_cmim: Metal5 below, TopMetal1 above) beside the n-row, ties, pins and flight lines showing what remains to route. **Create > Transistor…**, **Resistor…** (Shift+R) and **Capacitor…** (Shift+C) generate one device of the size you type and put it on the cursor to place. The keys:
+- **Routing:** **Route > All Nets** (Shift+W, `layout_route`) draws the wires and vias that are missing, clear of everything there by the process's rules; wires you drew first are kept and used, and one undo takes its own up again. **All Nets with…** takes certain nets only (`nets`),
+  wider wires for some (`widths_um`, as `{"vdd": 0.8}`: that wide wherever there is room, with more cuts to a via), a highest metal (`top`) and a finer grid (`step`). It says which nets it found no way for, and draws nothing for those. Then run DRC and LVS: they decide. A two-stage op-amp takes half a
+  second. It does not mirror symmetric nets or shield quiet ones: draw those by hand first. Extract with resistance afterwards and look at the supplies: one narrow wire shared by a whole row shifts a bias.
 
 | Key | Does | Key | Does |
 |---|---|---|---|

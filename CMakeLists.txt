@@ -49,7 +49,7 @@ if(TARGET WrapOpenGL::WrapOpenGL)
 endif()
 
 # ── Design database: libraries (one SQLite file each), cells, views (docs/rebuild.md, oadb) ──────────────────────
-add_library(openvlsi_layout STATIC layout/gds.cpp layout/flatten.cpp layout/tech.cpp layout/pcell.cpp layout/connectivity.cpp layout/field.cpp)
+add_library(openvlsi_layout STATIC layout/gds.cpp layout/flatten.cpp layout/tech.cpp layout/pcell.cpp layout/connectivity.cpp layout/field.cpp layout/route.cpp)
 add_library(oadb STATIC oadb/oadb.cpp)
 target_include_directories(oadb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(oadb PUBLIC SQLite::SQLite3)

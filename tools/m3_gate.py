@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 G_FAIL = []
 G_PASS = 0
@@ -882,6 +883,65 @@ def step_resistors(m, a, work):
     check(abs(both["coupling_ff"] - got["coupling_ff"]) < 1e-9 and both["resistors"] >= 4 and abs(run["plots"][0]["values"]["i(v1)"]) > 1e-7, f"and with resistance too, {both['resistors']} resistors: the same coupling, along the wires; it simulates")
 
 
+def step_route(m, a, work):
+    """The router: schematics to checked layouts with no wire drawn by hand. A two-stage op-amp, simulated from its layout, and IHP's own cells laid out anew from their netlists."""
+    print("Routing: from schematic to checked layout, no wire by hand", flush=True)
+    amp = dict(library="design", cell="miller")
+    m("cell_create", **amp)
+    m("view_create", **amp, view="schematic", type="schematic")
+    for k, (pin, way) in enumerate([("inp", "input"), ("inn", "input"), ("ibias", "input"), ("out", "output"), ("vdd", "inputOutput"), ("vss", "inputOutput")]):
+        m("pin_add", **amp, view="schematic", name=pin, direction=way, x=-2000, y=1000 - 300 * k)
+    mos = [("M1", "sg13_lv_nmos", "x", "inn", "tail", "vss", "4u", 4), ("M2", "sg13_lv_nmos", "y", "inp", "tail", "vss", "4u", 4), ("M3", "sg13_lv_pmos", "x", "x", "vdd", "vdd", "8u", 4), ("M4", "sg13_lv_pmos", "y", "x", "vdd", "vdd", "8u", 4),
+           ("M5", "sg13_lv_nmos", "tail", "ibias", "vss", "vss", "8u", 4), ("M8", "sg13_lv_nmos", "ibias", "ibias", "vss", "vss", "4u", 2), ("M6", "sg13_lv_pmos", "out", "y", "vdd", "vdd", "32u", 8), ("M7", "sg13_lv_nmos", "out", "ibias", "vss", "vss", "16u", 8)]
+    for k, (name, master, d, g, s, b, w, ng) in enumerate(mos):
+        place(m, "design", "miller", name, "sg13g2", master, 600 * (k % 4), -600 * (k // 4), {"D": d, "G": g, "S": s, "B": b}, {"w": w, "l": "0.5u", "ng": str(ng)})
+    place(m, "design", "miller", "CC", "sg13g2", "cap_cmim", 2600, 0, {"PLUS": "y", "MINUS": "out"}, {"w": "18u", "l": "18u"})
+    m("constraint_add", **amp, view="schematic", type="matched_pair", instances=["M1", "M2"])
+    m("layout_generate", **amp)
+    r = m("layout_route", **amp, widths_um={"vdd": 0.8, "vss": 0.8})
+    drc, lvs = m("verify_drc", **amp), m("verify_lvs", **amp)
+    check(r["clean"] and not r["failed"] and drc.get("clean") is True and lvs.get("matched") is True and lvs.get("erc_violations") == 0,
+          f"a two-stage op-amp with its compensation capacitor: {len(r['routed'])} nets, {sum(n['length_um'] for n in r['routed']):.0f} um of wire and {sum(n['vias'] for n in r['routed'])} vias; IHP's DRC deck clean, LVS matched {r['failed']} {drc.get('error', '')} {lvs.get('error', '')}")
+    m("edit_undo", library="design")
+    check(not m("layout_connectivity", **amp)["clean"], "one undo takes the wires up")
+    m("edit_redo", library="design")
+    refused = m.refused("layout_route", **amp, nets=["nowhere"])
+    check("no net nowhere" in refused and m("layout_route", **amp)["routed"] == [], f"a net it does not have is refused, and what is joined is left alone: {refused}")
+    m("verify_extract", run=lvs["run"], to="post", resistance=True, coupling=True)
+    m("symbol_generate", **amp)
+    tb = dict(library="design", cell="millertb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    place(m, "design", "millertb", "I0", "design", "miller", 0, 0, {"inp": "inp", "inn": "inn", "ibias": "nb", "out": "out", "vdd": "vdd", "vss": "gnd!"})
+    for name, master, x, y, nets, params in [("VDD", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"}), ("IB", "idc", -2000, 0, {"PLUS": "vdd", "MINUS": "nb"}, {"idc": "10u"}), ("VIN", "vsin", -2600, 0, {"PLUS": "inp", "MINUS": "gnd!"}, {"vdc": "0.6", "acm": "1"}),
+                                             ("CL", "cap", 1500, 0, {"PLUS": "out", "MINUS": "gnd!"}, {"c": "1p"}), ("RF", "res", 1500, -900, {"PLUS": "out", "MINUS": "inn"}, {"r": "1G"}), ("CF", "cap", 2300, -900, {"PLUS": "inn", "MINUS": "gnd!"}, {"c": "1"})]:
+        place(m, "design", "millertb", name, "analogLib", master, x, y, nets, params)
+    m("config_set", **tb, view="laidout", top="design/millertb/schematic", viewList=["post", "schematic", "spice"])
+    seen = {}
+    for view in ("schematic", "laidout"):
+        run = m("simulate", **tb, view=view, cards=[".ac dec 20 1 10G"])["run"]
+        seen[view] = [m("wave_eval", run=run, expression=e) for e in ("dB20(value(VF(out), 10))", "ugf(VF(out))/1e6", "phaseMargin(VF(out))")]
+    (g0, u0, p0), (g1, u1, p1) = seen["schematic"], seen["laidout"]
+    check(g0 > 40 and abs(g1 - g0) < 3 and 0.85 < u1 / u0 < 1 and p0 - 10 < p1 < p0, f"as laid out it still amplifies: {g1:.1f} dB, {u1:.1f} MHz and {p1:.0f} degrees of margin, where the schematic has {g0:.1f}, {u0:.1f} and {p0:.0f}")
+
+    # IHP's cells from their netlists alone. (All 78 whose fingers the generator can draw pass; these are a sample, a scan flip-flop with a set and a reset among them)
+    m("library_create", library="anew", path=os.path.join(work, "anew.oalib"))
+    m("layout_tech_set", library="anew", tech="sg13g2")
+    cells = ["sg13g2_" + c for c in ("inv_1", "nand2_1", "a22oi_1", "xor2_1", "mux4_1", "or4_2", "ebufn_2", "dlhrq_1", "dfrbpq_1", "slgcp_1", "sdfbbp_1")]
+    m("netlist_import", library="anew", file=os.path.join(a.platform, "cdl", "sg13g2_stdcell.cdl"), cells=cells)
+    good, seconds = [], 0
+    for cell in cells:
+        one = dict(library="anew", cell=cell)
+        m("layout_generate", **one)
+        t = time.time()
+        r = m("layout_route", **one)
+        seconds += time.time() - t
+        drc, lvs = m("verify_drc", **one), m("verify_lvs", **one)
+        if r["clean"] and drc.get("clean") is True and lvs.get("matched") is True:
+            good.append(cell)
+    check(good == cells, f"{len(good)} of {len(cells)} of IHP's cells, drawn anew from their netlists and routed in {seconds:.0f} s, are clean and match, {[c for c in cells if c not in good]} not")
+
+
 def step_capacitor(m, a, work):
     """A MIM capacitor: generated from a schematic, pinned on its two plates, checked by the decks, extracted and simulated."""
     print("A MIM capacitor: drawn, checked, extracted and simulated", flush=True)
@@ -967,6 +1027,7 @@ def main():
     step_symmetry(m, a, work)
     step_resistors(m, a, work)
     step_capacitor(m, a, work)
+    step_route(m, a, work)
     m.p.stdin.close()
     m.p.wait()
     print(("PASSED" if not G_FAIL else "FAILED") + f": {G_PASS} of {G_PASS + len(G_FAIL)} checks")

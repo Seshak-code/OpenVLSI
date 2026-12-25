@@ -25,6 +25,9 @@
     `shielded` does not clip edges partly hidden.
   - `test_spice {coupling}` (default true): the SPEF's coupling between nets, one capacitor a pair. gcd: 1,144, the same speed, edges move by up to 5 ps.
   - `dft_patterns {faults: bridge}` (`dft::bridges`): shorts between the nets with the most coupling in the SPEF, as stuck-at faults of a rewritten circuit, in rounds where sites together would loop. test_dft by brute force.
+  - `layout_route` (`layout/route`, Route > All Nets): a maze router on a 50 nm grid, all metals, rip-up and reroute, then its own shapes mended (gaps filled, small pieces lengthened), then wires widened where there is room.
+    Judged on IHP's cells imported by `netlist_import`: 78 of 78 DRC clean and LVS matched; that sweep (all cells, not only m3_gate's eleven) is the way to check a change to it. `layout_generate` puts ties along a long row (LU.a, LU.b).
+    `layout_connectivity` counts the metal inside placed cells now.
   - The run list says "not clean" (kept in `run.json` as `clean` when a run ends). `ui_grab` takes the open dialog. m5_gate `--blocks --scan --gating` with transistors 109/109 (before those two).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
   - `flow_run {power_grid}`: straps by layer (`flow::withStraps` edits whichever pdn.tcl the run uses), in New run and the Floorplan tab.

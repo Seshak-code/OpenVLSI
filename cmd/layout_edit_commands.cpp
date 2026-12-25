@@ -3,6 +3,7 @@
 #include "cmd/registry.h"
 #include "layout/connectivity.h"
 #include "layout/pcell.h"
+#include "layout/route.h"
 #include "oadb/oadb.h"
 #include "sch/schematic.h"
 
@@ -706,9 +707,18 @@ void addLayoutEditCommands(Registry& r) {
                        place(master, g, key.first, QJsonObject{{"instance", q("tie " + key.second)}, {"nets", QJsonObject{{"B", q(key.second)}}}});
                    }
                    if (symmetric.empty()) {
+                       // A tie within 20 um of every transistor (LU.a, LU.b): in a long row, one more wherever the last, or the row's start, would be too far
+                       constexpr int64_t kTieEvery = 18000;
+                       int64_t since[2] = {0, 0};
+                       const auto next = [&](const Cell& c) { put(c, x[c.upper] + kMargin, false), x[c.upper] += kMargin + layout::extentOf(c.g).x1 + kGap; };
+                       const auto isTie = [](const Cell& c) { return c.nets["instance"].toString().startsWith("tie "); };
                        for (const Cell& c : cells) {
-                           put(c, x[c.upper] + kMargin, false);
-                           x[c.upper] += kMargin + layout::extentOf(c.g).x1 + kGap;
+                           if (!isTie(c) && x[c.upper] > since[c.upper] && x[c.upper] + kMargin + layout::extentOf(c.g).x1 - since[c.upper] > kTieEvery) {
+                               for (const Cell& tie : cells)
+                                   if (isTie(tie) && tie.upper == c.upper) next(tie);
+                               since[c.upper] = x[c.upper];
+                           }
+                           next(c);
                        }
                    } else {
                        // Each row about one axis: those with no partner in the middle, the pairs outside them, first to last, each one's second mirrored; then the ties.
@@ -770,11 +780,48 @@ void addLayoutEditCommands(Registry& r) {
                });
                return QJsonValue(QJsonObject{{"devices", (int)devices.size()}, {"pins", pinCount}, {"instances", placedNets.size()}});
            }});
+    r.add({"layout_route", "Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in "
+                           "another's way (one undo step). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.",
+           object({{"library", kLib}, {"cell", kCell}},
+                  {{"view", kView}, {"nets", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "these nets only (default: all with something left to join)"}}},
+                   {"widths_um", QJsonObject{{"type", "object"}, {"description", "wider wires, by net, as {\"vdd\": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width"}}},
+                   {"top", param("string", "the highest metal to use (default Metal4); a terminal above it is still reached")},
+                   {"step", param("integer", "the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower")}}),
+           [](Context& c, const QJsonObject& a) {
+               oadb::Library& l = libOf(c, a);
+               const std::string cell = str(a, "cell"), view = viewOf(a);
+               needLayoutView(l, cell, view);
+               const layout::Tech& t = needTech(l);
+               layout::RouteOptions o;
+               for (const auto& v : a["nets"].toArray()) o.nets.push_back(v.toString().toStdString());
+               const QJsonObject widths = a["widths_um"].toObject();
+               for (auto it = widths.begin(); it != widths.end(); ++it) {
+                   if (!(it.value().toDouble() > 0)) throw std::invalid_argument("the width of " + it.key().toStdString() + " is a number of microns above 0");
+                   o.widths[it.key().toStdString()] = std::llround(it.value().toDouble() * 1e-6 / t.metersPerDbu);
+               }
+               if (a.contains("top") && (o.top = layout::metalIndex(t, str(a, "top"))) < 0) throw std::invalid_argument(str(a, "top") + " is no metal of " + t.name);
+               o.top = std::min(o.top, int(t.metals.size()) - 1);
+               if (a.contains("step")) o.step = whole(a["step"], "step");
+               const layout::RouteResult found = layout::route(c.workspace, str(a, "library"), t, cell, view, o);
+               QJsonArray nets, failed;
+               l.change("route " + cell, [&] {
+                   for (const auto& n : found.nets) {
+                       l.addLayoutObjects(cell, view, n.shapes, {});
+                       nets.append(QJsonObject{{"net", q(n.name)}, {"length_um", n.um}, {"vias", n.vias}});
+                   }
+               });
+               for (const auto& n : found.failed) failed.append(q(n));
+               const layout::ConnectivityReport rep = layout::checkConnectivity(c.workspace, str(a, "library"), t, cell, view);
+               QJsonArray open, shorts;
+               for (const auto& n : rep.nets) if (n.groups > 1) open.append(q(n.name));
+               for (const auto& [x, y] : rep.shorts) shorts.append(QJsonArray{q(x), q(y)});
+               return QJsonValue(QJsonObject{{"routed", nets}, {"failed", failed}, {"open", open}, {"shorts", shorts}, {"clean", rep.clean()}});
+           }});
     r.add({"layout_connectivity", "How much of a generated layout is wired: per net its terminals, separately wired groups and the flight lines still to route; and any nets the wiring shorts. Bounding boxes only: sign-off is LVS.",
            object({{"library", kLib}, {"cell", kCell}}, {{"view", kView}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
-               const layout::ConnectivityReport rep = layout::checkConnectivity(l, needTech(l), str(a, "cell"), viewOf(a));
+               const layout::ConnectivityReport rep = layout::checkConnectivity(c.workspace, str(a, "library"), needTech(l), str(a, "cell"), viewOf(a));
                QJsonArray nets, shorts;
                for (const auto& n : rep.nets) {
                    QJsonArray lines;

@@ -693,6 +693,17 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     act(create, "Seal Ring…", QKeySequence(), [chipForm] { chipForm("layout_seal_ring", {{"die", QJsonArray{1400, 1400}}}); });
     act(create, "Fill…", QKeySequence(), [chipForm] { chipForm("layout_fill", {}); });
     QMenu* route = menuBar()->addMenu("&Route");
+    act(route, "All Nets", QKeySequence("Shift+W"), [this] {
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const cmd::Result r = session_.call("layout_route", {{"library", lib_}, {"cell", cell_}, {"view", view_}});
+        QApplication::restoreOverrideCursor();
+        if (!r.ok) return hint(r.error);
+        reload();
+        QStringList failed;
+        for (const auto& n : r.value.toObject()["failed"].toArray()) failed << n.toString();
+        hint(QString("Routed %1 nets").arg(r.value.toObject()["routed"].toArray().size()) + (failed.isEmpty() ? QString(". Check them with DRC and LVS") : ". No way was found for " + failed.join(", ")));
+    });
+    act(route, "All Nets with…", QKeySequence(), [chipForm] { chipForm("layout_route", {}); });
     act(route, "Pads and Supplies", QKeySequence(), [this] {
         QApplication::setOverrideCursor(Qt::WaitCursor);
         const cmd::Result r = session_.call("layout_route_chip", {{"library", lib_}, {"cell", cell_}, {"view", view_}});
@@ -724,7 +735,7 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
                        {"Transistor…", "layout_pcell_mos"}, {"Matched Pair…", "layout_pcell_pair"}, {"Current Mirror…", "layout_pcell_mirror"}, {"Resistor…", "layout_pcell_res"}, {"Capacitor…", "layout_pcell_cap"}, {"Guard Ring…", "layout_guard_ring"}, {"Chop…", "layout_chop"}, {"Pad Ring…", "layout_pad_ring"}, {"Seal Ring…", "layout_seal_ring"}, {"Fill…", "layout_fill"}, {"Pads and Supplies", "layout_route_chip"}, {"Flight Lines", "layout_view_flight_lines"}, {"Fit", "layout_view_fit"}, {"Show All Levels", "layout_view_levels"},
                        {"Show Top Level Only", "layout_view_levels"}, {"Zoom In", "layout_view_zoom"}, {"Zoom Out", "layout_view_zoom"}, {"Ruler", "layout_view_ruler"},
                        {"Clear Rulers", "layout_view_rulers_clear"}, {"Show All", "layout_view_layers_all"}, {"Hide All", "layout_view_layers_all"},
-                       {"Show in Schematic", "editor_select_net"}});
+                       {"Show in Schematic", "editor_select_net"}, {"All Nets", "layout_route"}, {"All Nets with…", "layout_route"}});
 }
 
 LayoutViewer::~LayoutViewer() = default;

@@ -1827,6 +1827,20 @@ Adds a pin: a metal rectangle with its pin shape and a label naming the net. Ret
 | `name` | string | yes | the net |
 | `view` | string |  | the layout view (default "layout") |
 
+### `layout_route`
+
+Routes a generated layout's nets: joins each net's terminals with wires and vias on the process's metals, clear of all that is there by its rules, taking up and rerouting a net in another's way (one undo step). Wires already drawn are kept and used. Returns each net's length and vias, those it found no way for, and what layout_connectivity then says. Check it with verify_drc and verify_lvs.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `nets` | array |  | these nets only (default: all with something left to join) |
+| `step` | integer |  | the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower |
+| `top` | string |  | the highest metal to use (default Metal4); a terminal above it is still reached |
+| `view` | string |  | the layout view (default "layout") |
+| `widths_um` | object |  | wider wires, by net, as {"vdd": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width |
+
 ### `layout_route_chip`
 
 Routes a chip's top from its schematic: each pad's core pin (p2c, c2p) to the pin of the block its net reaches, on one track a net in the channel between the block and the pads (Metal2 across it, Metal3 along it), and the supplies from the pad ring's innermost rails onto the block's rings (the inner one over TopMetal2). For a chip of layout_pad_ring's pads around one flow-built block whose pins face their pads. Returns the nets routed.
