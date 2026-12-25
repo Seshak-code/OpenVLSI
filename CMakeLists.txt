@@ -66,7 +66,7 @@ add_library(openvlsi_sim STATIC sim/netlist.cpp sim/run.cpp sim/calc.cpp sim/ade
 target_link_libraries(openvlsi_sim PUBLIC openvlsi_sch openvlsi_proc Qt6::Core)
 
 add_library(openvlsi_cmd STATIC cmd/registry.cpp cmd/core_commands.cpp cmd/schematic_commands.cpp cmd/sim_commands.cpp
-            cmd/ade_commands.cpp cmd/pdk_commands.cpp cmd/layout_commands.cpp cmd/layout_edit_commands.cpp cmd/verifier_commands.cpp cmd/flow_commands.cpp cmd/test_commands.cpp cmd/verify_commands.cpp cmd/signoff_commands.cpp cmd/rtl_commands.cpp cmd/char_commands.cpp cmd/job_commands.cpp cmd/formal_commands.cpp)
+            cmd/ade_commands.cpp cmd/pdk_commands.cpp cmd/layout_commands.cpp cmd/layout_edit_commands.cpp cmd/verifier_commands.cpp cmd/flow_commands.cpp cmd/test_commands.cpp cmd/verify_commands.cpp cmd/signoff_commands.cpp cmd/rtl_commands.cpp cmd/char_commands.cpp cmd/job_commands.cpp cmd/formal_commands.cpp cmd/dft_commands.cpp dft/atpg.cpp)
 target_include_directories(openvlsi_cmd PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(openvlsi_layout PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(openvlsi_layout PUBLIC oadb Qt6::Core)
@@ -90,7 +90,7 @@ treespice_beside(openvlsi-mcp)
 set(CMAKE_AUTOMOC ON)
 add_library(openvlsi_app STATIC app/session.cpp app/ciw.cpp app/library_manager.cpp app/scene.cpp app/canvas.cpp
             app/view_editor.cpp app/ade_explorer.cpp app/plot.cpp app/waveform_viewer.cpp app/theme.cpp app/icons.cpp
-            app/palette.cpp app/navigator.cpp app/shell.cpp app/layout_viewer.cpp app/verifier.cpp app/explore.cpp app/formal_view.cpp app/implement.cpp app/test_stage.cpp app/verify_stage.cpp app/ui_commands.cpp app/ui_input.cpp app/api_server.cpp app/signoff.cpp app/rtl_stage.cpp app/netlist_view.cpp app/console.cpp app/jobs_panel.cpp)
+            app/palette.cpp app/navigator.cpp app/shell.cpp app/layout_viewer.cpp app/verifier.cpp app/explore.cpp app/formal_view.cpp app/patterns_view.cpp app/implement.cpp app/test_stage.cpp app/verify_stage.cpp app/ui_commands.cpp app/ui_input.cpp app/api_server.cpp app/signoff.cpp app/rtl_stage.cpp app/netlist_view.cpp app/console.cpp app/jobs_panel.cpp)
 # Tcl for the Tcl console, embedded (Tcl 9 carries its own script library zipped into libtcl)
 # (Homebrew's first: the macOS SDK's Tcl.framework is 8.5)
 find_path(TCL_INCLUDE_DIR tcl.h PATHS /opt/homebrew/opt/tcl-tk/include/tcl-tk /usr/local/opt/tcl-tk/include/tcl-tk NO_DEFAULT_PATH)
@@ -166,7 +166,7 @@ set_tests_properties(test_library_manager test_view_editor test_ade_explorer tes
 target_compile_definitions(test_mcp PRIVATE OPENVLSI_MCP_EXE="$<TARGET_FILE:openvlsi-mcp>")
 
 # The flow and SoC gates skip (and pass) without their tools: ~/eda (scripts/setup_eda_tools.sh), datasets/
-foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal)
+foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal test_dft)
     add_executable(${t} tests/${t}.cpp)
     add_test(NAME ${t} COMMAND ${t})
     target_link_libraries(${t} PRIVATE openvlsi_flow openvlsi_soc)
@@ -174,6 +174,7 @@ foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello
 endforeach()
 target_link_libraries(test_flow_commands PRIVATE openvlsi_cmd)
 target_link_libraries(test_formal PRIVATE openvlsi_cmd)
+target_link_libraries(test_dft PRIVATE openvlsi_cmd)
 
 if(APPLE)
     # Real mouse and keyboard from outside the app, for tools/ui_test.py --backend os (macOS asks for Accessibility permission)

@@ -269,6 +269,10 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
     }
+    if (cfg.scanChains < 0 || cfg.scanChains > 64) return "RTL flow: 0 to 64 scan chains";
+    if (cfg.scanChains)
+        for (const char* key : {"POST_SYNTH_TCL", "GPL_TIMING_DRIVEN"})
+            if (cfg.settings.count(key)) return std::string("the flow setting ") + key + " is what scan chains use";
     static const std::regex identifier("[A-Za-z_][A-Za-z0-9_]*"), fileName("[A-Za-z0-9_.+-]+");
     const flow::Platform* p = flow::findPlatform(cfg.platform);
     if (!p) return "RTL flow: unknown platform '" + cfg.platform + "' (known: " + flow::knownPlatforms() + ")";
@@ -411,6 +415,13 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA")) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
     mkFile << "\nexport PLACE_DENSITY_LB_ADDON = 0.2\nexport TNS_END_PERCENT = 100\n";
     for (const auto& line : pdk.orfsConfig) mkFile << "export " << line << "\n";
+    if (cfg.scanChains) {
+        // Scan registers for the others and the chains through them, right after synthesis: the chains' ports are then placed with the rest
+        // ponytail: chained by name, not by place; OpenROAD's scan_opt after placement is the upgrade
+        std::ofstream(src / "scan.tcl") << "set_dft_config -max_chains " << cfg.scanChains << " -clock_mixing no_mix\nscan_replace\nreport_dft_plan -verbose\nexecute_dft_plan\n";
+        // OpenROAD bfac054's timing-driven placement crashes on a netlist with chains
+        mkFile << "export POST_SYNTH_TCL = " << (src / "scan.tcl").string() << "\nexport GPL_TIMING_DRIVEN = 0\n";
+    }
     for (const auto& [key, value] : cfg.settings) mkFile << "export " << key << " = " << value << "\n";
     mkFile.close();
 

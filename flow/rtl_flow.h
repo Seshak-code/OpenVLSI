@@ -89,6 +89,7 @@ struct RtlFlowConfig {
     double coreUtilization = 40.0;   // percent; leaves room for fill and routing
     std::string platform = "ihp-sg13g2";
     std::string workDir;             // ORFS WORK_HOME; must not contain spaces (make)
+    int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
     int threads = 0;                 // for its tools; 0: all but two of the machine's
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };

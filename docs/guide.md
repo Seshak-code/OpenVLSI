@@ -160,6 +160,17 @@ A testbench on the **routed netlist** runs with the delays of its own layout. It
 - **Run at transistor level**, in a routed test's tab, is the closest thing to the chip: the layout's own netlist in TreeSPICE, with each net's wire resistance and capacitance from extraction (its RC network, a node per pin), driven by what the testbench recorded, every output compared at the end of each clock cycle. It is slow (about 4 minutes per 60 ns of a 5,000-transistor design at a 10 ns clock; a 1 ns clock takes ten times that). A recording the chip cannot keep up with fails, and says the first output and time that differ: run it on an RTL test's tab to see where the real chip parts from the RTL. The box beside the button picks a corner: **slow**, **typ** or **fast** run the transistors at the MOS models, supply and temperature of the timing corner of that name (on SG13G2: 1.08 V and 125 °C, 1.2 V and 25 °C, 1.32 V and −40 °C); **nominal** is the typical models at the platform's supply and 27 °C.
 - **Firmware** on an implemented RISC-V core: `test_firmware`, for now only as a command.
 
+### 7. Test every chip that is made
+
+A working design still comes back from the factory with some chips broken. To find them, build with **Scan chains** set in New run (`flow_run`'s `scan_chains`): the registers become scan registers in
+chains, so that a tester can load and read them all. Then **Test Patterns** on the run (`dft_patterns`):
+- finds patterns that show its stuck-at faults (a net or a pin stuck at 0 or 1): random ones first, then a search and a SAT solver for the hard ones, so each fault is either shown or **proven** to be beyond
+  any pattern. gcd: 98.7 % of all faults with 81 patterns, and none undecided;
+- runs them on the routed netlist in Icarus: the good chip must pass, and must fail with each of a sample of faults forced on it;
+- gives a testbench and its vectors. The tab shows how the coverage grows with the patterns, and each fault not shown, with why.
+
+A memory hides what is around it, as the scan neither sets nor reads its contents: the report counts those faults apart.
+
 ## An analog design
 
 - **Schematic and symbol** (Design stage): the keys are Virtuoso's: I instance, W wire, L wire name, P pin, M move, Q properties, X check, Shift+E descend.

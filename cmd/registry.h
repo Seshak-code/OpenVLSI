@@ -93,6 +93,7 @@ void addTestCommands(Registry& r);        // test_run, test_firmware, test_spice
 void addFlowCommands(Registry& r);        // flow_tools, flow_platforms, flow_run, flow_status, flow_stop, flow_list, flow_report
 void addCharCommands(Registry& r);        // lib_characterize
 void addFormalCommands(Registry& r);      // formal_equivalence, formal_prove, formal_result, formal_list
+void addDftCommands(Registry& r);         // dft_patterns, dft_result, dft_list
 void addJobCommands(Registry& r);         // jobs_list, job_log
 
 // The ORFS platform of a library's attached process (layout_tech_set); throws when it has none or no decks

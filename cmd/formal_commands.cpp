@@ -225,7 +225,14 @@ QJsonObject equivalence(const QJsonObject& a, RunRecord& job) {
     for (const auto& b : boxes) open += "expose -evert t:" + b + "\n";
     p.script("gold", gold + "hierarchy -check -top " + top + "\nproc; flatten; memory; opt_expr; opt_clean\nsplitnets -ports; opt_clean\nwrite_rtlil gold.il\n");
     job.stage("reading the netlist");
-    p.script("gate", gate + "hierarchy -check -top " + top + "\nflatten; opt_expr; opt_dff -nodffe -nosdff; opt_expr; opt_clean\nsplitnets -ports; opt_clean\nwrite_rtlil gate.il\n");
+    std::string tied;  // inputs only the netlist has, held as the mission mode holds them (a scan enable at 0)
+    const QJsonObject tie = a["tie"].toObject();
+    for (auto it = tie.begin(); it != tie.end(); ++it) {
+        identifier(it.key().toStdString(), "a tied input");
+        if (it.value().toInt(-1) != 0 && it.value().toInt(-1) != 1) throw std::invalid_argument("tie." + it.key().toStdString() + " is 0 or 1");
+        tied += "delete -input w:" + it.key().toStdString() + "\nconnect -nounset -set " + it.key().toStdString() + " 1'" + std::to_string(it.value().toInt()) + "\n";
+    }
+    p.script("gate", gate + "hierarchy -check -top " + top + "\nflatten\n" + tied + "opt_expr; opt_dff -nodffe -nosdff; opt_expr; opt_clean\nsplitnets -ports; opt_clean\nwrite_rtlil gate.il\n");
 
     const std::string tail = "\nhierarchy -top miter\nopt_clean\n";
     const auto toAig = [&](const std::string& name) {
@@ -504,6 +511,7 @@ void addFormalCommands(Registry& r) {
                        {"verilog", files}, {"top", param("string", "the top module, without a run")}, {"liberty", described("the netlist's cells, without a run: Liberty files")},
                        {"macros", described("black boxes both sides place, as memories: their Liberty files")}, {"clock", param("string", "the clock input (default the run's, or one of a usual name)")}, {"reset", reset},
                        {"recoded", described("registers synthesis encoded anew, as ctrl.state (found by themselves when small)")},
+                       {"tie", QJsonObject{{"type", "object"}, {"description", "inputs only the netlist has, and the value each is held at, as {\"scan_enable_0\": 0} (a run with scan chains: done by itself)"}}},
                        {"timeout_s", param("integer", "per point that needs following through time (default 30)")}, {"wait", wait}}),
            [](Context& c, const QJsonObject& given) {
                QJsonObject a = given;
@@ -533,6 +541,11 @@ void addFormalCommands(Registry& r) {
                    a["top"] = rec["top"];
                    a["verilog"] = rec["verilog"];
                    if (!a.contains("clock")) a["clock"] = rec["clock_port"];
+                   if (const int chains = rec["scan_chains"].toInt(); chains > 0 && !a.contains("tie")) {
+                       QJsonObject tie{{"scan_enable_0", 0}};
+                       for (int k = 0; k < chains; ++k) tie["scan_in_" + QString::number(k)] = 0;
+                       a["tie"] = tie;
+                   }
                }
                for (const char* k : {"top", "verilog", "netlist", "liberty"})
                    if (!a.contains(k)) throw std::invalid_argument(std::string("give flow_run, or verilog, top, netlist and liberty (no ") + k + ")");

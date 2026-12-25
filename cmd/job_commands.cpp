@@ -59,14 +59,14 @@ std::vector<Found> runs(const fs::path& ws) {
             ec.clear();
         }
     };
-    for (const char* root : {"implementation", "verification", "testing", "characterization", "formal"}) look(ws / root, 1, "run.json");
+    for (const char* root : {"implementation", "verification", "testing", "characterization", "formal", "patterns"}) look(ws / root, 1, "run.json");
     look(ws / "simulation", 3, "history.json");
     std::sort(out.begin(), out.end(), [](const Found& a, const Found& b) { return a.touched > b.touched; });
     return out;
 }
 
 const char* logOf(const std::string& root) {
-    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : root == "formal" ? "formal.log" : "";
+    return root == "implementation" ? "flow.log" : root == "verification" ? "deck.log" : root == "testing" ? "sim.log" : root == "characterization" ? "characterize.log" : root == "formal" ? "formal.log" : root == "patterns" ? "patterns.log" : "";
 }
 
 double seconds(const QJsonValue& v) {  // a time as the records keep it: seconds since 1970, or ADE's ISO date
@@ -116,6 +116,11 @@ QJsonObject job(const fs::path& ws, const Found& f) {
         if (rec.contains("equivalent")) out["result"] = rec["equivalent"].toBool() ? "equivalent" : rec["differ_count"].toInt() ? "differs" : "undecided";
         if (rec.contains("passed")) out["result"] = rec["passed"].toBool() ? "passed" : "failed";
         if (state == "running") out["stage"] = rec["stage"];
+    } else if (root == "patterns") {
+        out["kind"] = "Test patterns";
+        out["name"] = rec["flow_run"];
+        if (rec.contains("fault_coverage")) out["result"] = QString("%1 % coverage, %2 patterns").arg(rec["fault_coverage"].toDouble() * 100, 0, 'f', 1).arg(rec["patterns"].toInt());
+        if (state == "running") out["stage"] = rec["stage"];
     } else if (root == "characterization") {
         out["kind"] = "Characterization";
         out["name"] = rec["library"].toString() + "/" + rec["cell"].toString();
@@ -142,7 +147,7 @@ QJsonObject job(const fs::path& ws, const Found& f) {
 }
 
 fs::path directory(Context& c, const QString& id) {
-    static const QRegularExpression name("^(implementation|verification|testing|characterization|formal|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
+    static const QRegularExpression name("^(implementation|verification|testing|characterization|formal|patterns|simulation)(/[A-Za-z0-9_][A-Za-z0-9_.]*)+$");
     if (!name.match(id).hasMatch() || id.contains("..")) throw std::invalid_argument("a job is named as jobs_list does, not '" + id.toStdString() + "'");
     const fs::path dir = base(c) / id.toStdString();
     if (!fs::is_directory(dir)) throw std::invalid_argument("no job " + id.toStdString());

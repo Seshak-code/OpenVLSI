@@ -115,6 +115,7 @@ def main():
     p.add_argument("--spice-ns", type=float, default=300.0)
     p.add_argument("--spice-fail-ns", type=float, default=18.0)
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
+    p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
     gcd = os.path.join(a.flowdir, "designs/src/gcd/gcd.v")
@@ -308,6 +309,23 @@ def main():
     check(counts["place"]["shapes"] < counts["route"]["shapes"], f"routing adds its wires: place {counts['place']['shapes']} shapes, route {counts['route']['shapes']}")
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
+    if a.scan:
+        print("Manufacturing test: the design with a scan chain, and patterns for its stuck-at faults", flush=True)
+        scan = m("flow_run", design="gcd_scan", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, scan_chains=1)
+        sr = m("flow_report", run=scan["run"])
+        check(sr["clean"], f"{scan['run']} with scan registers is clean {sr['not_clean']} {scan.get('error', '')}")
+        off = m("formal_equivalence", flow_run=scan["run"])
+        check(off["equivalent"], f"with the scan enable off it is proven to do what the RTL says {off['differ'][:3]}")
+        p = m("dft_patterns", run=scan["run"], sample=200)
+        check(p["test_coverage"] == 1 and p["fault_coverage"] > 0.95 and p["undecided"] == 0,
+              f"{p['patterns']} patterns show {p['detected']} of {p['faults']} faults, the chain {p['by_chain_test']} more; {p['untestable']} are proven to be beyond any pattern: {p['fault_coverage']:.1%} of all")
+        check(p["checked"].get("faults_seen") == 200, "in Icarus, on the routed netlist, the patterns pass, and fail with each of 200 faults forced")
+        try:
+            m("dft_patterns", run=run)
+            why = ""
+        except RuntimeError as e:
+            why = str(e)
+        check("no scan input" in why, "a run without scan is refused")
     if a.settings_run:
         tall = m("flow_run", design="gcd", verilog=[gcd], top="gcd", platform=a.platform, clock_period_ns=10.0, settings={"CORE_ASPECT_RATIO": "2"})
         where = m("flow_stage_layout", run=tall["run"], stage="floorplan")

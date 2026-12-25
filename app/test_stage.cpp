@@ -599,6 +599,20 @@ void TestPanel::refresh() {
         item->setForeground(0, result == "passed" ? t.pass : result == "running" ? t.via : t.fail);
         if (run == keep) tree_->setCurrentItem(item);
     }
+    // manufacturing patterns, beside the tests of what the chip does
+    for (const auto& v : session_.call("dft_list").value.toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString run = "patterns:" + o["run"].toString(), name = o["design"].toString() + " manufacturing", state = o["state"].toString();
+        auto [it, fresh] = tests.try_emplace(name, nullptr);
+        if (fresh) {
+            it->second = new QTreeWidgetItem(tree_, {name});
+            it->second->setExpanded(true);
+        }
+        auto* item = new QTreeWidgetItem(it->second, {o["run"].toString().section('/', 1) + "  " + (state == "done" ? QString("%1 %, %2 patterns").arg(o["fault_coverage"].toDouble() * 100, 0, 'f', 1).arg(o["patterns"].toInt()) : state)});
+        item->setData(0, Qt::UserRole, run);
+        item->setForeground(0, state == "done" ? t.pass : state == "running" ? t.via : t.fail);
+        if (run == keep) tree_->setCurrentItem(item);
+    }
 }
 
 void TestPanel::newTest() {

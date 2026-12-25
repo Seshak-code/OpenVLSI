@@ -358,6 +358,7 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     cfg.clockPeriodNs = a["clock_period_ns"].toDouble();
     if (a.contains("clock_port")) cfg.clockPort = s(a, "clock_port");
     if (a.contains("core_utilization")) cfg.coreUtilization = a["core_utilization"].toDouble();
+    cfg.scanChains = a["scan_chains"].toInt();
     for (const auto& v : a["verilog"].toArray()) cfg.verilog.push_back(v.toString().toStdString());
     cfg.workDir = (root / "x").string();  // as the run's will be, for the check (it gets its name once the design's is known good)
     if (const std::string e = rtlFlowConfigError(cfg, tools); !e.empty()) throw std::invalid_argument(e);
@@ -383,7 +384,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     for (const auto& v : cfg.verilog) verilog.append(q(v));
     const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
                           {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"dir", q(dir.string())},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"dir", q(dir.string())},
                           {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
                           {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
     if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
@@ -619,6 +620,7 @@ void addFlowCommands(Registry& r) {
                    {"clock_period_ns", param("number", "the clock's period in ns, on every platform")}},
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "percent of the core the cells fill, within (0, 100) (default 40)")},
+                   {"scan_chains", param("integer", "above 0: scan registers in this many chains, for manufacturing test (dft_patterns)")},
                    {"settings", param("object", "more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings")},
                    {"wait", param("boolean", "wait for the run (default true)")}}),
            [](Context& c, const QJsonObject& a) {
@@ -643,6 +645,7 @@ void addFlowCommands(Registry& r) {
                    {"sweep", param("object", "a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations")}},
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "as flow_run's (default 40)")},
+                   {"scan_chains", param("integer", "as flow_run's")},
                    {"settings", param("object", "ORFS variables every run has")},
                    {"parallel", param("integer", "runs at once (default 3): each gets its share of the cores")},
                    {"wait", param("boolean", "wait for them all (default true)")}}),

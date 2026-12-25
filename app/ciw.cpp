@@ -5,6 +5,7 @@
 #include "app/explore.h"
 #include "app/formal_view.h"
 #include "app/implement.h"
+#include "app/patterns_view.h"
 #include "app/layout_viewer.h"
 #include "app/rtl_stage.h"
 #include "app/test_stage.h"
@@ -156,6 +157,20 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                          },
                          true});
 
+    session_.addCommand({"dft_view", "Opens a pattern run as a tab: its coverage, how it grows, and the faults it does not show (the GUI's command).",
+                         cmd::object({{"run", cmd::param("string", "a pattern run: <design>/run.N, as dft_list names it")}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const QString run = a["run"].toString();
+                             const cmd::Result known = session_.call("dft_result", {{"run", run}});
+                             if (!known.ok) throw std::runtime_error(known.error.toStdString());
+                             auto& view = patternsViews_[run];
+                             if (!view) view = new PatternsView(session_, run, this);
+                             view->refresh();
+                             present(view);
+                             return QJsonValue(view->verdict());
+                         },
+                         true});
+
     session_.addCommand({"formal_view", "Opens a formal run as a tab: its properties and the waveform of what breaks them, or what differs (the GUI's command).",
                          cmd::object({{"run", cmd::param("string", "a formal run: <design>/properties.N or <design>/equivalence.N")}}),
                          [this](cmd::Context&, const QJsonObject& a) {
@@ -188,6 +203,11 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      const cmd::Result layout = session_.call("flow_stage_layout", args);
                                      if (layout.ok) session_.call("editor_open", layout.value.toObject());
                                      else runLine("flow_stage_layout " + QString::fromUtf8(QJsonDocument(args).toJson(QJsonDocument::Compact)));
+                                 });
+                                 connect(view, &FlowRunView::patternsRequested, this, [this](const QString& r) {
+                                     const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"wait", false}});
+                                     if (p.ok) session_.call("dft_view", {{"run", p.value.toObject()["run"]}});
+                                     else note(p.error, true);
                                  });
                                  connect(view, &FlowRunView::equivalenceRequested, this, [this](const QString& r) {
                                      const cmd::Result e = session_.call("formal_equivalence", {{"flow_run", r}, {"wait", false}});

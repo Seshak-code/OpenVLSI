@@ -1,0 +1,221 @@
+// The test pattern engine (dft/atpg) against exhaustive truth: small scan circuits where every input and state can be tried, so that each fault is
+// known to be testable or not. What the engine calls untestable must be, what it says a pattern shows must be shown, and nothing testable may be missed.
+#include "dft/atpg.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <unistd.h>
+
+static int g_fail = 0;
+static void check(bool ok, const std::string& what) {
+    std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", what.c_str());
+    if (!ok) ++g_fail;
+}
+
+static const char* kLiberty = R"~(library (tiny) {
+  cell (INV) { pin (A) { direction : input; } pin (Y) { direction : output; function : "!A"; } }
+  cell (NAND2) { pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "!(A*B)"; } }
+  cell (NOR2) { pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "!(A+B)"; } }
+  cell (XOR2) { pin (A) { direction : input; } pin (B) { direction : input; } pin (Y) { direction : output; function : "A^B"; } }
+  cell (AOI21) { pin (A) { direction : input; } pin (B) { direction : input; } pin (C) { direction : input; } pin (Y) { direction : output; function : "!((A*B)+C)"; } }
+  cell (MUX2) { pin (A) { direction : input; } pin (B) { direction : input; } pin (S) { direction : input; } pin (Y) { direction : output; function : "(A*!S)+(B*S)"; } }
+  cell (RAM) { pin (A) { direction : input; } pin (B) { direction : input; } pin (Q) { direction : output; } }
+  cell (DFF) { ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; } pin (CK) { direction : input; } pin (D) { direction : input; } pin (Q) { direction : output; function : "IQ"; } }
+  cell (SDFFR) { ff (IQ, IQN) { clocked_on : "CK"; next_state : "(SE*SI)+(!SE*D)"; clear : "!RN"; }
+    pin (CK) { direction : input; } pin (D) { direction : input; } pin (SE) { direction : input; } pin (SI) { direction : input; } pin (RN) { direction : input; }
+    pin (Q) { direction : output; function : "IQ"; } pin (QN) { direction : output; function : "IQN"; }
+    test_cell () { pin (Q) { signal_type : test_scan_out; } pin (SI) { signal_type : test_scan_in; } pin (SE) { signal_type : test_scan_enable; } } }
+}
+)~";
+
+// A netlist as Yosys's JSON writes it, built by hand
+struct Builder {
+    QJsonObject ports, cells, names;
+    int bits = 2;
+    int bit(const QString& name) {
+        names[name] = QJsonObject{{"bits", QJsonArray{bits}}};
+        return bits++;
+    }
+    int input(const QString& name) {
+        const int b = bit(name);
+        ports[name] = QJsonObject{{"direction", "input"}, {"bits", QJsonArray{b}}};
+        return b;
+    }
+    void output(const QString& name, int b) {
+        ports[name] = QJsonObject{{"direction", "output"}, {"bits", QJsonArray{b}}};
+        names[name] = QJsonObject{{"bits", QJsonArray{b}}};
+    }
+    void cell(const QString& type, const QString& name, std::initializer_list<std::pair<const char*, int>> in, std::initializer_list<std::pair<const char*, int>> out) {
+        QJsonObject c, d;
+        for (const auto& [p, b] : in) c[p] = QJsonArray{b}, d[p] = "input";
+        for (const auto& [p, b] : out) c[p] = QJsonArray{b}, d[p] = "output";
+        cells[name] = QJsonObject{{"type", type}, {"connections", c}, {"port_directions", d}};
+    }
+    QJsonObject json() const { return {{"modules", QJsonObject{{"top", QJsonObject{{"ports", ports}, {"cells", cells}, {"netnames", names}}}}}}; }
+};
+
+// Random logic between a few inputs and registers, with some of it redundant on purpose
+static Builder randomDesign(unsigned seed, int inputs, int registers, int gates, bool memory = false) {
+    std::mt19937 r(seed);
+    Builder b;
+    const int clk = b.input("clk"), se = b.input("se"), si = b.input("si"), rn = b.input("rst_n");
+    std::vector<int> nets, q, d;
+    for (int k = 0; k < inputs; ++k) nets.push_back(b.input("a" + QString::number(k)));
+    for (int k = 0; k < registers; ++k) q.push_back(b.bit("q" + QString::number(k))), nets.push_back(q.back());
+    const int seb = b.bit("se_b"), se2 = b.bit("se2");  // the scan enable through two inverters
+    b.cell("INV", "se_inv1", {{"A", se}}, {{"Y", seb}});
+    b.cell("INV", "se_inv2", {{"A", seb}}, {{"Y", se2}});
+    const auto any = [&] { return nets[r() % nets.size()]; };
+    if (memory) {
+        const int m = b.bit("memory");
+        b.cell("RAM", "ram", {{"A", any()}, {"B", any()}}, {{"Q", m}});
+        nets.push_back(m);
+        nets.push_back(m);
+    }
+    for (int k = 0; k < gates; ++k) {
+        const QString name = "g" + QString::number(k);
+        const int y = b.bit("n" + QString::number(k));
+        const int one = any();
+        switch (r() % 6) {
+        case 0: b.cell("INV", name, {{"A", one}}, {{"Y", y}}); break;
+        case 1: b.cell("NAND2", name, {{"A", one}, {"B", any()}}, {{"Y", y}}); break;
+        case 2: b.cell("NOR2", name, {{"A", one}, {"B", any()}}, {{"Y", y}}); break;
+        case 3: b.cell("XOR2", name, {{"A", one}, {"B", any()}}, {{"Y", y}}); break;
+        case 4: b.cell("AOI21", name, {{"A", one}, {"B", any()}, {"C", any()}}, {{"Y", y}}); break;
+        default: b.cell("MUX2", name, {{"A", one}, {"B", any()}, {"S", any()}}, {{"Y", y}}); break;
+        }
+        nets.push_back(y);
+    }
+    int scan = si;
+    for (int k = 0; k < registers; ++k) {
+        // every other register passes its inverse on: the chain keeps count
+        const int qn = b.bit("qn" + QString::number(k));
+        b.cell("SDFFR", "r" + QString::number(k), {{"CK", clk}, {"D", nets[nets.size() - 1 - size_t(k)]}, {"SE", se2}, {"SI", scan}, {"RN", rn}}, {{"Q", q[size_t(k)]}, {"QN", qn}});
+        scan = k % 2 ? qn : q[size_t(k)];
+    }
+    b.output("so", scan);
+    b.output("y", nets[nets.size() - 1 - size_t(registers)]);
+    return b;
+}
+
+// The solver's question answered by trying every input: a binary AIGER file read and evaluated here
+static dft::Options::Answer bruteForce(const std::string& aig) {
+    dft::Options::Answer out;
+    unsigned m, i, l, o, a;
+    int at = 0;
+    if (std::sscanf(aig.c_str(), "aig %u %u %u %u %u\n%n", &m, &i, &l, &o, &a, &at) != 5 || m != i + a || l || o != 1 || i > 16) return out;
+    const unsigned output = unsigned(std::stoul(aig.substr(size_t(at))));
+    size_t p = aig.find('\n', size_t(at)) + 1;
+    std::vector<std::pair<unsigned, unsigned>> ands;
+    const auto number = [&] {
+        unsigned v = 0;
+        for (int s = 0;; s += 7) {
+            const unsigned char c = (unsigned char)aig.at(p++);
+            v |= unsigned(c & 127) << s;
+            if (!(c & 128)) return v;
+        }
+    };
+    for (unsigned k = 0; k < a; ++k) {
+        const unsigned lhs = 2 * (i + k + 1), hi = lhs - number(), lo = hi - number();
+        ands.push_back({hi, lo});
+    }
+    for (unsigned bits = 0; bits < (1u << i); ++bits) {
+        std::vector<bool> v(m + 1, false);
+        for (unsigned k = 0; k < i; ++k) v[k + 1] = bits >> k & 1;
+        const auto of = [&](unsigned lit) { return v[lit / 2] != bool(lit & 1); };
+        for (unsigned k = 0; k < a; ++k) v[i + k + 1] = of(ands[k].first) && of(ands[k].second);
+        if (!of(output)) continue;
+        out.state = dft::Options::Answer::yes;
+        for (unsigned k = 0; k < i; ++k) out.inputs.push_back(v[k + 1]);
+        return out;
+    }
+    out.state = dft::Options::Answer::no;
+    return out;
+}
+
+int main() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("dft" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const std::string lib = (dir / "tiny.lib").string();
+    std::ofstream(lib) << kLiberty;
+
+    // a cell function compiled gives its truth table back
+    const dft::Function f = dft::compile(4, [](unsigned b) { return ((b & 1) && (b & 2)) != ((b & 4) || (b & 8)); });
+    check(f.table.size() == 16 && f.program.size() < 12, "a function compiles to a few choices (" + std::to_string(f.program.size()) + ")");
+
+    int asked = 0, shadowed = 0;
+    int testable = 0, untestable = 0, wrong = 0, missed = 0, unseen = 0, faults = 0, patterns = 0, chain = 0;
+    for (unsigned seed = 1; seed <= 90; ++seed) {
+        const Builder b = randomDesign(seed, 4, 4, 14, seed % 3 == 0);
+        const dft::Circuit c = dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
+        dft::Options o;
+        o.randomBlocks = seed % 2 ? 1 : 0;  // half of them by the search alone
+        o.seed = seed;
+        if (seed > 40) {  // the solver's questions: all that the search does not find at once
+            o.backtracks = 0;
+            o.solve = [&](const std::vector<std::string>& problems) {
+                std::vector<dft::Options::Answer> answers;
+                for (const auto& x : problems) answers.push_back(bruteForce(x)), ++asked;
+                return answers;
+            };
+        }
+        const dft::Result r = dft::generate(c, o);
+        // every pattern there is: 4 inputs, scan in, 4 registers, the scan enable and reset held
+        std::vector<dft::Pattern> all;
+        for (unsigned bits = 0; bits < 512; ++bits) {
+            dft::Pattern p;
+            unsigned at = 0;
+            for (const int n : c.inputs) p.inputs.push_back(c.held.count(n) ? int8_t(c.held.at(n)) : n == c.clock ? int8_t(0) : int8_t(bits >> at++ & 1));
+            for (size_t k = 0; k < c.registers.size(); ++k) p.state.push_back(int8_t(bits >> at++ & 1));
+            all.push_back(p);
+        }
+        std::vector<dft::Fault> truth = r.faults;
+        for (auto& x : truth) x.state = dft::Fault::open;
+        dft::simulate(c, all, truth);
+        for (size_t k = 0; k < truth.size(); ++k) {
+            const bool can = truth[k].state == dft::Fault::detected;
+            ++faults;
+            if (r.faults[k].state == dft::Fault::chain) { ++chain; continue; }
+            ++(can ? testable : untestable);
+            wrong += r.faults[k].state == dft::Fault::untestable && can;
+            missed += (can && r.faults[k].state != dft::Fault::detected) || (!can && r.faults[k].state != dft::Fault::untestable);
+            shadowed += !can && dft::behindMemory(c, r.faults[k]);
+            unseen += r.faults[k].state == dft::Fault::detected && !can;
+        }
+        patterns += int(r.patterns.size());
+        check(c.chains.size() == 1 && c.chains[0].registers.size() == 4, "seed " + std::to_string(seed) + ": one chain of four") ;
+        if (g_fail) break;
+    }
+    check(untestable > 20 && testable > 1000, "the circuits have faults of both kinds: " + std::to_string(testable) + " testable, " + std::to_string(untestable) + " not, " + std::to_string(chain) + " on the scan path, " + std::to_string(patterns) + " patterns");
+    check(asked > 300 && shadowed > 50, "and the solver was asked about " + std::to_string(asked) + " of them; " + std::to_string(shadowed) + " lie behind a memory");
+    check(wrong == 0, "none called untestable can be shown (" + std::to_string(wrong) + ")");
+    check(missed == 0, "none that can be shown is missed (" + std::to_string(missed) + ")");
+    check(unseen == 0, "none is said to be shown that cannot be (" + std::to_string(unseen) + ")");
+
+    // what is refused
+    const auto refused = [&](const std::function<void(Builder&)>& change, const char* why) {
+        Builder b = randomDesign(1, 4, 4, 14);
+        change(b);
+        try {
+            dft::readCircuit(b.json(), "top", {lib}, "clk", "se");
+        } catch (const std::exception& e) {
+            return std::string(e.what()).find(why) != std::string::npos;
+        }
+        return false;
+    };
+    check(refused([](Builder& b) { b.cell("DFF", "plain", {{"CK", 2}, {"D", 6}}, {{"Q", b.bit("z")}}); }, "no scan input"), "a register off the chain is refused");
+    check(refused([](Builder& b) { b.cell("MYSTERY", "m", {{"A", 6}}, {{"Y", b.bit("z")}}); }, "none of the Liberty files"), "a cell the libraries do not know is refused");
+    check(refused([](Builder& b) { const int x = b.bit("x"), y = b.bit("yy"); b.cell("INV", "l1", {{"A", x}}, {{"Y", y}}); b.cell("INV", "l2", {{"A", y}}, {{"Y", x}}); }, "loop"), "a loop is refused");
+    check(refused([](Builder& b) { QJsonObject c = b.cells["r1"].toObject(), j = c["connections"].toObject(); j["CK"] = QJsonArray{6}; c["connections"] = j; b.cells["r1"] = c; }, "not on the one edge"), "a register on another clock is refused");
+    check(refused([](Builder& b) { QJsonObject c = b.cells["r2"].toObject(), j = c["connections"].toObject(); j["SI"] = QJsonArray{6}; c["connections"] = j; b.cells["r2"] = c; b.ports.remove("so"); }, "reaches no output"), "a chain with no way out is refused");
+
+    fs::remove_all(dir);
+    std::printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
+    return g_fail ? 1 : 0;
+}

@@ -1745,6 +1745,7 @@ Builds one design at every combination of the values in sweep, several runs at o
 | `design` | string | yes | the runs' design name: letters, digits, _ |
 | `parallel` | integer |  | runs at once (default 3): each gets its share of the cores |
 | `platform` | string | yes | a platform of flow_platforms |
+| `scan_chains` | integer |  | as flow_run's |
 | `settings` | object |  | ORFS variables every run has |
 | `sweep` | object | yes | a list of values per setting: clock_period_ns, core_utilization, or an ORFS variable as PLACE_DENSITY or ABC_AREA; at most 64 combinations |
 | `top` | string | yes | the top module |
@@ -1812,6 +1813,7 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |
 | `design` | string | yes | the run's design name: letters, digits, _ |
 | `platform` | string | yes | a platform of flow_platforms |
+| `scan_chains` | integer |  | above 0: scan registers in this many chains, for manufacturing test (dft_patterns) |
 | `settings` | object |  | more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings |
 | `top` | string | yes | the top module |
 | `verilog` | array | yes | the Verilog sources: absolute paths |
@@ -1847,6 +1849,88 @@ Stops a background run this session started, killing its tools' process group; t
 
 Returns each tool a flow run needs: found or missing, its path and version, and the variable that overrides it.
 
+## Test (*app*)
+
+### `dft_view`
+
+Opens a pattern run as a tab: its coverage, how it grows, and the faults it does not show (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a pattern run: <design>/run.N, as dft_list names it |
+
+### `test_view`
+
+Opens a test's run as a tab, with its waveforms (the GUI's command).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+### `test_view_cursor`
+
+Moves a test tab's cursor to a time, in the dump's units.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+| `time` | number | yes | the time |
+
+### `test_view_fit`
+
+Fits a test tab's waveforms to the whole run.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+### `test_view_signal`
+
+Shows or hides a recorded signal in a test tab's waveforms.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+| `signal` | string | yes | its full name |
+| `visible` | boolean | yes | shown or not |
+
+### `test_view_state`
+
+A test tab's state: its verdict, the signals shown, the cursor's time and each signal's value there.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | a test's run: <name>/run.N |
+
+## Manufacturing test
+
+### `dft_list`
+
+The pattern runs on disk, per design: each one's run, the implementation run it is for, its state, coverage and number of patterns.
+
+### `dft_patterns`
+
+Makes the manufacturing test of a run built with scan chains (flow_run's scan): patterns that show its stuck-at faults (Modus's job), random ones first, then a search for each fault left that finds a pattern or proves there is none. The patterns are then run on the routed netlist by Icarus: they must pass, and must fail with each of a sample of faults forced. Returns the coverage, the counts, what is not seen and why, and a testbench with its vectors.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `backtracks` | integer |  | how long to search for one fault before it goes to the SAT solver (default 200) |
+| `check` | boolean |  | run them on the netlist in Icarus (default true) |
+| `clock` | string |  | the clock input (default the run's) |
+| `random_blocks` | integer |  | at most this many blocks of 64 random patterns (default 32) |
+| `run` | string | yes | an implementation run with scan: <design>/run.N |
+| `sample` | integer |  | faults to force in that check (default 24) |
+| `scan_enable` | string |  | the scan enable input (default scan_enable_0, the flow's) |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, dft_result, job_stop) |
+
+### `dft_result`
+
+A pattern run's record: its state and, once done, what dft_patterns returned.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | <design>/run.N, as dft_patterns and dft_list name it |
+
 ## Verify (*app*)
 
 ### `formal_view`
@@ -1880,6 +1964,7 @@ Proves that a netlist does what its RTL says, for every input and without a test
 | `netlist` | string |  | the netlist, in place of the run's (one edited by hand, say): an absolute path |
 | `recoded` | array |  | registers synthesis encoded anew, as ctrl.state (found by themselves when small) |
 | `reset` | string |  | the reset input, !name when active low (default: one of a usual name); "" none: any starting state |
+| `tie` | object |  | inputs only the netlist has, and the value each is held at, as {"scan_enable_0": 0} (a run with scan chains: done by itself) |
 | `timeout_s` | integer |  | per point that needs following through time (default 30) |
 | `top` | string |  | the top module, without a run |
 | `verilog` | array |  | the Verilog sources: absolute paths |
@@ -2049,51 +2134,6 @@ A verification run's state and findings, with its log's tail.
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `run` | string | yes | a verification run: <library>_<cell>/drc.N or lvs.N |
-
-## Test (*app*)
-
-### `test_view`
-
-Opens a test's run as a tab, with its waveforms (the GUI's command).
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-
-### `test_view_cursor`
-
-Moves a test tab's cursor to a time, in the dump's units.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-| `time` | number | yes | the time |
-
-### `test_view_fit`
-
-Fits a test tab's waveforms to the whole run.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-
-### `test_view_signal`
-
-Shows or hides a recorded signal in a test tab's waveforms.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
-| `signal` | string | yes | its full name |
-| `visible` | boolean | yes | shown or not |
-
-### `test_view_state`
-
-A test tab's state: its verdict, the signals shown, the cursor's time and each signal's value there.
-
-| Parameter | Type | Required | Meaning |
-|---|---|---|---|
-| `run` | string | yes | a test's run: <name>/run.N |
 
 ## Test
 
