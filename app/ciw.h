@@ -37,6 +37,7 @@ public:
     // Where tools open: the shell's tabs. Unset, each is a window of its own.
     void setHost(std::function<void(QWidget*)> host) { host_ = std::move(host); }
     QString logText() const;
+    void note(const QString& text, bool bad = false);  // a line of the log that no command wrote: a job that started or ended
     LibraryManager* libraryManager();  // opened on first use
     ViewEditor* editor(const QString& lib, const QString& cell, const QString& view) const;  // open, or null
     AdeExplorer* explorer(const QString& lib, const QString& cell, const QString& view) const;

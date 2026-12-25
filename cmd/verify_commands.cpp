@@ -11,6 +11,7 @@
 #include "sim/netlist.h"
 
 #include <QFile>
+#include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -93,8 +94,9 @@ bool runDeck(const RtlFlowTools& tools, const fs::path& dir, const std::vector<s
         p.setEnvironment({{"PATH", tools.binDir + ":" + (path ? path : "")}});
     }
     if (cancel) p.setCancelFlag(cancel);
-    const auto r = p.run();
-    std::ofstream(dir / "deck.log") << r.stdout_output << r.stderr_output;
+    std::ofstream log(dir / "deck.log");
+    const auto print = [&](const std::string& text) { log << text << std::flush; };  // as it comes, for who watches
+    const auto r = p.runWithStreaming(print, print);
     if (r.exit_code != 0) {
         *why = "the deck stopped with exit " + std::to_string(r.exit_code) + "; see its log";
         return false;
@@ -908,7 +910,7 @@ void addVerifyCommands(Registry& r) {
                std::string run;
                const fs::path dir = newRun(c, s(a, "library"), s(a, "cell"), "drc", &run);
                exportGds(c.workspace, s(a, "library"), s(a, "cell"), viewOf(a), (dir / "layout.gds").string());
-               QJsonObject rec{{"run", q(run)}, {"kind", "drc"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))}, {"state", "running"}, {"started", now()},
+               QJsonObject rec{{"run", q(run)}, {"kind", "drc"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()},
                                {"density", a["density"].toBool(false)}, {"recommended", a["recommended"].toBool(true)}};
                writeRecord(dir, rec);
                std::vector<std::string> args{"-b", "-rd", "in_gds=" + (dir / "layout.gds").string(), "-rd", "report_file=" + (dir / "report.lyrdb").string()};
@@ -1088,7 +1090,7 @@ void addVerifyCommands(Registry& r) {
                    std::ofstream(dir / "deck.lvs") << text;
                }
                QJsonObject rec{{"run", q(run)}, {"kind", "lvs"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))},
-                               {"schematic", !hasSchematic && own && !a.contains("schematic") ? QJsonValue("cdl") : QJsonValue(q(schematicView))}, {"state", "running"}, {"started", now()}};
+                               {"schematic", !hasSchematic && own && !a.contains("schematic") ? QJsonValue("cdl") : QJsonValue(q(schematicView))}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
                writeRecord(dir, rec);
                const std::vector<std::string> args{"-b", "-rd", "input=" + (dir / "layout.gds").string(), "-rd", "schematic=" + (dir / "schematic.cdl").string(), "-rd", "topcell=" + s(a, "cell"),
                                                    "-rd", "report=" + (dir / "report.lvsdb").string(), "-rd", "target_netlist=" + (dir / "extracted.cir").string(), "-rd", "run_mode=deep",

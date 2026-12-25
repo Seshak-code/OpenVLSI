@@ -1,6 +1,7 @@
 #include "app/shell.h"
 
 #include "app/console.h"
+#include "app/jobs_panel.h"
 
 #include "app/ade_explorer.h"
 #include "app/icons.h"
@@ -218,7 +219,20 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
 
     inner_ = new QSplitter(Qt::Vertical, this);
     inner_->addWidget(tabs_);
-    inner_->addWidget(ciw_);
+    // Below: what was run and what is running
+    bottom_ = new QTabWidget(this);
+    bottom_->setDocumentMode(true);
+    bottom_->setAccessibleName("Commands and jobs");
+    jobs_ = new JobsPanel(session_, [this](const QString& text, bool bad) { ciw_->note(text, bad); }, bottom_);
+    bottom_->addTab(ciw_, "Commands");
+    bottom_->addTab(jobs_, "Jobs");
+    connect(jobs_, &JobsPanel::runningChanged, this, [this](int n) { bottom_->setTabText(1, n ? QString("Jobs (%1 running)").arg(n) : QString("Jobs")); });
+    connect(jobs_, &JobsPanel::opened, this, [this](const QString& job) {
+        const QString root = job.section('/', 0, 0), run = job.section('/', 1);
+        if (root == "implementation") session_.call("flow_view", {{"run", run}});
+        if (root == "testing") session_.call("test_view", {{"run", run}});
+    });
+    inner_->addWidget(bottom_);
     inner_->setStretchFactor(0, 1);
     inner_->setStretchFactor(1, 0);
     inner_->setChildrenCollapsible(false);
@@ -277,6 +291,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     toolsMenu_->addAction("Library Manager", this, [this] { showLibraryManager(); });
     toolsMenu_->addAction("Command Palette", QKeySequence("Ctrl+K"), this, &Shell::openPalette);
     toolsMenu_->addAction("Command Window", QKeySequence("Ctrl+J"), this, [this] { showConsole(!consoleVisible()); });
+    toolsMenu_->addAction("Jobs", QKeySequence("Ctrl+Shift+J"), this, [this] { showJobs(); });
     toolsMenu_->addAction("Tcl Console", this, [this] { session_.call("console_open", {{"language", "tcl"}}); });
     toolsMenu_->addAction("Python Console", this, [this] { session_.call("console_open", {{"language", "python"}}); });
     toolsMenu_->addSeparator();
@@ -317,7 +332,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     if (!api_->listening()) qWarning("OpenVLSI API: %s", qPrintable(api_->error()));
     bindActions(this, {{"New Library…", "library_create"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Open Cellview…", "editor_open"},
                        {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
-                       {"Close Tab", "ui_tab_close"}, {"Quit", "ui_quit"}, {"Command Palette", "api_list"}, {"Command Window", "ui_console"}, {"Tcl Console", "console_open"}, {"Python Console", "console_open"}, {"Run DRC…", "verify_drc"},
+                       {"Close Tab", "ui_tab_close"}, {"Quit", "ui_quit"}, {"Command Palette", "api_list"}, {"Command Window", "ui_console"}, {"Jobs", "ui_jobs"}, {"Tcl Console", "console_open"}, {"Python Console", "console_open"}, {"Run DRC…", "verify_drc"},
                        {"Run LVS…", "verify_lvs"}, {"Netlist as Verilog…", "netlist_verilog"}, {"Characterize Cell…", "lib_characterize"}, {"EDA Tools…", "ui_help"}, {"Keyboard Shortcuts…", "ui_shortcuts"},
                        {"User Guide", "ui_help"}, {"Command Reference", "ui_help"}, {"About OpenVLSI", "ui_help"}, {"Side Panel", "ui_panel"}, {"Design", "ui_stage"},
                        {"RTL", "ui_stage"}, {"Simulate", "ui_stage"}, {"Implement", "ui_stage"}, {"Verify", "ui_stage"}, {"Test", "ui_stage"}, {"Library Manager", "ui_library_manager"},
@@ -684,13 +699,19 @@ QWidget* Shell::consoleRailButton() const { return consoleButton_; }
 QString Shell::apiEndpoint() const { return api_ && api_->listening() ? api_->endpoint() : QString(); }
 
 void Shell::showConsole(bool on) {
-    ciw_->setVisible(on);
+    bottom_->setVisible(on);
     consoleButton_->setChecked(on);
     consoleButton_->setIcon(icons::get("console", on));
     QSettings().setValue("console", on);
 }
 
-bool Shell::consoleVisible() const { return !ciw_->isHidden(); }
+bool Shell::consoleVisible() const { return !bottom_->isHidden(); }
+
+void Shell::showJobs(const QString& job) {
+    showConsole(true);
+    bottom_->setCurrentWidget(jobs_);
+    if (!job.isEmpty() && !jobs_->select(job)) throw std::invalid_argument("no job " + job.toStdString() + " among the latest");
+}
 
 QJsonObject Shell::context() const {
     QJsonObject c = design_->selection();

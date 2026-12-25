@@ -57,6 +57,7 @@ int main(int argc, char** argv) {
         cmd::addFlowCommands(registry);
         cmd::addTestCommands(registry);
         cmd::addCharCommands(registry);
+        cmd::addJobCommands(registry);
         cmd::addVerifyCommands(registry);
         cmd::addSignoffCommands(registry);
         cmd::addRtlCommands(registry);

@@ -165,6 +165,11 @@ void addUiCommands(Session& session, Shell& shell) {
              sh->showConsole(a["visible"].toBool());
              return QJsonValue(a["visible"].toBool());
          }});
+    add({"ui_jobs", "Shows the jobs below, each with what it prints as it runs; job chooses one.", cmd::object({}, {{"job", cmd::param("string", "a job, as jobs_list names it")}}),
+         [sh](cmd::Context&, const QJsonObject& a) {
+             sh->showJobs(a["job"].toString());
+             return QJsonValue(true);
+         }});
     add({"ui_tab_select", "Makes a tab active, by its title or index; returns its index.", cmd::object({}, {{"title", cmd::param("string", "its title")}, {"index", cmd::param("integer", "its position, from 0")}}),
          [sh](cmd::Context&, const QJsonObject& a) {
              int at = a.contains("index") ? a["index"].toInt() : -1;
