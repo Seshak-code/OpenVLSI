@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     {   // Generators, by arithmetic on what they drew
         const layout::Tech& t = *layout::findTech("sg13g2");
         for (const auto& [w, l, ng] : {std::tuple{300, 130, 1}, {1000, 130, 1}, {4000, 200, 4}}) {
-            const layout::Generated g = layout::mosCell(t, true, w, l, ng);
+            const layout::Generated g = layout::mosCell(t, layout::transistorOf(t, "pmos"), w, l, ng);
             int64_t activ = 0, gates = 0, cont = 0;
             bool onGrid = true;
             for (const auto& s : g.shapes) {

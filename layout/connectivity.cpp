@@ -76,17 +76,17 @@ void rectangles(const std::vector<std::pair<double, double>>& points, const std:
 void collect(oadb::Workspace& ws, const Tech& tech, const std::string& lib, const std::string& cell, const std::string& view, const Xform& at, std::vector<Metal>& out, int depth) {
     if (depth > 32) throw std::runtime_error(cell + " is placed 32 levels deep: does it hold itself?");
     oadb::Library& l = ws.library(lib);
-    std::map<int, int> metal, cut;
+    std::map<LayerKey, int> metal, cut;
     for (size_t m = 0; m < tech.metals.size(); ++m) metal[tech.metals[m].layer] = int(m);
     for (size_t v = 0; v < tech.vias.size(); ++v) cut[tech.vias[v].cutLayer] = int(v);
     const auto put = [&](const oadb::LayoutShape& s, const std::vector<std::pair<double, double>>& own) {
-        const auto m = metal.find(s.layer), v = cut.find(s.layer);
+        const auto m = metal.find({s.layer, s.datatype}), v = cut.find({s.layer, s.datatype});
         std::vector<std::pair<double, double>> placed;
         for (const auto& [x, y] : own) placed.emplace_back(), at.apply(x, y, placed.back().first, placed.back().second);
         rectangles(placed, [&](const Rect& r) { out.push_back({m == metal.end(), m == metal.end() ? v->second : m->second, r, -1}); });
     };
     for (const auto& s : l.layoutShapes(cell, view)) {
-        if (s.kind == "text" || s.datatype != 0 || (!metal.count(s.layer) && !cut.count(s.layer))) continue;
+        if (s.kind == "text" || (!metal.count({s.layer, s.datatype}) && !cut.count({s.layer, s.datatype}))) continue;
         if (s.kind == "path") {
             const std::vector<double> quads = pathQuads(s.points, s.width, s.pathType);
             for (size_t k = 0; k + 8 <= quads.size(); k += 8) put(s, {{quads[k], quads[k + 1]}, {quads[k + 2], quads[k + 3]}, {quads[k + 4], quads[k + 5]}, {quads[k + 6], quads[k + 7]}});
@@ -138,7 +138,7 @@ bool ConnectivityReport::clean() const {
 static std::vector<NetTerminal> pinsOf(oadb::Library& lib, const Tech& tech, const std::string& cell, const std::string& view) {
     std::vector<NetTerminal> out;
     std::map<int, int> metalOfLayer;
-    for (size_t m = 0; m < tech.metals.size(); ++m) metalOfLayer[tech.metals[m].layer] = (int)m;
+    for (size_t m = 0; m < tech.metals.size(); ++m) metalOfLayer[tech.metals[m].layer.first] = (int)m;
     const std::vector<oadb::LayoutShape> shapes = lib.layoutShapes(cell, view);
     for (const auto& label : shapes) {
         const auto metal = metalOfLayer.find(label.layer);

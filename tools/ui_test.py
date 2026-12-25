@@ -526,6 +526,15 @@ def run(ov, hands, gpu, work):
     check(ov.ui_state()["modal"] == "" and len(rings) == 1 and rings[0].startswith("guard_ptap_"), f"Run draws the ring around it: {rings}")
     hands.key("u")
     check(objects()["instances"] == [], "U takes it away")
+    hands.key("Shift+D")
+    check(ov.ui_state()["modal"] == "layout_device", f"Shift+D opens Device's form: {ov.ui_state()['modal']!r}")
+    choose("device", "rppd")
+    hands.press("field", text="params")
+    hands.type('{"w": "0.5u", "l": "2u"}')
+    hands.press("button", text="Run")
+    hands.click(*hands.at("layout_point", x=9000, y=9000))
+    hands.key("Esc")
+    check([i["cell"] for i in objects()["instances"]] == ["rppd_w500_l2000"], f"a device of the kit, chosen from its list, drawn and placed where clicked: {objects()['instances']}")
 
     if any(x["name"] == "yosys" and x["found"] for x in ov.flow_tools()):
         proof = os.path.join(work, "proof.v")

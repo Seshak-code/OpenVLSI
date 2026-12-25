@@ -482,6 +482,10 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
             out.values = names(session_.call("flow_list"), "run");
         } else if (param == "run") {
             out.values = names(session_.call(command.startsWith("test_") ? "test_list" : "verify_list"), "run");
+        } else if ((param == "device" || (param == "type" && command.startsWith("layout_pcell_"))) && !cur["library"].toString().isEmpty()) {
+            const QString make = command == "layout_pcell_res" ? "resistor" : command == "layout_pcell_cap" ? "capacitor" : command == "layout_device" ? QString() : "transistor";
+            for (const auto& d : session_.call("layout_devices", {{"library", cur["library"].toString()}}).value.toArray())
+                if (make.isEmpty() || d.toObject()["make"] == make) out.values << d.toObject()["name"].toString();
         } else if (param == "tech") {
             out.values = names(session_.call("layout_tech_get"));
         } else if (param == "kit" || param == "extends") {

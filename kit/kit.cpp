@@ -195,7 +195,7 @@ namespace {
 // Reading order; what is not here follows by name
 int placeOf(const QString& key) {
     static const QStringList order = {"name", "extends", "title", "about", "layer", "gds", "color", "check", "from", "to", "process", "unit_um", "grid_um", "pin_datatype", "label_datatype", "any_angle", "layers", "metals", "vias", "rules",
-                                      "min_width_um", "min_space_um", "min_area_um2", "cut_um", "space_um", "layout", "devices", "checks", "digital", "deck", "time_unit", "supply_v", "liberty", "corners"};
+                                      "min_width_um", "min_space_um", "min_area_um2", "cut_um", "space_um", "layout", "devices", "planar", "ties", "cells", "placement", "make", "polarity", "checks", "digital", "deck", "time_unit", "supply_v", "liberty", "corners"};
     const auto at = order.indexOf(key);
     return at < 0 ? int(order.size()) : int(at);
 }
@@ -235,7 +235,7 @@ void write(QString& out, const QJsonValue& v, int depth, bool oneLine) {
 // The tables of a kit.json, and what a row of each goes by
 QString rowKey(const std::string& table) {
     if (table == "metals" || table == "vias") return "layer";
-    if (table == "layers" || table == "rules" || table == "corners") return "name";
+    if (table == "layers" || table == "rules" || table == "corners" || table == "cells") return "name";
     return "";
 }
 

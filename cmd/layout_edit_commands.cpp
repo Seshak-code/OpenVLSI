@@ -1,5 +1,6 @@
 // Layout editing as commands: shapes, instances, vias, pins and stretching; transistors and ties drawn from the process's
 // rules; a layout generated from its schematic, and how much of it is wired.
+#include "cmd/devices.h"
 #include "cmd/registry.h"
 #include "layout/connectivity.h"
 #include "layout/flatten.h"
@@ -103,38 +104,10 @@ std::string ensureMaster(oadb::Library& l, const layout::Generated& g, const std
     return name;
 }
 
-bool isPolyResistor(const std::string& cell) { return cell == "rsil" || cell == "rppd" || cell == "rhigh"; }
-std::string capName(int64_t w, int64_t l) { return "cmim_w" + std::to_string(w) + "_l" + std::to_string(l); }
-std::string resName(const std::string& kind, int64_t w, int64_t l) { return kind + "_w" + std::to_string(w) + "_l" + std::to_string(l); }
-std::string mosName(bool pmos, int64_t w, int64_t l, int ng) {
-    return std::string(pmos ? "pmos" : "nmos") + "_w" + std::to_string(w) + "_l" + std::to_string(l) + "_ng" + std::to_string(ng);
-}
-
-std::string mirrorName(bool pmos, int64_t fingerWidth, int64_t l, const std::vector<int>& ng) {
-    std::string name = std::string("mirror_") + (pmos ? "pmos" : "nmos") + "_wf" + std::to_string(fingerWidth) + "_l" + std::to_string(l) + "_ng";
-    for (size_t k = 0; k < ng.size(); ++k) name += (k ? "_" : "") + std::to_string(ng[k]);
-    return name;
-}
-
-// A SPICE value to nanometres on the grid: "1u", "0.13u", "740n", "1e-6"
-int64_t nanometres(const std::string& text, const std::string& what, int64_t grid) {
-    char* end = nullptr;
-    double v = std::strtod(text.c_str(), &end);
-    if (end == text.c_str()) throw std::invalid_argument(what + " '" + text + "' is not a number (a parameter's value must be plain to draw it)");
-    std::string unit(end);
-    for (auto& ch : unit) ch = (char)std::tolower((unsigned char)ch);
-    static const std::map<std::string, double> scale = {{"", 1}, {"m", 1e-3}, {"u", 1e-6}, {"n", 1e-9}, {"p", 1e-12}, {"um", 1e-6}, {"nm", 1e-9}};
-    const auto it = scale.find(unit);
-    if (it == scale.end()) throw std::invalid_argument(what + " '" + text + "' has an unknown unit");
-    const double nm = v * it->second * 1e9;
-    const auto rounded = (int64_t)std::llround(nm);
-    if (std::abs(nm - (double)rounded) > 1e-6 || rounded % grid) throw std::invalid_argument(what + " " + text + " is off the " + std::to_string(grid) + " nm grid");
-    return rounded;
-}
-
 }  // namespace
 
 void addLayoutEditCommands(Registry& r) {
+    const QJsonObject kTransistor{{"type", "string"}, {"x-choices", true}, {"description", "nmos or pmos, the process's first of each, or a transistor by its name in the process's kit (layout_devices)"}};
     r.add({"layout_tech_set", "Attaches a process to a library: its layers, metals, vias and generators become available to its layouts.",
            object({{"library", kLib}, {"tech", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "the process: layout_tech_get without a library lists them; a kit of your own adds one (kit_create)"}}}}),
            [](Context& c, const QJsonObject& a) {
@@ -421,10 +394,11 @@ void addLayoutEditCommands(Registry& r) {
                if (b.size() != 4) throw std::invalid_argument("the box is x0, y0, x1, y1");
                const layout::Rect r{whole(b[0], "x0"), whole(b[1], "y0"), whole(b[2], "x1"), whole(b[3], "y1")};
                if (r.x0 >= r.x1 || r.y0 >= r.y1) throw std::invalid_argument("the box is empty");
-               const int layer = t.metals[m].layer;
+               const layout::LayerKey metal = t.metals[m].layer;
+               const int layer = metal.first;
                QJsonArray ids;
                l.change("pin " + str(a, "name") + " in " + cell, [&] {
-                   ids.append((double)l.addLayoutShape(cell, view, layout::rectShape({layer, 0}, r)));
+                   ids.append((double)l.addLayoutShape(cell, view, layout::rectShape(metal, r)));
                    ids.append((double)l.addLayoutShape(cell, view, layout::rectShape({layer, t.pinDatatype}, r)));
                    oadb::LayoutShape text;
                    text.layer = layer;
@@ -438,76 +412,111 @@ void addLayoutEditCommands(Registry& r) {
            }});
 
     r.add({"layout_pcell_mos", "Generates a transistor master from the process's rules (once per size) and returns its cell's name.",
-           object({{"library", kLib}, {"type", param("string", "nmos or pmos")}, {"w", param("number", "total width, database units")}, {"l", param("number", "gate length, database units")}},
+           object({{"library", kLib}, {"type", kTransistor}, {"w", param("number", "total width, database units")}, {"l", param("number", "gate length, database units")}},
                   {{"ng", param("integer", "fingers")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
-               const std::string type = str(a, "type");
-               if (type != "nmos" && type != "pmos") throw std::invalid_argument("a transistor is nmos or pmos");
+               const layout::DeviceSpec& d = layout::transistorOf(t, str(a, "type"));
                const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
                const int ng = a["ng"].toInt(1);
-               const layout::Generated g = layout::mosCell(t, type == "pmos", w, len, ng);
+               const layout::Generated g = layout::mosCell(t, d, w, len, ng);
                std::string name;
-               l.change("generate " + type, [&] { name = ensureMaster(l, g, mosName(type == "pmos", w, len, ng), t); });
+               l.change("generate " + d.name, [&] { name = ensureMaster(l, g, mosMaster(t, d, w, len, ng), t); });
                return QJsonValue(q(name));
            }});
     r.add({"layout_pcell_pair", "Generates the master of a matched pair (once per size) and returns its cell's name: two transistors of one size sharing their source in one diffusion, their fingers A B B A "
                                 "about one centre, poly strips past both ends; terminals S on Metal1, DA, DB, GA and GB on Metal2.",
-           object({{"library", kLib}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"nmos", "pmos"}}, {"description", "both transistors' kind"}}}, {"w", param("number", "each one's total width, database units")},
+           object({{"library", kLib}, {"type", kTransistor}, {"w", param("number", "each one's total width, database units")},
                    {"l", param("number", "gate length, database units")}, {"ng", param("integer", "each one's fingers: 4, 8, ...")}},
                   {{"rows", param("integer", "1 (default), or 2: B A A B below, so that a gradient up the page cancels too (ng 4, crossed over, or 8, 16, ...)")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
-               const bool pmos = a["type"] == "pmos";
+               const layout::DeviceSpec& d = layout::transistorOf(t, str(a, "type"));
                const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
-               const layout::Generated g = layout::mosPairCell(t, pmos, w, len, a["ng"].toInt(), a["rows"].toInt(1));
+               const layout::Generated g = layout::mosPairCell(t, d, w, len, a["ng"].toInt(), a["rows"].toInt(1));
                std::string name;
-               l.change("generate a matched pair", [&] { name = ensureMaster(l, g, (a["rows"].toInt(1) == 2 ? "quad_" : "pair_") + mosName(pmos, w, len, a["ng"].toInt()), t); });
+               l.change("generate a matched pair", [&] { name = ensureMaster(l, g, (a["rows"].toInt(1) == 2 ? "quad_" : "pair_") + mosMaster(t, d, w, len, a["ng"].toInt()), t); });
                return QJsonValue(q(name));
            }});
     r.add({"layout_pcell_mirror", "Generates the master of a current mirror (once per size) and returns its cell's name: transistors of one finger width and length sharing source and gate, their pairs of fingers "
                                   "about one centre (B A B for 1 : 2), poly strips past both ends; terminals S on Metal1, G and D1, D2, ... on Metal2.",
-           object({{"library", kLib}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"nmos", "pmos"}}, {"description", "their kind"}}}, {"finger_w", param("number", "the width of one finger, database units")},
+           object({{"library", kLib}, {"type", kTransistor}, {"finger_w", param("number", "the width of one finger, database units")},
                    {"l", param("number", "gate length, database units")}, {"ng", QJsonObject{{"type", "array"}, {"description", "each one's fingers, even, as [2, 4] for 1 : 2; at most one may have half as many that are odd"}, {"items", QJsonObject{{"type", "integer"}}}}}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
                std::vector<int> ng;
                for (const auto& v : a["ng"].toArray()) ng.push_back(v.toInt());
+               const layout::DeviceSpec& d = layout::transistorOf(t, str(a, "type"));
                const int64_t wf = whole(a["finger_w"], "finger_w"), len = whole(a["l"], "l");
-               const layout::Generated g = layout::mosMirrorCell(t, a["type"] == "pmos", wf, len, ng);
+               const layout::Generated g = layout::mosMirrorCell(t, d, wf, len, ng);
                std::string name;
-               l.change("generate a current mirror", [&] { name = ensureMaster(l, g, mirrorName(a["type"] == "pmos", wf, len, ng), t); });
+               l.change("generate a current mirror", [&] { name = ensureMaster(l, g, mirrorMaster(t, d, wf, len, ng), t); });
                return QJsonValue(q(name));
            }});
-    r.add({"layout_pcell_res", "Generates a poly resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on Metal1 at its ends.",
-           object({{"library", kLib}, {"type", param("string", "rsil, rppd or rhigh")}, {"w", param("number", "width across the current, database units")},
-                   {"l", param("number", "length along it, database units")}}),
+    // A device of two ends, by its name in the kit; the first of its make when none is given
+    const auto twoEnded = [](Context& c, const QJsonObject& a, const char* make) {
+        oadb::Library& l = libOf(c, a);
+        const layout::Tech& t = needTech(l);
+        const layout::DeviceSpec* d = nullptr;
+        std::string names;
+        for (const auto& one : t.devices)
+            if (one.make == make) {
+                names += (names.empty() ? "" : ", ") + one.name;
+                if (!d && (!a.contains("type") || one.name == str(a, "type"))) d = &one;
+            }
+        if (!d) throw std::invalid_argument(names.empty() ? "the kit " + t.kit + " has no " + make + " drawn from rules (devices.cells)" : "a " + std::string(make) + " of " + t.name + " is " + names);
+        const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
+        const layout::Generated g = std::string(make) == "resistor" ? layout::resCell(t, *d, w, len) : layout::capCell(t, *d, w, len);
+        std::string name;
+        l.change("generate " + d->name, [&] { name = ensureMaster(l, g, twoEndedMaster(t, *d, w, len), t); });
+        return QJsonValue(q(name));
+    };
+    r.add({"layout_pcell_res", "Generates a resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on the first metal at its ends.",
+           object({{"library", kLib}, {"type", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "which, by its name in the process's kit: rsil, rppd or rhigh in SG13G2 (layout_devices)"}}},
+                   {"w", param("number", "width across the current, database units")}, {"l", param("number", "length along it, database units")}}),
+           [twoEnded](Context& c, const QJsonObject& a) { return twoEnded(c, a, "resistor"); }});
+    r.add({"layout_pcell_cap", "Generates a plate capacitor master from the process's rules (once per size) and returns its cell's name: the plate w by l, the metal under it as MINUS, the one over it as PLUS "
+                               "(SG13G2's cap_cmim: Metal5 and TopMetal1).",
+           object({{"library", kLib}, {"w", param("number", "width, database units")}, {"l", param("number", "length, database units")}},
+                  {{"type", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "which, by its name in the process's kit (default its first)"}}}}),
+           [twoEnded](Context& c, const QJsonObject& a) { return twoEnded(c, a, "capacitor"); }});
+    r.add({"layout_devices", "The devices a library's process can draw, from its kit: each one's name, how it is made (transistor, resistor, capacitor, or a script of the kit's own), n or p, and its least width and length in microns.",
+           object({{"library", kLib}}),
+           [](Context& c, const QJsonObject& a) {
+               const layout::Tech& t = needTech(libOf(c, a));
+               const double um = t.metersPerDbu * 1e6;
+               QJsonArray out;
+               for (const auto& d : t.devices) {
+                   QJsonObject one{{"name", q(d.name)}, {"make", q(d.make)}, {"about", q(d.about)}};
+                   if (d.make == "transistor" || d.make == "script") one["polarity"] = d.p ? "p" : "n";
+                   if (d.minW) one["min_w_um"] = double(d.minW) * um;
+                   if (d.minL) one["min_l_um"] = double(d.minL) * um;
+                   if (!d.script.empty()) one["script"] = q(d.script);
+                   out.append(one);
+               }
+               return QJsonValue(out);
+           },
+           true});
+    r.add({"layout_device", "Generates the master of any device of the process's kit, by a recipe or by the kit's own script (once per set of parameters), and returns its cell's name.",
+           object({{"library", kLib}, {"device", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "its name (layout_devices)"}}},
+                   {"params", QJsonObject{{"type", "object"}, {"description", "its parameters as a schematic gives them: {\"w\": \"1u\", \"l\": \"0.13u\", \"ng\": \"2\"}"}}}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
-               const std::string type = str(a, "type");
-               const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
-               const layout::Generated g = layout::resCell(t, type, w, len);
+               const layout::DeviceSpec* d = layout::deviceNamed(t, str(a, "device"));
+               if (!d) throw std::invalid_argument(t.name + "'s kit has no device " + str(a, "device") + " (layout_devices)");
+               const QJsonObject given = a["params"].toObject();
+               std::vector<std::string> names;
+               for (const auto& k : given.keys()) names.push_back(k.toStdString());
+               const DrawnDevice drawn = drawDevice(t, *d, [&](const std::string& p) { return given.value(q(p)).toVariant().toString().toStdString(); }, names, d->name);
                std::string name;
-               l.change("generate " + type, [&] { name = ensureMaster(l, g, resName(type, w, len), t); });
+               l.change("generate " + d->name, [&] { name = ensureMaster(l, drawn.g, drawn.master, t); });
                return QJsonValue(q(name));
            }});
-    r.add({"layout_pcell_cap", "Generates a MIM capacitor master (cap_cmim) from the process's rules (once per size) and returns its cell's name: the MIM w by l, "
-                               "Metal5 under it as MINUS, TopMetal1 over it as PLUS.",
-           object({{"library", kLib}, {"w", param("number", "width, database units")}, {"l", param("number", "length, database units")}}),
-           [](Context& c, const QJsonObject& a) {
-               oadb::Library& l = libOf(c, a);
-               const layout::Tech& t = needTech(l);
-               const int64_t w = whole(a["w"], "w"), len = whole(a["l"], "l");
-               const layout::Generated g = layout::capCell(t, w, len);
-               std::string name;
-               l.change("generate cap_cmim", [&] { name = ensureMaster(l, g, capName(w, len), t); });
-               return QJsonValue(q(name));
-           }});
-    r.add({"layout_pcell_tap", "Generates a body tie master (ptap in pSD, ntap in NWell) and returns its cell's name.",
+    r.add({"layout_pcell_tap", "Generates a body tie master (ptap of the substrate, ntap of the well) and returns its cell's name.",
            object({{"library", kLib}, {"type", param("string", "ptap or ntap")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
@@ -523,14 +532,14 @@ void addLayoutEditCommands(Registry& r) {
                                 "Metal1 all round; other wires leave over Metal2. net records what it is tied to, for layout_connectivity; wire it to that supply. Returns the ring's instance and its box.",
            object({{"library", kLib}, {"cell", kCell}, {"type", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"ptap", "ntap"}}, {"description", "ptap around n-devices, ntap around p-devices"}}}},
                   {{"view", kView}, {"shapes", kIdList}, {"instances", kIdList}, {"window", param("array", "or around this box: x0, y0, x1, y1, database units")},
-                   {"gap", param("number", "from what it encloses to the ring's Activ, database units (default 360: the implants' spacing)")}, {"net", param("string", "the net it is tied to, as vss")}}),
+                   {"gap", param("number", "from what it encloses to the ring's active, database units (default: the process's, 360 in SG13G2)")}, {"net", param("string", "the net it is tied to, as vss")}}),
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = libOf(c, a);
                const layout::Tech& t = needTech(l);
                const std::string cell = str(a, "cell"), view = viewOf(a);
                needLayoutView(l, cell, view);
                const bool ntap = a["type"] == "ntap";
-               const int64_t gap = a.contains("gap") ? whole(a["gap"], "gap") : 360;
+               const int64_t gap = a.contains("gap") ? whole(a["gap"], "gap") : t.planar ? t.planar->ringGap : 0;
                layout::Box around;
                if (a.contains("window")) {
                    const QJsonArray w = a["window"].toArray();
@@ -544,12 +553,14 @@ void addLayoutEditCommands(Registry& r) {
                if (!wanted.empty()) {
                    const layout::Flat flat = layout::Hierarchy(c.workspace, str(a, "library"), cell, view).flatten();
                    std::set<int64_t> found;
-                   const auto well = layout::layerNamed(&t, "NWell"), implant = layout::layerNamed(&t, "pSD");
+                   const auto& tie = t.tie[ntap];
                    for (const auto& s : flat.shapes) {
                        if (!wanted.count(s.object)) continue;
                        found.insert(s.object);
-                       if (ntap && well && flat.layers[s.layer].key == *well) continue;  // the ring's own well takes theirs in
-                       const double more = !ntap && implant && flat.layers[s.layer].key == *implant ? double(std::max<int64_t>(0, layout::kGuardRingFromPsd - gap)) : 0;
+                       const layout::Cover* same = nullptr;  // the ring's own layer over it, if this is one
+                       for (const auto& k : tie ? tie->covers : std::vector<layout::Cover>{}) if (k.layer == flat.layers[s.layer].key) same = &k;
+                       if (same && same->fills) continue;  // the ring's own well takes theirs in
+                       const double more = same ? double(std::max<int64_t>(0, tie->ringFromCover - gap)) : 0;
                        around.add(s.x0 + flat.originX - more, s.y0 + flat.originY - more);
                        around.add(s.x1 + flat.originX + more, s.y1 + flat.originY + more);
                    }
@@ -573,7 +584,7 @@ void addLayoutEditCommands(Registry& r) {
                    known["instances"] = placed;
                    l.setProp(cell, view, "connectivity", QJsonDocument(known).toJson(QJsonDocument::Compact).toStdString());
                });
-               const int64_t w = layout::kGuardRingWidth;
+               const int64_t w = layout::guardRingWidth(t);
                return QJsonValue(QJsonObject{{"instance", double(id)}, {"box", QJsonArray{double(inner.x0 - w), double(inner.y0 - w), double(inner.x1 + w), double(inner.y1 + w)}}});
            }});
     r.add({"layout_generate", "Generates a layout view from a schematic: a master per transistor, poly resistor or MIM capacitor size, n-devices, resistors and capacitors in one row and p-devices above, a tie per transistor body net, every other cell the schematic places by its own layout beside them, a labelled pin per schematic pin, and each terminal's net recorded. The wiring is left to route (layout_route); layout_connectivity tells what remains.",
@@ -588,19 +599,22 @@ void addLayoutEditCommands(Registry& r) {
                const sch::Connectivity con = sch::extract(c.workspace, libName, cell, schematic);
                if (!con.ok()) throw std::invalid_argument("the schematic has errors: " + con.errors.front());
 
-               struct Device { std::string name; bool pmos; int64_t w, len; int ng; std::map<std::string, std::string> nets; layout::Generated g; std::string resistor; // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
-                               std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; int rows = 1; };
+               struct Device { std::string name; DrawnDevice drawn; std::map<std::string, std::string> nets;  // drawn as one cell with these: a matched pair's other (mirror empty), or a mirror's, with each one's fingers
+                               std::vector<std::pair<std::string, std::map<std::string, std::string>>> partners = {}; std::vector<int> mirror = {}; int rows = 1;
+                               bool upper() const { return drawn.spec->p; } bool transistor() const { return drawn.spec->make == "transistor"; } };
                std::vector<Device> devices;
                struct Block { std::string name, lib, cell; std::map<std::string, std::string> nets; layout::Box box; };
                std::vector<Block> blocks;
                for (const auto& i : sch::instances(l, cell, schematic)) {
-                   const bool nmos = i.cell == "sg13_lv_nmos", pmos = i.cell == "sg13_lv_pmos", res = isPolyResistor(i.cell), cap = i.cell == "cap_cmim";
-                   if (!nmos && !pmos && !res && !cap) {
+                   const layout::DeviceSpec* spec = layout::deviceNamed(t, i.cell);
+                   if (!spec) {
                        if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
                        // Another cell, by its own layout
                        bool drawn = false;
                        for (const auto& v : c.workspace.library(i.lib).views(i.cell)) drawn = drawn || (v.name == "layout" && v.type == "layout");
-                       if (!drawn) throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " (sg13_lv_nmos, sg13_lv_pmos, rsil, rppd, rhigh and cap_cmim), and " + i.lib + "/" + i.cell + " has no layout to place");
+                       std::string known;
+                       for (const auto& d : t.devices) known += (known.empty() ? "" : ", ") + d.name;
+                       if (!drawn) throw std::invalid_argument("no generator for instance " + i.name + " of " + i.cell + " in the kit " + t.kit + " (" + (known.empty() ? "it has none" : known) + "), and " + i.lib + "/" + i.cell + " has no layout to place");
                        const auto nets = con.instanceNets.find(i.name);
                        if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
                        blocks.push_back({i.name, i.lib, i.cell, nets->second, layout::Hierarchy(c.workspace, i.lib, i.cell, "layout").box()});
@@ -609,18 +623,17 @@ void addLayoutEditCommands(Registry& r) {
                    }
                    oadb::Library& master = c.workspace.library(i.lib);
                    const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(master.cellProp(i.cell, "params").value_or("{}"))).object();
-                   const auto value = [&](const char* p) {
+                   const auto value = [&](const std::string& p) {
                        const auto it = i.params.find(p);
-                       return it != i.params.end() ? it->second : defaults[p].toVariant().toString().toStdString();
+                       return it != i.params.end() ? it->second : defaults.value(q(p)).toVariant().toString().toStdString();
                    };
                    if (!value("m").empty() && value("m") != "1") throw std::invalid_argument(i.name + " has m=" + value("m") + ": draw it as fingers (ng), or several instances");
-                   Device d{i.name, pmos, nanometres(value("w"), i.name + "'s w", t.grid), nanometres(value("l"), i.name + "'s l", t.grid), res ? 1 : std::atoi(value("ng").c_str()), {}, {},
-                            res || cap ? i.cell : std::string()};
+                   std::set<std::string> params;
+                   for (const auto& k : defaults.keys()) params.insert(k.toStdString());
+                   for (const auto& [k, v] : i.params) params.insert(k);
                    const auto nets = con.instanceNets.find(i.name);
                    if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
-                   d.nets = nets->second;
-                   d.g = cap ? layout::capCell(t, d.w, d.len) : res ? layout::resCell(t, i.cell, d.w, d.len) : layout::mosCell(t, pmos, d.w, d.len, d.ng);
-                   devices.push_back(std::move(d));
+                   devices.push_back({i.name, drawDevice(t, *spec, value, {params.begin(), params.end()}, i.name), nets->second});
                }
                if (devices.empty() && blocks.empty()) throw std::invalid_argument(cell + "/" + schematic + " has no transistors or resistors to draw");
                // A matched pair's transistors are one cell, and a mirror's, where the first of them was
@@ -632,7 +645,7 @@ void addLayoutEditCommands(Registry& r) {
                        for (int k = 0; k < 2; ++k)
                            for (const Device& d : devices) if (q(d.name) == names[k].toString()) two[k] = &d;
                        if (!two[0] || !two[1]) throw std::invalid_argument("the schematic has no " + names[two[0] ? 1 : 0].toString().toStdString() + ", which a constraint makes symmetric (constraint_delete)");
-                       if (two[0]->pmos != two[1]->pmos || two[0]->w != two[1]->w || two[0]->len != two[1]->len || two[0]->ng != two[1]->ng || two[0]->resistor != two[1]->resistor)
+                       if (two[0]->drawn.spec != two[1]->drawn.spec || two[0]->drawn.master != two[1]->drawn.master)
                            throw std::invalid_argument(two[0]->name + " and " + two[1]->name + " are symmetric but differ in kind or size");
                        symmetric.push_back({two[0]->name, two[1]->name});
                        continue;
@@ -649,15 +662,19 @@ void addLayoutEditCommands(Registry& r) {
                    }
                    Device& one = all.front();
                    for (const Device& d : all) {
-                       const bool alike = d.pmos == one.pmos && d.len == one.len && (mirror ? d.w / d.ng == one.w / one.ng && d.w % d.ng == 0 : d.w == one.w && d.ng == one.ng);
+                       const DrawnDevice &x = d.drawn, &y = one.drawn;
+                       if (!d.transistor()) throw std::invalid_argument(d.name + " is a " + x.spec->name + ": " + what + " is of transistors");
+                       const bool alike = x.spec == y.spec && x.l == y.l && (mirror ? x.w / x.ng == y.w / y.ng && x.w % x.ng == 0 : x.w == y.w && x.ng == y.ng);
                        if (!alike) throw std::invalid_argument(together + " are " + what + " but differ in " + (mirror ? "length or finger width" : "size"));
                        for (const char* shared : {"S", "B", "G"})
                            if ((mirror || *shared != 'G') && one.nets[shared] != d.nets.at(shared))
                                throw std::invalid_argument(together + " are " + what + " but do not share their " + (*shared == 'S' ? "source" : *shared == 'B' ? "body" : "gate"));
-                       if (mirror) one.mirror.push_back(d.ng);
+                       if (mirror) one.mirror.push_back(x.ng);
                        if (&d != &one) one.partners.push_back({d.name, d.nets});
                    }
-                   one.g = mirror ? layout::mosMirrorCell(t, one.pmos, one.w / one.ng, one.len, one.mirror) : layout::mosPairCell(t, one.pmos, one.w, one.len, one.ng, one.rows = v.toObject()["rows"].toInt(1));
+                   DrawnDevice& o = one.drawn;
+                   o.g = mirror ? layout::mosMirrorCell(t, *o.spec, o.w / o.ng, o.l, one.mirror) : layout::mosPairCell(t, *o.spec, o.w, o.l, o.ng, one.rows = v.toObject()["rows"].toInt(1));
+                   o.master = mirror ? mirrorMaster(t, *o.spec, o.w / o.ng, o.l, one.mirror) : (one.rows == 2 ? "quad_" : "pair_") + mosMaster(t, *o.spec, o.w, o.l, o.ng);
                    for (auto& d : devices) if (d.name == one.name) d = one;
                    devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device& d) { return std::any_of(one.partners.begin(), one.partners.end(), [&](const auto& p) { return p.first == d.name; }); }), devices.end());
                }
@@ -665,21 +682,27 @@ void addLayoutEditCommands(Registry& r) {
                QJsonObject placedNets;
                int pinCount = 0;
                std::optional<int64_t> axis;  // twice the x that both rows are symmetric about
-               const int64_t kGap = 1000;  // between devices: past NWell's spacing, pSD's and Activ's
+               // How the process's kit has them placed; for blocks alone, by its metals
+               const bool rules = t.planar.has_value();
+               const int64_t coarse = t.metals.empty() ? 200 * t.grid : 4 * (t.metals[0].minWidth + t.metals[0].minSpace);
+               const int64_t kGap = rules ? t.planar->apart : coarse;  // between devices: past the well's spacing, the implants' and the actives'
+               const int64_t pinW = rules ? t.planar->pinW : coarse / 4, pinH = rules ? t.planar->pinH : coarse / 4, pinAside = (kGap * 94 / 100 + t.grid - 1) / t.grid * t.grid;
                l.change("generate " + cell + "/" + view, [&] {
                    l.createView(cell, view, "layout");
                    l.setProp(cell, view, "metersPerDbu", QString::number(t.metersPerDbu, 'g', 17).toStdString());
                    // Two rows: n-devices from y = 0, p-devices above the tallest n-device
                    // Both rows share their columns: every origin is past the widest left extent, so a p and an n device line up
-                   constexpr int64_t kMargin = 310;  // NWell's enclosure, the largest reach left of a cell's origin
+                   int64_t kMargin = 0;  // the largest reach left of a cell's origin: the well's, in most processes
+                   for (const auto& d : t.devices) for (const auto& k : d.covers) kMargin = std::max(kMargin, k.x);
+                   for (const auto& d : devices) if (d.drawn.spec->make == "script") kMargin = std::max(kMargin, -layout::extentOf(d.drawn.g).x0);
                    int64_t rowTop = 0, x[2] = {0, 0}, nwellX0 = INT64_MAX, nwellX1 = INT64_MIN, nwellY0 = INT64_MAX, nwellY1 = INT64_MIN;
                    // (a capacitor, far taller than a transistor, stands beside both rows; in a symmetric layout it is on the axis, in the lower one)
-                   const bool aside = symmetric.empty() && std::any_of(devices.begin(), devices.end(), [](const Device& d) { return d.resistor != "cap_cmim"; });
+                   const bool aside = symmetric.empty() && std::any_of(devices.begin(), devices.end(), [](const Device& d) { return d.drawn.spec->make != "capacitor"; });
                    for (const auto& d : devices)
-                       if (!d.pmos && !(aside && d.resistor == "cap_cmim")) rowTop = std::max(rowTop, layout::extentOf(d.g).y1);
-                   const int64_t pY = rowTop + 1500;
+                       if (!d.upper() && !(aside && d.drawn.spec->make == "capacitor")) rowTop = std::max(rowTop, layout::extentOf(d.drawn.g).y1);
+                   const int64_t pY = rowTop + (rules ? t.planar->rowsApart : 2 * coarse);
                    std::map<std::pair<bool, std::string>, bool> tied;
-                   struct Cell { std::string master; layout::Generated g; bool upper; QJsonObject nets; };
+                   struct Cell { std::string master; layout::Generated g; bool upper; QJsonObject nets; bool aside = false; };
                    std::vector<Cell> cells;
                    const auto place = [&](const std::string& master, const layout::Generated& g, bool upper, const QJsonObject& nets) { cells.push_back({master, g, upper, nets}); };
                    const auto put = [&](const Cell& c, int64_t at, bool mirrored) {
@@ -699,19 +722,22 @@ void addLayoutEditCommands(Registry& r) {
                        placedNets[QString::number(id)] = c.nets;
                    };
                    for (const auto& d : devices) {
-                       if (!d.resistor.empty()) {
-                           // Two ends (a resistor's body, the substrate under it, has no terminal in the layout)
+                       const std::string master = ensureMaster(l, d.drawn.g, d.drawn.master, t);
+                       const auto body = d.nets.find("B");
+                       if (!d.transistor()) {
+                           // By the terminals it was drawn with (a resistor's body, the substrate under it, has none in the layout)
                            QJsonObject nets;
-                           for (const char* term : {"PLUS", "MINUS"}) {
+                           for (const auto& [term, where] : d.drawn.g.terminals) {
                                const auto n = d.nets.find(term);
                                if (n == d.nets.end()) throw std::invalid_argument(d.name + " has no net on " + term);
-                               nets[term] = q(n->second);
+                               nets[q(term)] = q(n->second);
                            }
-                           place(ensureMaster(l, d.g, d.resistor == "cap_cmim" ? capName(d.w, d.len) : resName(d.resistor, d.w, d.len), t), d.g, false, QJsonObject{{"instance", q(d.name)}, {"nets", nets}});
+                           place(master, d.drawn.g, d.upper(), QJsonObject{{"instance", q(d.name)}, {"nets", nets}});
+                           cells.back().aside = aside && d.drawn.spec->make == "capacitor";
+                           if (d.drawn.spec->make == "script" && body != d.nets.end() && !d.drawn.g.terminals.count("B") && t.tie[d.upper()]) tied[{d.upper(), body->second}] = true;
                            continue;
                        }
                        const bool pair = !d.partners.empty() && d.mirror.empty();
-                       const std::string master = ensureMaster(l, d.g, d.mirror.empty() ? (!pair ? "" : d.rows == 2 ? "quad_" : "pair_") + mosName(d.pmos, d.w, d.len, d.ng) : mirrorName(d.pmos, d.w / d.ng, d.len, d.mirror), t);
                        QJsonObject nets;
                        std::string names = d.name;
                        for (const char* term : {"D", "G", "S"}) {
@@ -722,10 +748,9 @@ void addLayoutEditCommands(Registry& r) {
                            for (size_t k = 0; each && k < d.partners.size(); ++k) nets[QString(term) + (pair ? QString("B") : QString::number(k + 2))] = q(d.partners[k].second.at(term));
                        }
                        for (const auto& p : d.partners) names += " " + p.first;
-                       place(master, d.g, d.pmos, QJsonObject{{"instance", q(names)}, {"nets", nets}});
-                       const auto body = d.nets.find("B");
+                       place(master, d.drawn.g, d.upper(), QJsonObject{{"instance", q(names)}, {"nets", nets}});
                        if (body == d.nets.end()) throw std::invalid_argument(d.name + " has no net on B");
-                       tied[{d.pmos, body->second}] = true;
+                       if (t.tie[d.upper()]) tied[{d.upper(), body->second}] = true;
                    }
                    for (const auto& [key, unused] : tied) {
                        (void)unused;
@@ -734,12 +759,12 @@ void addLayoutEditCommands(Registry& r) {
                        place(master, g, key.first, QJsonObject{{"instance", q("tie " + key.second)}, {"nets", QJsonObject{{"B", q(key.second)}}}});
                    }
                    if (symmetric.empty()) {
-                       // A tie within 20 um of every transistor (LU.a, LU.b): in a long row, one more wherever the last, or the row's start, would be too far
-                       constexpr int64_t kTieEvery = 18000;
+                       // A tie near enough to every transistor (SG13G2's LU.a, LU.b: within 20 um): in a long row, one more wherever the last, or the row's start, would be too far
+                       const int64_t kTieEvery = rules ? t.planar->tieEvery : INT64_MAX;
                        int64_t since[2] = {0, 0};
                        const auto next = [&](const Cell& c) { put(c, x[c.upper] + kMargin, false), x[c.upper] += kMargin + layout::extentOf(c.g).x1 + kGap; };
                        const auto isTie = [](const Cell& c) { return c.nets["instance"].toString().startsWith("tie "); };
-                       const auto isAside = [&](const Cell& c) { return aside && c.master.rfind("cmim_", 0) == 0; };
+                       const auto isAside = [](const Cell& c) { return c.aside; };
                        for (const Cell& c : cells) {
                            if (isAside(c)) continue;
                            if (!isTie(c) && x[c.upper] > since[c.upper] && x[c.upper] + kMargin + layout::extentOf(c.g).x1 - since[c.upper] > kTieEvery) {
@@ -791,9 +816,9 @@ void addLayoutEditCommands(Registry& r) {
                    }
                    // The cells it places, by their own layouts: on shelves to the right of the devices, as wide together as high
                    if (!blocks.empty()) {
-                       constexpr int64_t kApart = 2000;  // two wells of different nets (NW.b1)
+                       const int64_t kApart = rules ? t.planar->blocksApart : 2 * coarse;  // two wells of different nets
                        int64_t left0 = devices.empty() ? 0 : axis ? *axis + kMargin + kApart : std::max(x[0], x[1]) + kApart, widest = 0, atX = left0, atY = 0, shelf = 0;
-                       if (axis) left0 = atX = left0 + 1200;  // past the pins there
+                       if (axis) left0 = atX = left0 + pinAside + pinW;  // past the pins there
                        double area = 0;
                        for (const Block& b : blocks) area += (b.box.x1 - b.box.x0 + kApart) * (b.box.y1 - b.box.y0 + kApart), widest = std::max(widest, int64_t(std::ceil(b.box.x1 - b.box.x0)));
                        const int64_t wide = std::max(widest, int64_t(1.2 * std::sqrt(area)));
@@ -812,7 +837,7 @@ void addLayoutEditCommands(Registry& r) {
                        }
                    }
                    // One well across the p row: the devices share their tie (LU.a)
-                   if (nwellX0 < nwellX1) l.addLayoutShape(cell, view, layout::rectShape({31, 0}, {nwellX0, nwellY0, nwellX1, nwellY1}));
+                   if (rules && t.planar->well && nwellX0 < nwellX1) l.addLayoutShape(cell, view, layout::rectShape(*t.planar->well, {nwellX0, nwellY0, nwellX1, nwellY1}));
                    // A pin for each schematic pin, in a column to the left of the rows; in a symmetric layout, those of two nets that mirror each other across from one another, each on its device's side
                    std::map<std::string, std::string> twin;
                    std::set<std::string> right;
@@ -836,10 +861,10 @@ void addLayoutEditCommands(Registry& r) {
                        const bool two = other != twin.end() && twin[other->second] == p.name;
                        const auto across = two ? pinAt.find(other->second) : pinAt.end();
                        const int64_t y = across != pinAt.end() ? across->second : pinY;
-                       const layout::Rect box = two && right.count(p.name) ? layout::Rect{*axis + 940, y, *axis + 1200, y + 350} : layout::Rect{-1200, y, -940, y + 350};
+                       const layout::Rect box = two && right.count(p.name) ? layout::Rect{*axis + pinAside, y, *axis + pinAside + pinW, y + pinH} : layout::Rect{-pinAside - pinW, y, -pinAside, y + pinH};
                        pinAt[p.name] = y;
-                       const int layer = t.metals[metal].layer;
-                       l.addLayoutShape(cell, view, layout::rectShape({layer, 0}, box));
+                       const int layer = t.metals[metal].layer.first;
+                       l.addLayoutShape(cell, view, layout::rectShape(t.metals[metal].layer, box));
                        l.addLayoutShape(cell, view, layout::rectShape({layer, t.pinDatatype}, box));
                        oadb::LayoutShape text;
                        text.layer = layer;
@@ -849,7 +874,7 @@ void addLayoutEditCommands(Registry& r) {
                        text.text = p.name;
                        l.addLayoutShape(cell, view, text);
                        ++pinCount;
-                       if (across == pinAt.end()) pinY += 700;
+                       if (across == pinAt.end()) pinY += 2 * pinH;
                    }
                    QJsonObject connected{{"schematic", q(schematic)}, {"instances", placedNets}};
                    if (axis) connected["twice_axis"] = double(*axis);

@@ -7,11 +7,15 @@
 2. Every kind of design rule: a shape that just keeps it and one that just breaks it, side by side under the check made from the kit.
 3. A block drawn by hand, three of it generated into a cell and routed: joined, and clean under those rules.
 4. A kit that extends SG13G2 with one rule changed.
+5. A device no recipe knows, drawn by the kit's own script: an inverter of nanotube transistors, generated from its schematic, routed and clean.
+6. SkyWater 130, whose kit is numbers alone: transistors, ties, rings, matched pairs, mirrors and capacitors, and six cells from its own netlists, routed, clean under
+   SkyWater's deck (with OpenROAD-flow-scripts' sky130hd; without it, this step is left out and said so).
 KLayout does the checking; without it the gate is skipped (exit code 77).
 """
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -150,8 +154,119 @@ def main():
     r = m("kit_check", kit="sg13-ours")
     check(not r["ok"] and "line 2" in r["problems"][0], f"a file that is not JSON says where: {r['problems']}")
 
+    print("[5] a device drawn by the kit's own script")
+    (work / "mine/nano1/cnfet.py").write_text(CNFET)
+    refused = m("kit_set", kit="nano1", path=["devices", "cells", "cnfet_n"], value={"make": "script", "script": "nothere.py"})
+    check(not refused["ok"] and "nothere.py" in refused["problems"][0], "a script the kit does not have is said")
+    for name, polarity in (("cnfet_n", "n"), ("cnfet_p", "p")):
+        r = m("kit_set", kit="nano1", path=["devices", "cells", name], value={"make": "script", "script": "cnfet.py", "polarity": polarity, "about": "tubes under a gate"})
+    check(r["ok"] and [d["name"] for d in m("layout_devices", library="x")] == ["cnfet_n", "cnfet_p"], "two devices, one script")
+    one, same = (m("layout_device", library="x", device="cnfet_n", params={"tubes": "3", "l": "2u"}) for _ in range(2))
+    other = m("layout_device", library="x", device="cnfet_n", params={"tubes": "5", "l": "2u"})
+    count = lambda cell: sum(o["layer"] == 1 for o in m("layout_objects_get", library="x", cell=cell)["shapes"])
+    check(one == same and one != other and (count(one), count(other)) == (3, 5), "as many tubes as asked for, one cell per set of parameters")
+    check("one tube at least" in m.refused("layout_device", library="x", device="cnfet_n", params={"tubes": "0", "l": "2u"}), "what the script says against a size is what the user reads")
+    for name in ("cnfet_n", "cnfet_p"):
+        device_cell(m, "x", name, {"tubes": "4", "l": "2u"}, ("D", "G", "S"))
+    deck.write_text(".subckt cntinv a y vdd vss\nxn y a vss cnfet_n tubes=3\nxp y a vdd cnfet_p tubes=6\n.ends\n")
+    m("netlist_import", file=str(deck), library="x")
+    m("layout_generate", library="x", cell="cntinv")
+    r = m("layout_route", library="x", cell="cntinv")
+    check(r["clean"] and not r["failed"], f"an inverter of them, from its schematic, every net joined: {[n['net'] for n in r['routed']]} {r['failed']} {r['open']} {r['shorts']}")
+    d = m("verify_drc", library="x", cell="cntinv")
+    check(d.get("clean") is True, f"and clean {'' if d.get('clean') else [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
+
+    print("[6] SkyWater 130, by its kit's numbers alone")
+    platform = Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none") / "platforms/sky130hd"
+    if (platform / "drc/sky130hd.lydrc").exists():
+        skywater(m, work, platform)
+    else:
+        print("  (left out: no sky130hd platform)")
+
     print(f"\nPASSED: {m3_gate.G_PASS} of {m3_gate.G_PASS + len(m3_gate.G_FAIL)}")
     return 1 if m3_gate.G_FAIL else 0
+
+
+# Parallel tubes under one gate, a contact pad at each end; "tubes" and "l" are its schematic's
+CNFET = '''
+import json, sys
+asked = json.loads(sys.argv[1])
+n, l = int(asked["si"]["tubes"]), asked["si"]["l"] * 1e6
+if n < 1:
+    sys.exit("one tube at least")
+across = 1.8 * n - 0.8                              # tubes 1 um wide, 0.8 apart (T.w, T.s)
+shapes, x = [], round(l + 4, 2)                     # from one pad's far edge to the other's
+for k in range(n):
+    y = round(1.8 * k, 2)
+    shapes.append({"layer": "Tube", "rect": [0, y, x, round(y + 1, 2)]})
+left, right = [0, 0, 1.5, max(1, round(across, 2))], [round(x - 1.5, 2), 0, x, max(1, round(across, 2))]
+gate = [2, -0.4, round(2 + l, 2), round(across + 2.4, 2)]
+bar = [2, round(across + 1.4, 2), round(2 + l, 2), round(across + 2.4, 2)]
+shapes += [{"layer": "Gate", "rect": gate}] + [{"layer": "Metal1", "rect": r} for r in (left, right, bar)]
+print(json.dumps({"shapes": shapes, "terminals": {"S": [{"metal": "Metal1", "rect": left}], "D": [{"metal": "Metal1", "rect": right}], "G": [{"metal": "Metal1", "rect": bar}]}}))
+'''
+
+
+def device_cell(m, library, name, params, pins):
+    """A device as a schematic places it: its pins, its parameters, its line in a netlist"""
+    m("cell_create", library=library, cell=name)
+    m("view_create", library=library, cell=name, view="symbol", type="symbol")
+    for pin, (x, y) in zip(pins, ((0, 100), (-100, 0), (0, -100), (100, 0))):
+        m("pin_add", library=library, cell=name, view="symbol", name=pin, direction="inputOutput", x=x, y=y)
+    m("cell_prop_set", library=library, cell=name, key="params", value=params)
+    m("cell_prop_set", library=library, cell=name, key="spice", value={"prefix": "X", "template": " ".join(f"[|{p}]" for p in pins) + f" {name} " + " ".join(f"{p}=[@{p}]" for p in params)})
+
+
+def skywater(m, work, platform):
+    lib(m, "sky")
+    m("layout_tech_set", library="sky", tech="sky130")
+    made = []
+    for kind in ("nmos", "pmos", "sky130_fd_pr__pfet_01v8_hvt"):
+        for wf, l, ng in ((420, 150, 1), (1000, 150, 1), (420, 150, 3), (5000, 500, 4), (3000, 150, 16), (1000, 4000, 1)):
+            made.append(m("layout_pcell_mos", library="sky", type=kind, w=wf * ng, l=l, ng=ng))
+    for kind in ("nmos", "pmos"):
+        made += [m("layout_pcell_pair", library="sky", type=kind, w=40000, l=500, ng=8, rows=rows) for rows in (1, 2)]
+        made.append(m("layout_pcell_mirror", library="sky", type=kind, finger_w=1000, l=500, ng=[2, 4]))
+    made += [m("layout_pcell_tap", library="sky", type=kind) for kind in ("ptap", "ntap")] + [m("layout_pcell_cap", library="sky", w=w, l=w) for w in (2000, 20000)]
+    m("cell_create", library="sky", cell="all")
+    m("view_create", library="sky", cell="all", view="layout", type="layout")
+    x, ringed = 0, []
+
+    def beside(cell):
+        nonlocal x
+        b = m("layout_info", library="sky", cell=cell, view="layout")["box"]
+        x0, x1 = (b[0], b[2]) if isinstance(b, list) else (b["x0"], b["x1"])
+        at = m("layout_instance_add", library="sky", cell="all", master=cell, at=[round(x - x0 * 1000) // 5 * 5, 0])
+        x += round((x1 - x0) * 1000) + 6000
+        return at
+    for cell in made:
+        at = beside(cell)
+        if cell in made[1:12:6]:
+            ringed.append(at)
+    for at, kind in zip(ringed, ("ptap", "ntap")):
+        m("layout_guard_ring", library="sky", cell="all", type=kind, instances=[at])
+    for kind in ("nfet_01v8", "pfet_01v8_hvt"):
+        device_cell(m, "sky", "sky130_fd_pr__" + kind, {"w": "1u", "l": "0.15u", "ng": "1", "m": "1"}, ("D", "G", "S", "B"))
+    cdl, text, cells = (platform / "cdl/sky130hd.cdl").read_text().replace("\n+", " "), "", ["inv_1", "nand2_1", "a21oi_1", "xor2_1", "mux2_1", "o221a_1"]
+    um = lambda v: f"{float(v[:-1]) / 1e6 if v.endswith('u') else float(v):g}u"  # noqa: E731  (1.0, or 1000000u)
+    for cell in cells:
+        ports, body = re.search(rf"(?ms)^\.SUBCKT sky130_fd_sc_hd__{cell} (.*?)\n(.*?)^\.ENDS", cdl).groups()
+        text += f".subckt {cell} {ports}\n"
+        for f in (line.split() for line in body.splitlines() if line.startswith("M")):
+            p = dict(x.split("=") for x in f[6:] if "=" in x)
+            text += f"{' '.join(f[:5])} sky130_fd_pr__{f[5]} w={um(p['w'])} l={um(p['l'])}\n"
+        text += ".ends\n"
+    (work / "sky.sp").write_text(text)
+    m("netlist_import", file=str(work / "sky.sp"), library="sky")
+    joined = []
+    for cell in cells:
+        m("layout_generate", library="sky", cell=cell)
+        joined.append(m("layout_route", library="sky", cell=cell)["clean"])
+        beside(cell)
+    check(all(joined), f"{len(cells)} of its cells, from its own netlists, laid out and routed on li1 and up")
+    d = m("verify_drc", library="sky", cell="all")
+    check(d.get("clean") is True, f"those, and {len(made)} devices of every kind and two guard rings: clean under SkyWater's deck "
+          f"{'' if d.get('clean') else d.get('error') or [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
 
 
 def lib(m, name):

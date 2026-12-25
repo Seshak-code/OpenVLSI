@@ -38,11 +38,12 @@ QJsonObject checked(const kit::Kit& k) {
         problems.push_back(k.error);
     } else {
         const kit::Reader r(k.json, "", &problems);
-        r.known({"name", "extends", "title", "about", "layout", "checks", "digital"});
+        r.known({"name", "extends", "title", "about", "layout", "devices", "checks", "digital"});
         if (const std::string own = r.text("name", k.name); own != k.name && !k.own.value("name").isUndefined()) r.problem("name", "is " + own + ", and its folder is " + k.name + ": they are the same");
         const flow::Platform p = flow::platformFrom(k, &problems);
         if (k.json.contains("layout")) {
             const layout::Tech t = layout::techOf(k, &problems);
+            if (t.devices.empty()) without("devices", "no transistor, resistor or capacitor is drawn for you: cells are drawn by hand, or by a script of your own");
             if (t.metals.empty()) without("layout.metals", "nothing can be wired: no vias, pins or routing");
             for (const auto& other : kit::all())
                 if (other->name != k.name && other->error.empty() && other->json.contains("layout") && other->json.value("layout").toObject().value("process").toString(q(other->name)) == q(t.name))

@@ -1586,6 +1586,24 @@ How much of a generated layout is wired: per net its terminals, separately wired
 | `library` | string | yes | library name |
 | `view` | string |  | the layout view (default "layout") |
 
+### `layout_device`
+
+Generates the master of any device of the process's kit, by a recipe or by the kit's own script (once per set of parameters), and returns its cell's name.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `device` | string | yes | its name (layout_devices) |
+| `library` | string | yes | library name |
+| `params` | object | yes | its parameters as a schematic gives them: {"w": "1u", "l": "0.13u", "ng": "2"} |
+
+### `layout_devices`
+
+The devices a library's process can draw, from its kit: each one's name, how it is made (transistor, resistor, capacitor, or a script of the kit's own), n or p, and its least width and length in microns.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `library` | string | yes | library name |
+
 ### `layout_export_gds`
 
 Writes a layout view and everything it places to a GDSII file; returns the structures written.
@@ -1625,7 +1643,7 @@ Draws a guard ring around shapes and instances of a layout view: a closed ring o
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `cell` | string | yes | cell name |
-| `gap` | number |  | from what it encloses to the ring's Activ, database units (default 360: the implants' spacing) |
+| `gap` | number |  | from what it encloses to the ring's active, database units (default: the process's, 360 in SG13G2) |
 | `instances` | array |  | object ids (layout_objects_get) |
 | `library` | string | yes | library name |
 | `net` | string |  | the net it is tied to, as vss |
@@ -1749,12 +1767,13 @@ Places a pad ring of sg13g2_io's cells in a layout: a corner at each corner of t
 
 ### `layout_pcell_cap`
 
-Generates a MIM capacitor master (cap_cmim) from the process's rules (once per size) and returns its cell's name: the MIM w by l, Metal5 under it as MINUS, TopMetal1 over it as PLUS.
+Generates a plate capacitor master from the process's rules (once per size) and returns its cell's name: the plate w by l, the metal under it as MINUS, the one over it as PLUS (SG13G2's cap_cmim: Metal5 and TopMetal1).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `l` | number | yes | length, database units |
 | `library` | string | yes | library name |
+| `type` | string |  | which, by its name in the process's kit (default its first) |
 | `w` | number | yes | width, database units |
 
 ### `layout_pcell_mirror`
@@ -1767,7 +1786,7 @@ Generates the master of a current mirror (once per size) and returns its cell's 
 | `l` | number | yes | gate length, database units |
 | `library` | string | yes | library name |
 | `ng` | array | yes | each one's fingers, even, as [2, 4] for 1 : 2; at most one may have half as many that are odd |
-| `type` | string | yes | their kind |
+| `type` | string | yes | nmos or pmos, the process's first of each, or a transistor by its name in the process's kit (layout_devices) |
 
 ### `layout_pcell_mos`
 
@@ -1778,7 +1797,7 @@ Generates a transistor master from the process's rules (once per size) and retur
 | `l` | number | yes | gate length, database units |
 | `library` | string | yes | library name |
 | `ng` | integer |  | fingers |
-| `type` | string | yes | nmos or pmos |
+| `type` | string | yes | nmos or pmos, the process's first of each, or a transistor by its name in the process's kit (layout_devices) |
 | `w` | number | yes | total width, database units |
 
 ### `layout_pcell_pair`
@@ -1791,23 +1810,23 @@ Generates the master of a matched pair (once per size) and returns its cell's na
 | `library` | string | yes | library name |
 | `ng` | integer | yes | each one's fingers: 4, 8, ... |
 | `rows` | integer |  | 1 (default), or 2: B A A B below, so that a gradient up the page cancels too (ng 4, crossed over, or 8, 16, ...) |
-| `type` | string | yes | both transistors' kind |
+| `type` | string | yes | nmos or pmos, the process's first of each, or a transistor by its name in the process's kit (layout_devices) |
 | `w` | number | yes | each one's total width, database units |
 
 ### `layout_pcell_res`
 
-Generates a poly resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on Metal1 at its ends.
+Generates a resistor master from the process's rules (once per size) and returns its cell's name: one straight strip, with PLUS and MINUS on the first metal at its ends.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `l` | number | yes | length along it, database units |
 | `library` | string | yes | library name |
-| `type` | string | yes | rsil, rppd or rhigh |
+| `type` | string | yes | which, by its name in the process's kit: rsil, rppd or rhigh in SG13G2 (layout_devices) |
 | `w` | number | yes | width across the current, database units |
 
 ### `layout_pcell_tap`
 
-Generates a body tie master (ptap in pSD, ntap in NWell) and returns its cell's name.
+Generates a body tie master (ptap of the substrate, ntap of the well) and returns its cell's name.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
