@@ -9,6 +9,7 @@ with a GPU, against the pixels on screen. Everything is located through ui_locat
 for Accessibility permission for the terminal; without it this reports that and exits 3. A real window and GPU, so the pixels are checked too.
 """
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -402,6 +403,43 @@ def run(ov, hands, gpu, work):
     check("cell c" in log and "cell from_tcl" in log, f"a typed Python block runs against the app: {log[-120:]!r}")
     for title in ("Python", "Tcl"):
         hands.press("tab_close", text=title)
+
+    print("Jobs", flush=True)
+    # a job of another process (this one), as a script's or an agent's is: its directory, its record, its growing log
+    job = os.path.join(work, "testing", "watched", "run.1")
+    os.makedirs(job)
+    def record(**more):
+        with open(job + ".tmp", "w") as f:
+            json.dump({"run": "watched/run.1", "name": "watched", "kind": "testbench", "state": "running", "pid": os.getpid(), "started": time.time(), **more}, f)
+        os.replace(job + ".tmp", os.path.join(job, "run.json"))
+    def until(what):
+        for _ in range(100):
+            if what():
+                return True
+            time.sleep(0.1)
+        return False
+    field = lambda name: ov.ui_locate(kind="field", text=name).get("text", "")
+    hands.menu("Tools", "Jobs")
+    log = open(os.path.join(job, "sim.log"), "w")
+    print("compiling", file=log, flush=True)
+    record()
+    def there():
+        try:
+            return hands.at("tree_item", text="Test")
+        except openvlsi.OpenVlsiError:
+            return None
+    check(until(there), "a job another process started appears in Jobs by itself")
+    hands.press("tree_item", text="Test")
+    check(until(lambda: "compiling" in field("Job log")), f"chosen, it shows what it has printed: {field('Job log')!r}")
+    print("vector 63 passed", file=log, flush=True)
+    check(until(lambda: "vector 63 passed" in field("Job log")) and field("Job log").count("compiling") == 1, f"and what it prints next, as it comes: {field('Job log')!r}")
+    record(state="done", passed=True, finished=time.time() + 5)
+    listed = lambda: [j for j in ov.jobs_list() if j["job"] == "testing/watched/run.1"][0]
+    check(until(lambda: listed().get("result") == "passed"), f"its end is in the list: {listed()}")
+    hands.press("tab", text="Commands")
+    check(until(lambda: "Test watched (testing/watched/run.1) passed" in field("Command log")), f"and in the command log: {field('Command log')[-160:]!r}")
+    log.close()
+    ov.ui_console(visible=False)
 
 
 def main():

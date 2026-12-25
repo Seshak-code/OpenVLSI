@@ -1,5 +1,15 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-24 — a Jobs tab with live logs, on `rebuild/jobs` (off main; #68, characterization, still open)**
+
+- **Owner (2026-12-24):** background runs must be visible in the app, as Cadence's CIW shows them.
+- **Done:** `jobs_list` and `job_log {job, from}` (`cmd/job_commands.cpp`) read every run's own record and log, so runs of other processes are there
+  too; the panel below has Commands and Jobs (`app/jobs_panel`, `ui_jobs`, Tools > Jobs, Shift+Cmd+J); the command log says when a job starts and ends.
+  DRC and LVS write deck.log as they print (it came whole at the end), and their records carry a pid, so a dead one reads interrupted.
+- **Next, once #68 is merged:** `lib_characterize` keeps a `run.json` and `characterize.log` (jobs_list already looks for them); then scan flip-flops.
+
+---
+
 **Last session: Claude Code (dev), 2026-11-21 — Liberate on TreeSPICE, on `rebuild/liberate` (after #66, merged)**
 
 - **Done:** `lib_characterize` (`cmd/char_commands.cpp`; Tools > Characterize Cell…): a combinational cell's function from a DC truth table,
