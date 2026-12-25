@@ -311,6 +311,20 @@ int main() {
         check(call("flow_list", {{"design", "other"}}).value.toArray().isEmpty() && call("flow_list", {{"design", "d"}}).value.toArray().size() == 4, "flow_list by design");
     }
 
+    // ── a floorplan by hand: what is refused before a run is made ──
+    {
+        const auto refused = [&](const QJsonObject& more, const char* why) {
+            QJsonObject a = good;
+            for (auto it = more.begin(); it != more.end(); ++it) a[it.key()] = it.value();
+            const cmd::Result r = call("flow_run", a);
+            return !r.ok && r.error.contains(why);
+        };
+        const auto macro = [](const QJsonObject& m) { return QJsonObject{{"macros", QJsonArray{m}}}; };
+        check(refused(macro({{"instance", "ram"}, {"x_um", 1}}), "x_um and y_um") && refused(macro({{"instance", "ram} ; exec x"}, {"x_um", 1}, {"y_um", 1}}), "a macro's place") && refused(macro({{"instance", "ram"}, {"x_um", 1}, {"y_um", 1}, {"orient", "R90"}}), "a macro's place") &&
+                  refused(macro({{"instance", "ram"}, {"x_um", -1}, {"y_um", 1}}), "a macro's place") && refused({{"die_um", QJsonArray{100}}}, "a width and a height") && refused({{"die_um", QJsonArray{30, 100}}}, "wider and higher"),
+              "a macro without a place, with a name that is Tcl, on its side or off the die, and a die smaller than its margins, are refused");
+    }
+
     // ── choosing what to build: made-up designs of four settings with eight values each, their three costs smooth and pulling apart, a third of the points not passing ──
     {
         std::vector<std::vector<double>> space;

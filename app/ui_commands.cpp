@@ -76,7 +76,7 @@ QString apiReference(Session& session) {
         {"editor_", "Editors (*app*)"}, {"netlist", "Simulation"}, {"simulate", "Simulation"}, {"results_", "Simulation"}, {"wave_", "Simulation"}, {"waveform_", "Waveform viewer (*app*)"},
         {"ade_view_", "ADE Explorer (*app*)"}, {"ade_", "ADE"}, {"verifier_view_", "ADE Verifier's window (*app*)"}, {"verifier_", "ADE Verifier"}, {"pdk_", "PDKs"},
         {"layout_view_", "Layout viewer (*app*)"}, {"layout_", "Layout"}, {"flow_view", "Implement (*app*)"}, {"flow_open_", "Implement (*app*)"}, {"flow_explore_view", "Implement (*app*)"}, {"flow_", "Implement"},
-        {"dft_view", "Test (*app*)"}, {"dft_", "Manufacturing test"}, {"formal_view", "Verify (*app*)"}, {"formal_", "Formal verification"}, {"lib_", "Characterization"}, {"job", "Jobs"}, {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"coverage_view", "Test (*app*)"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
+        {"dft_view", "Test (*app*)"}, {"dft_", "Manufacturing test"}, {"formal_view", "Verify (*app*)"}, {"formal_", "Formal verification"}, {"lib_", "Characterization"}, {"job", "Jobs"}, {"verify_view", "Verify (*app*)"}, {"verify_", "Verify"}, {"coverage_view", "Test (*app*)"}, {"floorplan_view", "Implement (*app*)"}, {"test_view", "Test (*app*)"}, {"test_", "Test"}, {"", "Other"}};
     std::map<QString, std::vector<const cmd::Command*>> grouped;
     std::vector<QString> order;
     for (const auto& [name, c] : byName) {

@@ -363,6 +363,17 @@ RtlFlowConfig configOf(const fs::path& root, const QJsonObject& a, const RtlFlow
     cfg.scanChains = a["scan_chains"].toInt();
     cfg.clockGating = a["clock_gating"].toBool();
     cfg.block = a["block"].toBool();
+    for (const auto& v : a["macros"].toArray()) {
+        const QJsonObject m = v.toObject();
+        if (!m["x_um"].isDouble() || !m["y_um"].isDouble()) throw std::invalid_argument("a macro's place needs instance, x_um and y_um");
+        cfg.macros.push_back({s(m, "instance"), m["x_um"].toDouble(), m["y_um"].toDouble(), m.contains("orient") ? s(m, "orient") : "R0"});
+    }
+    if (const QJsonArray die = a["die_um"].toArray(); !die.isEmpty()) {
+        if (die.size() != 2) throw std::invalid_argument("die_um is a width and a height");
+        cfg.dieWidth = die[0].toDouble(), cfg.dieHeight = die[1].toDouble();
+        cfg.settings.erase("DIE_AREA"), cfg.settings.erase("CORE_AREA");  // a run's own, changed by hand
+    }
+    if (a.contains("core_margin_um")) cfg.coreMargin = a["core_margin_um"].toDouble();
     for (const auto& v : a["blocks"].toArray()) {
         static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
         const std::string run = v.toString().toStdString();
@@ -400,7 +411,7 @@ Run newRun(const fs::path& root, const QJsonObject& a, RtlFlowConfig cfg) {
     for (const auto& v : cfg.verilog) verilog.append(q(v));
     const QJsonObject rec{{"run", q(cfg.design + "/run." + std::to_string(n))}, {"design", q(cfg.design)}, {"top", q(cfg.top)},
                           {"platform", q(cfg.platform)}, {"verilog", verilog}, {"clock_period_ns", cfg.clockPeriodNs},
-                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
+                          {"clock_port", q(cfg.clockPort)}, {"core_utilization", cfg.coreUtilization}, {"settings", a["settings"].toObject()}, {"scan_chains", cfg.scanChains}, {"clock_gating", cfg.clockGating}, {"macros", a["macros"].toArray()}, {"die_um", a["die_um"].toArray()}, {"core_margin_um", cfg.coreMargin}, {"block", cfg.block}, {"blocks", a["blocks"].toArray()}, {"dir", q(dir.string())},
                           {"state", "running"}, {"stage", QJsonValue(QJsonValue::Null)}, {"stages", stages},
                           {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
     if (!writeRecord(dir, rec)) throw std::runtime_error("cannot write the run's record in " + dir.string());
@@ -683,6 +694,10 @@ void addFlowCommands(Registry& r) {
                   {{"clock_port", param("string", "the clock's port (default clk)")},
                    {"core_utilization", param("number", "percent of the core the cells fill, within (0, 100) (default 40)")},
                    {"scan_chains", param("integer", "above 0: scan registers in this many chains, for manufacturing test (dft_patterns)")},
+                   {"die_um", QJsonObject{{"type", "array"}, {"description", "the die's width and height, in place of core_utilization"}, {"items", QJsonObject{{"type", "number"}}}}},
+                   {"core_margin_um", param("number", "with die_um: from the die's edge to the cells' rows (default 20)")},
+                   {"macros", QJsonObject{{"type", "array"}, {"description", "[{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others"},
+                                          {"items", QJsonObject{{"type", "object"}}}}},
                    {"clock_gating", param("boolean", "true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes")},
                    {"block", param("boolean", "true: a block for other runs to place (their blocks): its wires, grid and fill leave the top metals to the chip, and its outline and its timing at every corner are kept")},
                    {"blocks", QJsonObject{{"type", "array"}, {"description", "finished, clean runs built as blocks, <design>/run.N: each is placed whole wherever the Verilog has an instance of its top module"}, {"items", QJsonObject{{"type", "string"}}}}},
@@ -698,6 +713,63 @@ void addFlowCommands(Registry& r) {
                }
                jobs(c).start(run.dir.string(), [run, tools](const std::atomic<bool>& cancel) { execute(run.dir, run.rec, run.cfg, tools, &cancel); });
                return QJsonValue(shown(run.rec));
+           },
+           true});
+    r.add({"flow_floorplan", "A run's floorplan: its die and core in um, each macro's instance, cell, place, size and pins (each over the macro's width and height, 0 to 1, as it is unturned), and the area its standard cells take. Change it and give it to flow_run (die_um, macros).",
+           object({{"run", param("string", "an implementation run past its floorplan: <design>/run.N")}}),
+           [](Context& c, const QJsonObject& a) {
+               static const QRegularExpression name("^[A-Za-z0-9_]+/run\\.[0-9]+$");
+               const fs::path dir = root(c) / s(a, "run");
+               if (!name.match(a["run"].toString()).hasMatch() || !fs::is_directory(dir)) throw std::invalid_argument("no implementation run '" + s(a, "run") + "'");
+               const QJsonObject rec = readRecord(dir);
+               const fs::path db = fs::absolute(dir) / "results" / s(rec, "platform") / s(rec, "design") / "base" / "2_floorplan.odb";
+               if (!fs::exists(db)) throw std::runtime_error("this run has no floorplan yet");
+               const RtlFlowTools tools = RtlFlowTools::detect();
+               if (tools.openroad.empty()) throw std::runtime_error("OpenROAD is needed");
+               const fs::path script = fs::temp_directory_path() / ("openvlsi-floorplan-" + std::to_string(QCoreApplication::applicationPid()) + ".tcl");
+               std::ofstream(script) << "read_db {" << db.string() << "}\n" << R"TCL(set b [ord::get_db_block]
+set u [expr { double([$b getDbUnitsPerMicron]) }]
+proc box { what r } { global u; puts "$what\t[expr { [$r xMin] / $u }]\t[expr { [$r yMin] / $u }]\t[expr { [$r xMax] / $u }]\t[expr { [$r yMax] / $u }]" }
+box die [$b getDieArea]
+box core [$b getCoreArea]
+# where a macro's signals go in and out, over its width and height as it is drawn unturned
+proc macro_pins { m } {
+  set pins {}
+  foreach t [$m getMTerms] {
+    if { [$t getSigType] eq "POWER" || [$t getSigType] eq "GROUND" } { continue }
+    set r [$t getBBox]
+    lappend pins [format "%.4f,%.4f" [expr { ([$r xMin] + [$r xMax]) / 2.0 / [$m getWidth] }] [expr { ([$r yMin] + [$r yMax]) / 2.0 / [$m getHeight] }]]
+  }
+  puts "pins\t[join $pins { }]"
+}
+set cells 0
+foreach i [$b getInsts] {
+  set m [$i getMaster]
+  if { [$m isBlock] } { macro_pins $m; box "macro\t[string map {"\\" ""} [$i getName]]\t[$m getName]\t[$i getOrient]" [$i getBBox] } elseif { [$m isCore] } { set cells [expr { $cells + [$m getWidth] / $u * [$m getHeight] / $u }] }
+}
+puts "cells\t$cells"
+)TCL";
+               acutesim::orchestration::Subprocess p(tools.openroad, {"-no_init", "-no_splash", "-exit", script.string()});
+               p.setTimeout(std::chrono::seconds(60));
+               const auto r = p.run();
+               std::error_code ignored;
+               fs::remove(script, ignored);
+               const auto box = [](const QStringList& v, int at) { return QJsonArray{v[at].toDouble(), v[at + 1].toDouble(), v[at + 2].toDouble(), v[at + 3].toDouble()}; };
+               QJsonObject out{{"run", a["run"]}};
+               QJsonArray macros, pins;
+               for (const QString& line : q(r.stdout_output).split('\n')) {
+                   const QStringList v = line.split('\t');
+                   if (v.size() == 5 && (v[0] == "die" || v[0] == "core")) out[v[0] + "_um"] = box(v, 1);
+                   if (v.size() == 2 && v[0] == "pins") {
+                       pins = {};
+                       for (const QString& at : v[1].split(' ', Qt::SkipEmptyParts)) pins.append(QJsonArray{at.section(',', 0, 0).toDouble(), at.section(',', 1).toDouble()});
+                   }
+                   if (v.size() == 8 && v[0] == "macro") macros.append(QJsonObject{{"pins", pins}, {"instance", v[1]}, {"cell", v[2]}, {"orient", v[3]}, {"x_um", v[4].toDouble()}, {"y_um", v[5].toDouble()}, {"width_um", v[6].toDouble() - v[4].toDouble()}, {"height_um", v[7].toDouble() - v[5].toDouble()}});
+                   if (v.size() == 2 && v[0] == "cells") out["cell_area_um2"] = v[1].toDouble();
+               }
+               if (r.exit_code != 0 || !out.contains("die_um") || !out.contains("cell_area_um2")) throw std::runtime_error("OpenROAD does not read the floorplan: " + (r.stdout_output + r.stderr_output).substr(0, 300));
+               out["macros"] = macros;
+               return QJsonValue(out);
            },
            true});
     r.add({"flow_eco", "Changes a finished run's layout a little (an engineering change order), as a new run: cells swapped for others with the same pins, buffers put in, an input moved to another net, or timing "

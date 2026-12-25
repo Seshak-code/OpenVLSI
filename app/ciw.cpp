@@ -6,6 +6,7 @@
 #include "app/formal_view.h"
 #include "app/implement.h"
 #include "app/coverage_view.h"
+#include "app/floorplan_view.h"
 #include "app/palette.h"
 #include "app/patterns_view.h"
 #include "app/layout_viewer.h"
@@ -173,6 +174,39 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                          },
                          true});
 
+    const QJsonObject kFloorRun = cmd::param("string", "an implementation run: <design>/run.N");
+    session_.addCommand({"floorplan_view", "Opens a run's floorplan as a tab, to change and build again: macros to drag, the die to size (the GUI's command). Returns it, as flow_floorplan does.",
+                         cmd::object({{"run", kFloorRun}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const QString run = a["run"].toString();
+                             const cmd::Result known = session_.call("flow_floorplan", {{"run", run}});
+                             if (!known.ok) throw std::runtime_error(known.error.toStdString());
+                             auto& view = floorplanViews_[run];
+                             if (!view) view = new FloorplanView(session_, run, this);
+                             present(view);
+                             return QJsonValue(view->plan());
+                         },
+                         true});
+    session_.addCommand({"floorplan_view_change", "Moves or turns a macro in an open floorplan tab, or sizes its die, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.",
+                         cmd::object({{"run", kFloorRun}}, {{"instance", cmd::param("string", "a macro's instance")}, {"x_um", cmd::param("number", "its lower left corner")}, {"y_um", cmd::param("number", "its lower left corner")},
+                                                            {"orient", cmd::param("string", "R0, R180, MX or MY")}, {"die_um", QJsonObject{{"type", "array"}, {"description", "width and height"}, {"items", QJsonObject{{"type", "number"}}}}}}),
+                         [this](cmd::Context&, const QJsonObject& a) {
+                             const auto it = floorplanViews_.find(a["run"].toString());
+                             if (it == floorplanViews_.end() || !it->second) throw std::runtime_error("no floorplan tab is open for " + a["run"].toString().toStdString() + " (floorplan_view)");
+                             FloorplanView& v = *it->second;
+                             if (const QJsonArray die = a["die_um"].toArray(); die.size() == 2) v.setDie(die[0].toDouble(), die[1].toDouble());
+                             if (a.contains("instance")) {
+                                 QJsonObject now;
+                                 for (const auto& m : v.plan()["macros"].toArray()) if (m.toObject()["instance"] == a["instance"]) now = m.toObject();
+                                 if (now.isEmpty()) throw std::runtime_error("the floorplan has no macro " + a["instance"].toString().toStdString());
+                                 v.move(a["instance"].toString(), a["x_um"].toDouble(now["x_um"].toDouble()), a["y_um"].toDouble(now["y_um"].toDouble()), a["orient"].toString());
+                             }
+                             QJsonObject out = v.plan();
+                             out["problem"] = v.problem();
+                             return QJsonValue(out);
+                         },
+                         true});
+
     // A design has one coverage tab, whichever of its tests is asked for
     const QJsonObject kRuns{{"type", "array"}, {"description", "test runs of one design that counted coverage, each <name>/run.N"}, {"items", QJsonObject{{"type", "string"}}}};
     const auto coverageOf = [this](const QJsonArray& runs) -> QPointer<CoverageView>& {
@@ -242,6 +276,10 @@ Ciw::Ciw(Session& session, QWidget* parent) : QMainWindow(parent), session_(sess
                                      const cmd::Result p = session_.call("dft_patterns", {{"run", r}, {"faults", faults}, {"wait", false}});
                                      if (p.ok) session_.call("dft_view", {{"run", p.value.toObject()["run"]}});
                                      else note(p.error, true);
+                                 });
+                                 connect(view, &FlowRunView::floorplanRequested, this, [this](const QString& r) {
+                                     const cmd::Result f = session_.call("floorplan_view", {{"run", r}});
+                                     if (!f.ok) note(f.error, true);
                                  });
                                  connect(view, &FlowRunView::ecoRequested, this, [this](const QString& r) { changeLayout(r, {}); });
                                  connect(view, &FlowRunView::equivalenceRequested, this, [this](const QString& r) {

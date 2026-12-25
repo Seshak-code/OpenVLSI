@@ -230,6 +230,9 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     top->addWidget(lvs_);
     top->addWidget(equivalence_);
     top->addWidget(patterns_);
+    floorplan_ = new QPushButton("Floorplan", central);
+    floorplan_->setToolTip("The die and where its memories stand: move them, size it, and build again");
+    top->addWidget(floorplan_);
     top->addWidget(eco_);
     top->addWidget(timing_);
     top->addWidget(power_);
@@ -275,6 +278,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
     kinds->addAction("For stuck nets", this, [this] { emit patternsRequested(run_, "stuck"); })->setProperty("api", "dft_patterns");
     kinds->addAction("For slow nets, at the run's clock", this, [this] { emit patternsRequested(run_, "transition"); })->setProperty("api", "dft_patterns");
     patterns_->setMenu(kinds);
+    connect(floorplan_, &QPushButton::clicked, this, [this] { emit floorplanRequested(run_); });
     connect(eco_, &QPushButton::clicked, this, [this] { emit ecoRequested(run_); });
     connect(equivalence_, &QPushButton::clicked, this, [this] { emit equivalenceRequested(run_); });
     connect(timing_, &QPushButton::clicked, this, [this] { emit signoffRequested(run_, true); });
@@ -286,7 +290,7 @@ FlowRunView::FlowRunView(Session& session, const QString& run, QWidget* parent)
         reasons_->setText(QString("Made %1/%2: %3 pins, %4 standard cells. Place it from the library like any cell.").arg(o["library"].toString(), o["cell"].toString()).arg(o["pins"].toArray().size()).arg(o["standard_cells"].toDouble()));
         session_.call("editor_open", {{"library", o["library"]}, {"cell", o["cell"]}, {"view", "layout"}});
     });
-    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Change…", "flow_eco"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
+    bindActions(this, {{"Stop", "flow_stop"}, {"Open layout", "flow_open_layout"}, {"Show DRC markers", "layout_view_markers"}, {"Show LVS and ERC findings", "layout_view_markers"}, {"Floorplan", "floorplan_view"}, {"Change…", "flow_eco"}, {"Timing", "timing_view"}, {"Check Equivalence", "formal_equivalence"}, {"Test Patterns", "dft_patterns"}, {"IR drop", "power_view"}, {"Make Block", "flow_make_macro"}});
 
     poll_ = new QTimer(this);
     poll_->setInterval(1000);

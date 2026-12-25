@@ -458,6 +458,14 @@ std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& too
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
         if (!std::regex_match(value, settingValue)) return "the value of flow setting " + key + " has a character make would read";
     }
+    {
+        static const std::set<std::string> orients = {"R0", "R180", "MX", "MY"};  // R90 and the like would turn a memory's wires against the layers'
+        for (const auto& m : cfg.macros)
+            if (m.instance.empty() || m.instance.find_first_of("{}\\ \t\r\n;\"") != std::string::npos || !orients.count(m.orient) || !(m.x >= 0 && m.y >= 0)) return "a macro's place is its instance, x and y in um from 0, and R0, R180, MX or MY: '" + m.instance + "'";
+        const bool sized = cfg.dieWidth != 0 || cfg.dieHeight != 0;
+        if (sized && !(cfg.dieWidth > 2 * cfg.coreMargin && cfg.dieHeight > 2 * cfg.coreMargin && cfg.coreMargin >= 0)) return "a die is wider and higher than twice the core's margin";
+        if (sized && (cfg.settings.count("DIE_AREA") || cfg.settings.count("CORE_AREA"))) return "the die's size is given twice: as DIE_AREA or CORE_AREA too";
+    }
     if (cfg.clockGating) {
         if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && p->clockGate.empty()) return "no clock gate is known on " + cfg.platform;
         if (const flow::Platform* p = flow::findPlatform(cfg.platform); p && cfg.scanChains && p->scanClockGate.empty()) return "no clock gate that a test can hold open is known on " + cfg.platform + ": clock gating or scan chains, not both";
@@ -822,7 +830,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
            << "\nexport PLATFORM = " << cfg.platform << "\nexport VERILOG_FILES =" << verilog
            << "\nexport SDC_FILE = " << sdc.string();
     // A floorplan of its own (DIE_AREA and CORE_AREA: a block sized to its macros) replaces the utilization: ORFS takes one or the other
-    if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA")) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
+    if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA") && !(cfg.dieWidth > 0)) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
     mkFile << "\nexport PLACE_DENSITY_LB_ADDON = 0.2\nexport TNS_END_PERCENT = 100\n";
     for (const auto& line : pdk.orfsConfig) mkFile << "export " << line << "\n";
     if (cfg.scanChains) {
@@ -872,6 +880,17 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     } catch (const std::exception& e) {
         return fail(std::string("RTL flow: ") + e.what());
     }
+    if (cfg.dieWidth > 0) {
+        std::ostringstream die, core;
+        die << "0 0 " << cfg.dieWidth << " " << cfg.dieHeight;
+        core << cfg.coreMargin << " " << cfg.coreMargin << " " << cfg.dieWidth - cfg.coreMargin << " " << cfg.dieHeight - cfg.coreMargin;
+        settings["DIE_AREA"] = die.str(), settings["CORE_AREA"] = core.str();
+    }
+    if (!cfg.macros.empty()) {
+        std::ofstream places(src / "macros.tcl");
+        for (const auto& m : cfg.macros) places << "place_macro -macro_name {" << m.instance << "} -location {" << m.x << " " << m.y << "} -orientation " << m.orient << "\n";
+        settings["MACRO_PLACEMENT_TCL"] = (src / "macros.tcl").string();
+    }
     if (cfg.clockGating) {  // worth its cell from about four registers on
         settings["INFER_CLKGATES"] = "1";
         const std::string& scan = pdk.scanClockGate;
@@ -892,12 +911,13 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
         if (const std::string e = startFrom(cfg.eco->from, work, fs::path(cfg.platform) / cfg.design / "base"); !e.empty()) return fail("RTL flow: " + e);
 
     const std::string threads = std::to_string(cfg.threads > 0 ? cfg.threads : std::max(1, (int)std::thread::hardware_concurrency() - 2));
-    std::string refused;  // why a change to a layout could not be made
+    std::string refused, complaint;  // why a change to a layout could not be made; the last thing a tool called an error
     // Runs one tool, streaming whole lines to the log (and ORFS's stages to `stage`)
     auto runTool = [&](const std::string& exe, const std::vector<std::string>& args, std::string* output = nullptr) {
         return run(tools, work, exe, args, cancel, res.error, output, [&](const std::string& line) {
             if (log) log(line, false);
             if (refused.empty() && line.rfind("The change cannot be made: ", 0) == 0) refused = line;
+            if (line.rfind("[ERROR ", 0) == 0) complaint = line;
             static const std::regex stageRe(R"(flow\.sh ([1-6])_(\S+))");
             std::smatch m;
             if (stage && std::regex_search(line, m, stageRe)) {
@@ -912,7 +932,7 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
     if (!runTool(tools.make, {"-C", tools.flowDir, "DESIGN_CONFIG=" + mk.string(), "WORK_HOME=" + work.string(),
                               "YOSYS_EXE=" + tools.yosys, "OPENROAD_EXE=" + tools.openroad, "KLAYOUT_CMD=" + tools.klayout,
                               "NUM_CORES=" + threads, "finish"}))
-        return fail(refused.empty() ? "RTL flow: " + res.error : refused);
+        return fail(!refused.empty() ? refused : "RTL flow: " + (complaint.empty() ? res.error : complaint));
 
     const fs::path tail = fs::path(cfg.platform) / cfg.design / "base";
     const fs::path results = work / "results" / tail, reports = work / "reports" / tail, logs = work / "logs" / tail;

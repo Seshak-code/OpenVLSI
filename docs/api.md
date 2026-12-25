@@ -1821,6 +1821,27 @@ Adds a via between a metal and the next one up at a point: its cuts and both met
 
 ## Implement (*app*)
 
+### `floorplan_view`
+
+Opens a run's floorplan as a tab, to change and build again: macros to drag, the die to size (the GUI's command). Returns it, as flow_floorplan does.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | an implementation run: <design>/run.N |
+
+### `floorplan_view_change`
+
+Moves or turns a macro in an open floorplan tab, or sizes its die, as the mouse and the fields do; returns the floorplan as it stands and what keeps it from being built.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `die_um` | array |  | width and height |
+| `instance` | string |  | a macro's instance |
+| `orient` | string |  | R0, R180, MX or MY |
+| `run` | string | yes | an implementation run: <design>/run.N |
+| `x_um` | number |  | its lower left corner |
+| `y_um` | number |  | its lower left corner |
+
 ### `flow_explore_view`
 
 Opens an exploration as a tab: its points on a chart and in a table (the GUI's command).
@@ -1920,6 +1941,14 @@ An exploration's points side by side: each one's values, run, state, and from it
 |---|---|---|---|
 | `explore` | string | yes | an exploration: <design>/explore.N |
 
+### `flow_floorplan`
+
+A run's floorplan: its die and core in um, each macro's instance, cell, place, size and pins (each over the macro's width and height, 0 to 1, as it is unturned), and the area its standard cells take. Change it and give it to flow_run (die_um, macros).
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `run` | string | yes | an implementation run past its floorplan: <design>/run.N |
+
 ### `flow_import_layout`
 
 Brings a run's final GDS into a library of its own (<design>_run<N>, in the run's directory) with the platform's layer colours; returns the library and the top cell. A run already imported returns the same.
@@ -1969,8 +1998,11 @@ Runs Verilog to GDS on a platform (ORFS, then its DRC and LVS decks) as a new ru
 | `clock_gating` | boolean |  | true: registers that share an enable, four or more, get a gated clock instead of a multiplexer each: less power, as their clock stands still while nothing changes |
 | `clock_period_ns` | number | yes | the clock's period in ns, on every platform |
 | `clock_port` | string |  | the clock's port (default clk) |
+| `core_margin_um` | number |  | with die_um: from the die's edge to the cells' rows (default 20) |
 | `core_utilization` | number |  | percent of the core the cells fill, within (0, 100) (default 40) |
 | `design` | string | yes | the run's design name: letters, digits, _ |
+| `die_um` | array |  | the die's width and height, in place of core_utilization |
+| `macros` | array |  | [{instance, x_um, y_um, orient}]: memories and blocks placed by hand, each by its lower left corner, orient R0, R180, MX or MY (flow_floorplan gives a run's); the flow places the others |
 | `platform` | string | yes | a platform of flow_platforms |
 | `scan_chains` | integer |  | above 0: scan registers in this many chains, for manufacturing test (dft_patterns) |
 | `settings` | object |  | more ORFS variables, as PLACE_DENSITY or CORE_ASPECT_RATIO: strings |

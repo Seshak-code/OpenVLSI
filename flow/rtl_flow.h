@@ -119,6 +119,9 @@ struct Eco {
     double setupMargin = 0, holdMargin = 0;
 };
 
+// Where a macro goes: its instance as the routed netlist names it, its lower left corner in um, and R0, R180, MX or MY
+struct MacroPlace { std::string instance; double x = 0, y = 0; std::string orient = "R0"; };
+
 struct RtlFlowConfig {
     std::string design = "design";   // ORFS nickname: the result folder name
     std::string top;                 // top module
@@ -133,6 +136,8 @@ struct RtlFlowConfig {
     bool clockGating = false;        // registers that share an enable get a gated clock instead of a multiplexer each
     int scanChains = 0;              // above 0: its registers become scan registers, in this many chains, for test patterns
     int threads = 0;                 // for its tools; 0: all but two of the machine's
+    std::vector<MacroPlace> macros;  // placed by hand; the flow places the others
+    double dieWidth = 0, dieHeight = 0, coreMargin = 20;  // um; 0: by the utilization
     std::optional<Eco> eco;          // changes to a finished run of the same design, not a run from the Verilog
     std::map<std::string, std::string> settings;  // more ORFS variables: PLACE_DENSITY, CORE_ASPECT_RATIO, ...
 };
