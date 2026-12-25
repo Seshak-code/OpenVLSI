@@ -679,7 +679,8 @@ void addFlowCommands(Registry& r) {
            [](Context&, const QJsonObject&) {
                const RtlFlowTools tools = RtlFlowTools::detect();
                QJsonArray out;
-               for (const auto& p : flow::platforms()) {
+               for (const flow::Platform* each : flow::platforms()) {
+                   const flow::Platform& p = *each;
                    QJsonArray missing;
                    for (const auto& [name, path] : tools.flowTools())
                        if (path.empty()) missing.append(q(name));

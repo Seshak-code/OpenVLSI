@@ -4,6 +4,7 @@
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "layout/gds.h"
+#include "layout/drc.h"
 #include "layout/field.h"
 #include "layout/tech.h"
 #include "oadb/oadb.h"
@@ -388,9 +389,8 @@ const flow::Platform& platformOf(const oadb::Library& l) {
     const auto tech = l.libraryProp("tech");
     if (!tech) throw std::invalid_argument("library " + l.name() + " has no process attached (layout_tech_set)");
     const std::string name = QJsonDocument::fromJson(QByteArray::fromStdString("[" + *tech + "]")).array()[0].toString().toStdString();
-    for (const auto& p : flow::platforms())
-        if (p.tech == name) return p;
-    throw std::invalid_argument("process " + name + " has no decks here");
+    if (const flow::Platform* p = flow::processPlatform(name)) return *p;
+    throw std::invalid_argument("no process kit has the process " + name + ", which library " + l.name() + " is attached to (kit_list)");
 }
 
 
@@ -1304,7 +1304,7 @@ end
 )";
 
 void addVerifyCommands(Registry& r) {
-    r.add({"verify_drc", "Runs the process's DRC deck over a layout view; returns the run with its violation count (verify_markers lists them). Density rules are off by default: "
+    r.add({"verify_drc", "Runs the process's DRC deck over a layout view, or, where its kit has none, a check made from the kit's own rules; returns the run with its violation count (verify_markers lists them). Density rules are off by default: "
                          "they judge a whole chip with its fill. Waits, or with wait false starts it in the background (poll verify_status).",
            object({{"library", kLib}, {"cell", kCell}}, {{"view", kView}, {"density", param("boolean", "apply the deck's density rules")},
                     {"recommended", param("boolean", "apply the deck's recommended rules (default true); IHP's own pad and bond pad cells break two of them")}, {"wait", param("boolean", "wait for it (default true)")}}),
@@ -1312,9 +1312,13 @@ void addVerifyCommands(Registry& r) {
                oadb::Library& l = c.workspace.library(s(a, "library"));
                const flow::Platform& pdk = platformOf(l);
                const RtlFlowTools tools = RtlFlowTools::detect();
-               if (tools.klayout.empty() || tools.flowDir.empty()) throw std::runtime_error("KLayout and the platform's decks are needed: " + tools.missing());
+               const bool own = pdk.drcDeck.empty();  // the kit has no deck: its rules make one
+               const layout::Tech* tech = layout::findTech(pdk.tech);
+               if (own && !tech) throw std::invalid_argument("the kit " + pdk.name + " has neither a DRC deck nor a layout whose rules could make one");
+               if (tools.klayout.empty() || (!own && tools.flowDir.empty() && !fs::exists(flow::platformFile(pdk, "", pdk.drcDeck)))) throw std::runtime_error("KLayout and the platform's decks are needed: " + tools.missing());
                std::string run;
                const fs::path dir = newRun(c, s(a, "library"), s(a, "cell"), "drc", &run);
+               if (own) std::ofstream(dir / "rules.drc") << layout::rulesDeck(*tech);
                exportGds(c.workspace, s(a, "library"), s(a, "cell"), viewOf(a), (dir / "layout.gds").string());
                QJsonObject rec{{"run", q(run)}, {"kind", "drc"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()},
                                {"density", a["density"].toBool(false)}, {"recommended", a["recommended"].toBool(true)}};
@@ -1325,7 +1329,7 @@ void addVerifyCommands(Registry& r) {
                for (const auto& d : pdk.drcDefines)
                    if (d.rfind("densityRules", 0) != 0) { args.push_back("-rd"); args.push_back(d); }
                args.push_back("-r");
-               args.push_back(flow::drcDeck(pdk, tools.flowDir, dir.string()));
+               args.push_back(own ? (dir / "rules.drc").string() : flow::drcDeck(pdk, tools.flowDir, dir.string()));
                const auto execute = [dir, rec, args, tools](const std::atomic<bool>* cancel) {
                    QJsonObject done = rec;
                    std::string why;

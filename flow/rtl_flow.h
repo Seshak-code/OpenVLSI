@@ -2,10 +2,12 @@
 // RTL -> GDS on a real PDK (Roadmap Phase 6): OpenROAD-flow-scripts (Yosys, OpenROAD) for
 // synthesis through routing and fill, then the platform's own KLayout decks for DRC and LVS.
 // The flow is ORFS's maintained, taped-out recipe; this file only writes the design config,
-// runs it and reads its reports into the result structs the commands show. Qt-free.
+// runs it and reads its reports into the result structs the commands show.
 #include "yosys_log_parser.h"        // SynthesisResult
 #include "openroad_report_parser.h"  // PnRResult
 #include "klayout_report_parser.h"   // DRCResult, LVSResult
+
+#include "kit/kit.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,11 +27,12 @@ struct SpiceCorner {
     double volts, celsius;
 };
 
-// What the flow needs of one ORFS platform. Files are relative to its directory (platforms/<name>), or to $HOME with ~/.
+// What the flow and the decks need of one process, from its kit (kit/kit.h, docs/kits.md). Files are the kit's own, else relative to ORFS's platform of its name
+// (platforms/<name>), or to $HOME with ~/.
 struct Platform {
     std::string name;
     std::string timeUnit;     // its Liberty's ("1ns"): SDC periods and ORFS's slacks are in it
-    double nsPerTimeUnit;
+    double nsPerTimeUnit = 1;
     std::string drcDeck;
     std::vector<std::string> drcDefines;  // -rd name=value the deck needs
     std::string lvsDeck;      // "": none, and noLvs says why (a run with no LVS is never clean)
@@ -40,10 +43,10 @@ struct Platform {
     std::string setRC;
     std::vector<std::string> orfsConfig;   // extra config.mk lines
     std::vector<std::string> cellVerilog;  // gate-level models, the patched file first (runFirmware)
-    bool gateSim;             // runFirmware's patching of cellVerilog has been checked on this platform
+    bool gateSim = false;             // runFirmware's patching of cellVerilog has been checked on this platform
     std::string layerProperties;  // KLayout .lyp: names and colours of its layers
     std::string tech;         // the layout process (layout/tech.h) a run's layout attaches; "" none
-    double supplyVolts;       // its core supply
+    double supplyVolts = 0;       // its core supply
     std::vector<std::string> cellGds;  // the standard cells' layouts, to stream any stage
     // Timing corners, slowest first: each a name and its Liberty files. `liberty` above is the one the flow closes timing at.
     std::vector<std::pair<std::string, std::vector<std::string>>> corners;
@@ -60,11 +63,15 @@ struct Platform {
     double cellCapacitance = 0, decapCapacitance = 0;
     double blockLeast = 0;                    // the narrowest block (um) the parent's grid is sure to cross with both supplies
     std::string clockGate;                    // its clock gate and its ports, as Yosys's clockgate takes them: cell enable:clock:gated; "" none known
+    bool digital = true;                     // false: a kit with no digital part, for its checks only
+    std::vector<std::string> kitFolders;     // where its own files are, nearest first
     std::string scanClockGate;                // the one for a design with scan chains, with the pin that holds it open while they shift: cell enable:clock:gated test
 };
 
-const std::vector<Platform>& platforms();
-const Platform* findPlatform(const std::string& name);  // nullptr: unknown
+std::vector<const Platform*> platforms();               // the kits with a digital part
+const Platform* findPlatform(const std::string& name);  // of those; nullptr: unknown
+const Platform* processPlatform(const std::string& tech);  // the kit whose layout process this is, digital or not; nullptr: none
+Platform platformFrom(const kit::Kit& k, std::vector<std::string>* problems);  // a kit's checks and digital part, and all that is wrong with them
 // A corner's Liberty files; "" is the flow's own. An unknown corner throws, naming the ones there are.
 const std::vector<std::string>& libertyFor(const Platform& p, const std::string& corner);
 std::string knownPlatforms();                           // their names, comma separated

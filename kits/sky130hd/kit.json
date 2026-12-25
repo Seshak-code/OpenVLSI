@@ -1,0 +1,26 @@
+{
+  "name": "sky130hd",
+  "title": "SkyWater 130, high density cells",
+  "about": "SkyWater's open 130 nm process with its high density standard cells. Digital only so far: no layers for hand drawn layout yet.",
+  "checks": {
+    "drc": {
+      "deck": "drc/sky130hd.lydrc",
+      "edits": [
+        {"replace": "\nFEOL    = false", "with": "\nFEOL    = true"}
+      ]
+    },
+    "lvs": {"cell_netlists": "cdl/sky130hd.cdl", "deck": "lvs/sky130hd.lylvs"}
+  },
+  "digital": {
+    "time_unit": "1ns",
+    "supply_v": 1.8,
+    "liberty": ["lib/sky130_fd_sc_hd__tt_025C_1v80.lib"],
+    "corners": [
+      {"name": "typ", "liberty": ["lib/sky130_fd_sc_hd__tt_025C_1v80.lib"]}
+    ],
+    "cell_gds": ["gds/sky130_fd_sc_hd.gds"],
+    "layer_properties": "sky130hd.lyp",
+    "tech_lef": "lef/sky130_fd_sc_hd.tlef",
+    "wire_rc": "setRC.tcl"
+  }
+}

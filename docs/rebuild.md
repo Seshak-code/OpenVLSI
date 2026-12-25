@@ -399,6 +399,22 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
 9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk, dynamic IR (done 2026-12-24).
 
+## Any process, and anyone (owner, 2026-12-25)
+
+The goal: whoever wants to learn, build and ship an open chip finds every menu, detail and step here; and a small company brings its own process, in whatever material, without Cadence's learning curve.
+Foundries' closed PDKs are out of scope. One pull request a piece:
+
+1. **Process kits as files** ([kits.md](kits.md)). Nothing about a process lives in the program.
+   1. Done: layers, metals, vias, design rules, checks and the digital flow (`kit/`, `kits/`), a check made from a kit's rules where it has no deck (`layout/drc`), the router's distances from the
+      process, `kit_*` commands. `tools/kit_gate.py` (a ctest) takes a process that exists nowhere from nothing to a routed, checked layout.
+   2. Next: device generators and device names from the kit (SG13G2's are code: `layout/pcell.cpp`), and generators written by the user.
+   3. LVS's and extraction's reading of devices; the device library (symbols, SPICE templates, models, Verilog-A).
+   4. Cells, pads, seal ring, fill; an editor for a kit in the window.
+2. Learning inside the app: example projects, lessons, explanations where they are needed.
+3. "Ship it": a checklist to a shuttle run.
+4. A material that is not silicon, end to end, as the proof.
+5. Installing it: a signed Mac app, then Linux and Windows.
+
 ## What runs today, tool by tool (2026-11-05)
 
 Honest parity: each row is what a designer gets now, checked by the gate named, and what the Cadence tool has that this does not.

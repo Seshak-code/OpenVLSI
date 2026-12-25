@@ -100,10 +100,13 @@ CommandForm::CommandForm(const cmd::Command& c, const QJsonObject& prefill, QWid
         const QJsonObject schema = props[name].toObject();
         const QString type = schema["type"].toString();
         QWidget* w;
-        if (schema.contains("enum")) {
+        QStringList pick;
+        for (const auto& v : schema["enum"].toArray()) pick << v.toString();
+        if (schema["x-choices"].toBool() && choiceSource()) pick = choiceSource()(c.name, name, schema, prefill).values;
+        if (!pick.isEmpty()) {
             auto* box = new QComboBox(this);
             if (!required.contains(name)) box->addItem(QString());
-            for (const auto& v : schema["enum"].toArray()) box->addItem(v.toString());
+            box->addItems(pick);
             if (prefill.contains(name)) box->setCurrentText(prefill[name].toString());
             w = box;
         } else if (type == "boolean") {
@@ -188,6 +191,9 @@ bool CommandForm::arguments(QJsonObject* out, QString* error) const {
             const QJsonDocument d = QJsonDocument::fromJson(text.toUtf8(), &e);
             if (e.error != QJsonParseError::NoError) { *error = f.name + ": not JSON: " + e.errorString(); return false; }
             if (d.isArray()) args[f.name] = d.array(); else args[f.name] = d.object();
+        } else if (f.type.isEmpty()) {  // any kind of value: JSON where it is, else the text itself
+            const QJsonDocument d = QJsonDocument::fromJson("[" + text.toUtf8() + "]");
+            args[f.name] = d.isArray() && d.array().size() == 1 ? QJsonValue(d.array().at(0)) : QJsonValue(text);
         } else {
             args[f.name] = text;
         }

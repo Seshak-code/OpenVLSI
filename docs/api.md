@@ -1837,8 +1837,8 @@ Routes a generated layout's nets: joins each net's terminals with wires and vias
 | `library` | string | yes | library name |
 | `nets` | array |  | these nets only (default: all with something left to join) |
 | `shields` | object |  | quiet nets, each with the ground whose wires are to run along both sides of its own, wherever there is room: {"vref": "vss"} |
-| `step` | integer |  | the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower |
-| `top` | string |  | the highest metal to use (default Metal4); a terminal above it is still reached |
+| `step` | integer |  | the grid of the wires' centres, database units (default: a seventh of the finest metal's pitch): smaller finds tighter ways, slower |
+| `top` | string |  | the highest metal to use (default the fourth); a terminal above it is still reached |
 | `view` | string |  | the layout view (default "layout") |
 | `widths_um` | object |  | wider wires, by net, as {"vdd": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width |
 
@@ -1908,7 +1908,7 @@ Attaches a process to a library: its layers, metals, vias and generators become 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `library` | string | yes | library name |
-| `tech` | string | yes | the process |
+| `tech` | string | yes | the process: layout_tech_get without a library lists them; a kit of your own adds one (kit_create) |
 
 ### `layout_via_add`
 
@@ -2389,7 +2389,7 @@ The workspace's jobs, the latest first, whoever started them: implementation, DR
 
 ### `verify_drc`
 
-Runs the process's DRC deck over a layout view; returns the run with its violation count (verify_markers lists them). Density rules are off by default: they judge a whole chip with its fill. Waits, or with wait false starts it in the background (poll verify_status).
+Runs the process's DRC deck over a layout view, or, where its kit has none, a check made from the kit's own rules; returns the run with its violation count (verify_markers lists them). Density rules are off by default: they judge a whole chip with its fill. Waits, or with wait false starts it in the background (poll verify_status).
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -2637,6 +2637,50 @@ Opens a script console as a tab: Tcl (every command as `name -param value`, resu
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `language` | string | yes | tcl or python |
+
+### `kit_check`
+
+Everything wrong with a process kit, each problem with its place in kit.json (layout.metals[2].min_width_um is missing), and the parts it does without, with what that means. kit names one there is; folder, one anywhere, before it is put in place.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `folder` | string |  | a folder with a kit.json |
+| `kit` | string |  | the kit's name (kit_list) |
+
+### `kit_create`
+
+Makes a process kit of your own: a folder with a kit.json, from a kit it extends (all of that one, and only what you change differs) or from a small start with two metals and a via. It is yours in every workspace (OPENVLSI_KITS, else ~/OpenVLSI/kits), or with workspace true this one's alone. Then edit the file, or use kit_set. Returns what kit_check says of it.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `about` | string |  | what process it is |
+| `extends` | string |  | a kit to start from (kit_list) |
+| `kit` | string | yes | its name: letters, digits, _ and - |
+| `title` | string |  | its name as people say it |
+| `workspace` | boolean |  | for this workspace alone (default false) |
+
+### `kit_get`
+
+A process kit whole, as its kit.json with what it extends merged in: its layers, metals, vias and rules, its checks, and its digital part.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `kit` | string | yes | the kit's name (kit_list) |
+| `own` | boolean |  | its own file alone, without what it extends |
+
+### `kit_list`
+
+The process kits there are: for each its name, title, what it is, where it comes from (built in, yours, or this workspace's), its folder, whether it is sound (kit_check) and what it can be used for: layout, drc, lvs, digital.
+
+### `kit_set`
+
+Changes one value of a kit of your own, by its path of names, a table's row by its name: ["layout", "metals", "Metal1", "min_width_um"] to 0.25. A row that is not there is added; null takes a value or a row out. A kit built in is not changed: make one that extends it (kit_create). Returns what kit_check then says.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `kit` | string | yes | the kit's name (kit_list) |
+| `path` | array | yes | the names from the top of kit.json down |
+| `value` |  | yes | a number, text, true or false, a list, an object, or null to take it out |
 
 ### `power_analyze`
 

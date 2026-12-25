@@ -1,0 +1,112 @@
+{
+  "name": "ihp-sg13g2",
+  "title": "IHP SG13G2",
+  "about": "IHP's open 130 nm BiCMOS process: digital cells, IO, SRAM and analog devices. The most complete kit here.",
+  "layout": {
+    "process": "sg13g2",
+    "unit_um": 0.001,
+    "grid_um": 0.005,
+    "pin_datatype": 2,
+    "label_datatype": 25,
+    "layers": [
+      {"name": "NWell", "gds": "31/0", "color": "#268c6b"},
+      {"name": "Activ", "gds": "1/0", "color": "#00ff00"},
+      {"name": "pSD", "gds": "14/0", "color": "#ccb899"},
+      {"name": "GatPoly", "gds": "5/0", "color": "#bf4026"},
+      {"name": "MIM", "gds": "36/0", "color": "#268c6b"},
+      {"name": "Vmim", "gds": "129/0", "color": "#ffe6bf"},
+      {"name": "nSD", "gds": "7/0", "color": "#99ccb8"},
+      {"name": "SalBlock", "gds": "28/0", "color": "#8066cc"},
+      {"name": "RES", "gds": "24/0", "color": "#e6b800"},
+      {"name": "PolyRes", "gds": "128/0", "color": "#e67a00"},
+      {"name": "EXTBlock", "gds": "111/0", "color": "#5c7a99"},
+      {"name": "Cont", "gds": "6/0", "color": "#00ffff"},
+      {"name": "Metal1", "gds": "8/0", "color": "#39bfff"},
+      {"name": "Metal1.pin", "gds": "8/2", "color": "#39bfff"},
+      {"name": "Metal1.text", "gds": "8/25", "color": "#39bfff"},
+      {"name": "Via1", "gds": "19/0", "color": "#ccccff"},
+      {"name": "Metal2", "gds": "10/0", "color": "#ccccd9"},
+      {"name": "Metal2.pin", "gds": "10/2", "color": "#ccccd9"},
+      {"name": "Metal2.text", "gds": "10/25", "color": "#ccccd9"},
+      {"name": "Via2", "gds": "29/0", "color": "#ff3736"},
+      {"name": "Metal3", "gds": "30/0", "color": "#d80000"},
+      {"name": "Metal3.pin", "gds": "30/2", "color": "#d80000"},
+      {"name": "Metal3.text", "gds": "30/25", "color": "#d80000"},
+      {"name": "Via3", "gds": "49/0", "color": "#9ba940"},
+      {"name": "Metal4", "gds": "50/0", "color": "#93e837"},
+      {"name": "Metal4.pin", "gds": "50/2", "color": "#93e837"},
+      {"name": "Metal4.text", "gds": "50/25", "color": "#93e837"},
+      {"name": "Via4", "gds": "66/0", "color": "#deac5e"},
+      {"name": "Metal5", "gds": "67/0", "color": "#dcd146"},
+      {"name": "Metal5.pin", "gds": "67/2", "color": "#dcd146"},
+      {"name": "Metal5.text", "gds": "67/25", "color": "#dcd146"},
+      {"name": "Metal1.filler", "gds": "8/22", "color": "#39bfff"},
+      {"name": "Metal2.filler", "gds": "10/22", "color": "#ccccd9"},
+      {"name": "Metal3.filler", "gds": "30/22", "color": "#d80000"},
+      {"name": "Metal4.filler", "gds": "50/22", "color": "#93e837"},
+      {"name": "Metal5.filler", "gds": "67/22", "color": "#dcd146"},
+      {"name": "TopVia1", "gds": "125/0", "color": "#ffe6bf"},
+      {"name": "TopMetal1", "gds": "126/0", "color": "#ffe6bf"},
+      {"name": "TopMetal1.pin", "gds": "126/2", "color": "#ffe6bf"},
+      {"name": "TopMetal1.filler", "gds": "126/22", "color": "#ffe6bf"},
+      {"name": "TopMetal1.text", "gds": "126/25", "color": "#ffe6bf"},
+      {"name": "TopVia2", "gds": "133/0", "color": "#ff8000"},
+      {"name": "TopMetal2", "gds": "134/0", "color": "#ff8000"},
+      {"name": "TopMetal2.pin", "gds": "134/2", "color": "#ff8000"},
+      {"name": "TopMetal2.filler", "gds": "134/22", "color": "#ff8000"},
+      {"name": "TopMetal2.text", "gds": "134/25", "color": "#ff8000"},
+      {"name": "prBoundary", "gds": "189/4", "color": "#9900e6"}
+    ],
+    "metals": [
+      {"layer": "Metal1", "min_width_um": 0.16, "min_space_um": 0.18, "min_area_um2": 0.09, "wide_over_um": 0.3, "wide_space_um": 0.22},
+      {"layer": "Metal2", "min_width_um": 0.2, "min_space_um": 0.21, "min_area_um2": 0.144, "wide_over_um": 0.3, "wide_space_um": 0.25},
+      {"layer": "Metal3", "min_width_um": 0.2, "min_space_um": 0.21, "min_area_um2": 0.144, "wide_over_um": 0.3, "wide_space_um": 0.25},
+      {"layer": "Metal4", "min_width_um": 0.2, "min_space_um": 0.21, "min_area_um2": 0.144, "wide_over_um": 0.3, "wide_space_um": 0.25},
+      {"layer": "Metal5", "min_width_um": 0.2, "min_space_um": 0.21, "min_area_um2": 0.144, "wide_over_um": 0.3, "wide_space_um": 0.25},
+      {"layer": "TopMetal1", "min_width_um": 1.64, "min_space_um": 1.64}
+    ],
+    "vias": [
+      {"layer": "Via1", "from": "Metal1", "to": "Metal2", "cut_um": 0.19, "space_um": 0.22, "array_space_um": 0.29, "from_enclosure_um": 0.01, "from_endcap_um": 0.05, "to_enclosure_um": 0.005, "to_endcap_um": 0.05},
+      {"layer": "Via2", "from": "Metal2", "to": "Metal3", "cut_um": 0.19, "space_um": 0.22, "array_space_um": 0.29, "from_enclosure_um": 0.005, "from_endcap_um": 0.05, "to_enclosure_um": 0.005, "to_endcap_um": 0.05},
+      {"layer": "Via3", "from": "Metal3", "to": "Metal4", "cut_um": 0.19, "space_um": 0.22, "array_space_um": 0.29, "from_enclosure_um": 0.005, "from_endcap_um": 0.05, "to_enclosure_um": 0.005, "to_endcap_um": 0.05},
+      {"layer": "Via4", "from": "Metal4", "to": "Metal5", "cut_um": 0.19, "space_um": 0.22, "array_space_um": 0.29, "from_enclosure_um": 0.005, "from_endcap_um": 0.05, "to_enclosure_um": 0.005, "to_endcap_um": 0.05},
+      {"layer": "TopVia1", "from": "Metal5", "to": "TopMetal1", "cut_um": 0.42, "space_um": 0.42, "array_space_um": 0, "from_enclosure_um": 0.1, "from_endcap_um": 0.1, "to_enclosure_um": 0.42, "to_endcap_um": 0.42}
+    ]
+  },
+  "checks": {
+    "drc": {
+      "deck": "drc/sg13g2_maximal.lydrc",
+      "defines": ["densityRules=false"]
+    },
+    "lvs": {"cell_netlists": "cdl/sg13g2_stdcell.cdl", "deck": "lvs/sg13g2.lvs", "flatten": "sg13g2_antenna*"}
+  },
+  "digital": {
+    "time_unit": "1ns",
+    "supply_v": 1.2,
+    "liberty": ["lib/sg13g2_stdcell_typ_1p20V_25C.lib"],
+    "corners": [
+      {"name": "slow", "liberty": ["lib/sg13g2_stdcell_slow_1p08V_125C.lib"], "transistors": {"celsius": 125, "section": "mos_ss", "volts": 1.08}},
+      {"name": "typ", "liberty": ["lib/sg13g2_stdcell_typ_1p20V_25C.lib"], "transistors": {"celsius": 25, "section": "mos_tt", "volts": 1.2}},
+      {"name": "fast", "liberty": ["lib/sg13g2_stdcell_fast_1p32V_m40C.lib"], "transistors": {"celsius": -40, "section": "mos_ff", "volts": 1.32}}
+    ],
+    "blocks": {
+      "chip_metals": ["TopMetal1", "TopMetal2"],
+      "grid": "block_grid.tcl",
+      "grid_over": "grid_over_blocks.tcl",
+      "least_um": 80,
+      "seat": "seat_blocks.tcl",
+      "top_metal": "Metal4"
+    },
+    "cell_capacitance_ff_um2": 7.1,
+    "cell_gds": ["gds/sg13g2_stdcell.gds"],
+    "cell_verilog": ["~/eda/ihp-verilog/sg13g2_stdcell.v", "~/eda/ihp-verilog/sg13g2_udp.v"],
+    "clock_gate": "sg13g2_lgcp_1 GATE:CLK:GCLK",
+    "decap_capacitance_ff_um2": 12.5,
+    "flow_config": ["USE_FILL = 1"],
+    "gate_simulation": true,
+    "layer_properties": "sg13g2.lyp",
+    "scan_clock_gate": "sg13g2_slgcp_1 GATE:CLK:GCLK SCE",
+    "tech_lef": "lef/sg13g2_tech.lef",
+    "wire_rc": "setRC.tcl"
+  }
+}

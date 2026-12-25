@@ -306,6 +306,10 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     fileMenu_->addAction("Install PDK…", this, [this] { runForm("pdk_install"); });
     fileMenu_->addAction("Install PDK Cells…", this, [this] { runForm("pdk_install_cells"); });
     fileMenu_->addSeparator();
+    fileMenu_->addAction("New Process Kit…", this, [this] { runForm("kit_create"); });
+    fileMenu_->addAction("Change Process Kit…", this, [this] { runForm("kit_set"); });
+    fileMenu_->addAction("Check Process Kit…", this, [this] { runForm("kit_check"); });
+    fileMenu_->addSeparator();
     fileMenu_->addAction("Close Tab", QKeySequence::Close, this, [this] { closeTab(tabs_->currentIndex()); });
     fileMenu_->addAction("Quit", QKeySequence::Quit, qApp, &QApplication::quit);
     toolsMenu_ = new QMenu("&Tools", this);
@@ -354,6 +358,7 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
     if (!api_->listening()) qWarning("OpenVLSI API: %s", qPrintable(api_->error()));
     bindActions(this, {{"New Library…", "library_create"}, {"New Cell…", "cell_create"}, {"New View…", "view_create"}, {"Open Cellview…", "editor_open"},
                        {"Import Netlist…", "netlist_import"}, {"Import GDS…", "layout_import_gds"}, {"Export GDS…", "layout_export_gds"}, {"Install PDK…", "pdk_install"}, {"Install PDK Cells…", "pdk_install_cells"},
+                       {"New Process Kit…", "kit_create"}, {"Change Process Kit…", "kit_set"}, {"Check Process Kit…", "kit_check"},
                        {"Close Tab", "ui_tab_close"}, {"Quit", "ui_quit"}, {"Command Palette", "api_list"}, {"Command Window", "ui_console"}, {"Jobs", "ui_jobs"}, {"Tcl Console", "console_open"}, {"Python Console", "console_open"}, {"Run DRC…", "verify_drc"},
                        {"Run LVS…", "verify_lvs"}, {"Netlist as Verilog…", "netlist_verilog"}, {"Characterize Cell…", "lib_characterize"}, {"Characterize Variation…", "lib_variation"}, {"EDA Tools…", "ui_help"}, {"Keyboard Shortcuts…", "ui_shortcuts"},
                        {"User Guide", "ui_help"}, {"Command Reference", "ui_help"}, {"About OpenVLSI", "ui_help"}, {"Side Panel", "ui_panel"}, {"Design", "ui_stage"},
@@ -477,6 +482,11 @@ Shell::Shell(Session& session, QWidget* parent) : QMainWindow(parent), session_(
             out.values = names(session_.call("flow_list"), "run");
         } else if (param == "run") {
             out.values = names(session_.call(command.startsWith("test_") ? "test_list" : "verify_list"), "run");
+        } else if (param == "tech") {
+            out.values = names(session_.call("layout_tech_get"));
+        } else if (param == "kit" || param == "extends") {
+            for (const auto& k : session_.call("kit_list").value.toArray())
+                if (command != "kit_set" || k.toObject()["where"] != "built in") out.values << k.toObject()["name"].toString();
         } else if (param == "platform") {
             out.values = names(session_.call("flow_platforms"), "name");
         } else if ((param == "layer" || param == "metal" || param == "from") && !cur["library"].toString().isEmpty()) {

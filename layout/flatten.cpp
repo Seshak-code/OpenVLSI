@@ -113,6 +113,12 @@ std::vector<double> pathQuads(const std::vector<oadb::Point>& p, int64_t width, 
     return q;
 }
 
+double unitOf(const oadb::Library& l, const std::string& cell, const std::string& view) {
+    if (const auto u = l.prop(cell, view, "metersPerDbu")) return std::stod(*u);
+    if (const auto u = l.libraryProp("metersPerDbu")) return std::stod(*u);
+    return 1e-9;
+}
+
 struct Hierarchy::Master {
     std::string name;
     double metersPerDbu = 1e-9;
@@ -139,7 +145,7 @@ std::shared_ptr<Hierarchy::Master> Hierarchy::load(oadb::Workspace& ws, const st
     auto m = std::make_shared<Master>();
     m->name = cell;
     m->index = (uint32_t)masters_.size();
-    if (const auto u = library.prop(cell, view, "metersPerDbu")) m->metersPerDbu = std::stod(*u);
+    m->metersPerDbu = unitOf(library, cell, view);
     std::map<LayerKey, uint32_t> indexOf;
     auto layerIndex = [&](LayerKey k) {
         const auto [it, fresh] = indexOf.try_emplace(k, (uint32_t)m->keys.size());
@@ -190,6 +196,7 @@ std::shared_ptr<Hierarchy::Master> Hierarchy::load(oadb::Workspace& ws, const st
     for (auto& placed : library.layoutInstances(cell, view)) {
         const std::string mlib = placed.lib.empty() ? lib : placed.lib, mview = placed.view.empty() ? "layout" : placed.view;
         auto child = load(ws, mlib, placed.cell, mview, stack);
+        if (std::abs(child->metersPerDbu / m->metersPerDbu - 1) > 1e-6) throw std::runtime_error("layout: " + id + " places " + mlib + "/" + placed.cell + ", which is drawn in another database unit");
         for (int c = 0; c < placed.cols; ++c)
             for (int r = 0; r < placed.rows; ++r) {
                 const Xform t = Xform::of(placed, c, r);

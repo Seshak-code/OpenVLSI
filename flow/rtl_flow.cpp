@@ -8,6 +8,8 @@
 #endif
 
 #include <algorithm>
+#include <mutex>
+#include <memory>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -25,58 +27,6 @@ namespace fs = std::filesystem;
 namespace flow {
 
 namespace {
-// IHP's power grid for a block, after ORFS's i2c-gpio-expander: a ring and straps on Metal4 and Metal5, under the chip's top metals
-constexpr const char* kIhpBlockGrid = R"(add_global_connection -net {VDD} -pin_pattern {^VDD$} -power
-add_global_connection -net {VDD} -pin_pattern {^VDDPE$}
-add_global_connection -net {VDD} -pin_pattern {^VDDCE$}
-add_global_connection -net {VSS} -pin_pattern {^VSS$} -ground
-add_global_connection -net {VSS} -pin_pattern {^VSSE$}
-global_connect
-set_voltage_domain -name {CORE} -power {VDD} -ground {VSS}
-define_pdn_grid -name {grid} -voltage_domains {CORE} -pins {Metal4 Metal5}
-add_pdn_stripe -grid {grid} -layer {Metal1} -width {0.44} -pitch {7.56} -offset {0} -followpins
-add_pdn_ring -grid {grid} -layers {Metal4 Metal5} -widths {3.0} -spacings {2.0} -core_offsets {4.5}
-add_pdn_stripe -grid {grid} -layer {Metal4} -width {2.0} -pitch {40.0} -offset {10.0} -extend_to_core_ring
-add_pdn_stripe -grid {grid} -layer {Metal5} -width {2.0} -pitch {40.0} -offset {10.0} -extend_to_core_ring
-add_pdn_connect -grid {grid} -layers {Metal1 Metal4}
-add_pdn_connect -grid {grid} -layers {Metal4 Metal5}
-)";
-constexpr const char* kIhpOverBlocks = R"(source $::env(PLATFORM_DIR)/pdn.tcl
-define_pdn_grid -name {blocks} -voltage_domains {CORE} -macro -cells {BLOCKS} -grid_over_boundary
-add_pdn_connect -grid {blocks} -layers {Metal4 TopMetal1}
-add_pdn_connect -grid {blocks} -layers {Metal5 TopMetal1}
-)";
-// The rows cut around a block must end on ground rails above and below it: on a supply rail the N well turns a corner 0.31 um from a well tie,
-// which IHP's deck reports by a tenth of a nanometre (NW.d). A block moves by routing tracks, at most a row, to where both do.
-constexpr const char* kIhpSeat = R"(set block [ord::get_db_block]
-set dbu [$block getDbUnitsPerMicron]
-set halo [expr {2 * $dbu}]
-set row [lindex [$block getRows] 0]
-set height [[$row getSite] getHeight]
-set base [[$row getBBox] yMin]
-set ground [expr {[$row getOrient] eq "R0" ? 0 : 1}]
-set step [expr {round(0.42 * $dbu)}]
-foreach inst [$block getInsts] {
-  if { ![$inst isBlock] } { continue }
-  lassign [$inst getLocation] x y
-  set box [$inst getBBox]
-  set tall [expr {[$box yMax] - [$box yMin]}]
-  for {set k 0} {$k < 20} {incr k} {
-    set dy [expr {($k % 2 ? 1 : -1) * (($k + 1) / 2) * $step}]
-    set below [expr {int(floor(double($y + $dy - $halo - $base) / $height))}]
-    set above [expr {int(ceil(double($y + $dy + $tall + $halo - $base) / $height))}]
-    if { abs($below) % 2 == $ground && abs($above) % 2 == $ground } { break }
-  }
-  if { $k == 20 } { set dy 0 }
-  set was [$inst getPlacementStatus]
-  $inst setPlacementStatus PLACED
-  $inst setLocation $x [expr {$y + $dy}]
-  $inst setPlacementStatus $was
-  puts "seated [$inst getName]: moved [expr {double($dy) / $dbu}] um"
-}
-cut_rows -halo_width_x 2 -halo_width_y 2
-)";
-
 // A fill configuration (ORFS's fill.json) without these layers: each is an object under its name
 std::string withoutFill(std::string json, const std::vector<std::string>& layers) {
     for (const auto& layer : layers) {
@@ -96,48 +46,103 @@ std::string withoutFill(std::string json, const std::vector<std::string>& layers
 }
 }  // namespace
 
-const std::vector<Platform>& platforms() {
-    static const std::vector<Platform> all = {
-        {"ihp-sg13g2", "1ns", 1.0, "drc/sg13g2_maximal.lydrc",
-         // its global density rules are chip-level (met by IHP's filler inside the seal ring, which keeps metal fill off
-         // transistors), so a block runs without them; every other rule, off-grid, filler and recommended rules included, applies
-         {"densityRules=false"},
-         "lvs/sg13g2.lvs", "", "cdl/sg13g2_stdcell.cdl", "sg13g2_antenna*", {"lib/sg13g2_stdcell_typ_1p20V_25C.lib"}, "setRC.tcl",
-         {"USE_FILL = 1"},
-         {"~/eda/ihp-verilog/sg13g2_stdcell.v", "~/eda/ihp-verilog/sg13g2_udp.v"}, true, "sg13g2.lyp", "sg13g2", 1.2, {"gds/sg13g2_stdcell.gds"},
-         {{"slow", {"lib/sg13g2_stdcell_slow_1p08V_125C.lib"}}, {"typ", {"lib/sg13g2_stdcell_typ_1p20V_25C.lib"}}, {"fast", {"lib/sg13g2_stdcell_fast_1p32V_m40C.lib"}}},
-         "lef/sg13g2_tech.lef",
-         // its Liberty corners' conditions (sg13g2_stdcell_slow_1p08V_125C and so on) on the matching MOS sections
-         {{"slow", "mos_ss", 1.08, 125}, {"typ", "mos_tt", 1.2, 25}, {"fast", "mos_ff", 1.32, -40}}, {},
-         "Metal4", kIhpBlockGrid, kIhpOverBlocks, kIhpSeat, {"TopMetal1", "TopMetal2"},
-         // its 84 standard cells' transistors in an AC run at 1.2 V, inputs at random: 3.6 to 10.9, the median 7.1; the two decap cells 12.5 and 12.6
-         7.1, 12.5, 80, "sg13g2_lgcp_1 GATE:CLK:GCLK", "sg13g2_slgcp_1 GATE:CLK:GCLK SCE"},
-        // SkyWater 130 nm, high-density cells (ORFS's sky130hd: one Liberty corner, KLayout decks; no gate-level models, no layout tech yet)
-        {"sky130hd", "1ns", 1.0, "drc/sky130hd.lydrc", {},
-         "lvs/sky130hd.lylvs", "", "cdl/sky130hd.cdl", "", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}, "setRC.tcl",
-         {}, {}, false, "sky130hd.lyp", "", 1.8, {"gds/sky130_fd_sc_hd.gds"},
-         {{"typ", {"lib/sky130_fd_sc_hd__tt_025C_1v80.lib"}}}, "lef/sky130_fd_sc_hd.tlef", {},
-         // ORFS's copy turns its front-end rules off: every rule applies (gcd: 0 either way, 62 s against 4 s)
-         {{"\nFEOL    = false", "\nFEOL    = true"}}},
-        {"asap7", "1ps", 1e-3, "drc/asap7.lydrc", {},
-         "", "no open LVS deck exists for asap7 (ORFS, the PDK and lambdapdk have none; the PDK's own is Calibre)", "", "",
-         {"lib/NLDM/asap7sc7p5t_AO_RVT_FF_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_INVBUF_RVT_FF_nldm_220122.lib.gz",
-          "lib/NLDM/asap7sc7p5t_OA_RVT_FF_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SIMPLE_RVT_FF_nldm_211120.lib.gz",
-          "lib/NLDM/asap7sc7p5t_SEQ_RVT_FF_nldm_220123.lib"},
-         "setRC.tcl", {},
-         {"verilog/stdcell/asap7sc7p5t_AO_RVT_TT_201020.v", "verilog/stdcell/asap7sc7p5t_INVBUF_RVT_TT_201020.v",
-          "verilog/stdcell/asap7sc7p5t_OA_RVT_TT_201020.v", "verilog/stdcell/asap7sc7p5t_SIMPLE_RVT_TT_201020.v",
-          "verilog/stdcell/asap7sc7p5t_SEQ_RVT_TT_220101.v"}, false, "KLayout/asap7.lyp", "", 0.7, {"gds/asap7sc7p5t_28_R_220121a.gds"},
-         {{"slow", {"lib/NLDM/asap7sc7p5t_AO_RVT_SS_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_INVBUF_RVT_SS_nldm_220122.lib.gz", "lib/NLDM/asap7sc7p5t_OA_RVT_SS_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SIMPLE_RVT_SS_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SEQ_RVT_SS_nldm_220123.lib"}},
-          {"typ", {"lib/NLDM/asap7sc7p5t_AO_RVT_TT_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib.gz", "lib/NLDM/asap7sc7p5t_OA_RVT_TT_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib"}},
-          {"fast", {"lib/NLDM/asap7sc7p5t_AO_RVT_FF_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_INVBUF_RVT_FF_nldm_220122.lib.gz", "lib/NLDM/asap7sc7p5t_OA_RVT_FF_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SIMPLE_RVT_FF_nldm_211120.lib.gz", "lib/NLDM/asap7sc7p5t_SEQ_RVT_FF_nldm_220123.lib"}}}},
-    };
-    return all;
+Platform platformFrom(const kit::Kit& k, std::vector<std::string>* problems) {
+    Platform p;
+    p.name = k.name;
+    p.kitFolders = k.folders;
+    const kit::Reader r(k.json, "", problems), layout = r.object("layout"), checks = r.object("checks"), d = r.object("digital");
+    p.tech = r.has("layout") ? layout.text("process", k.name) : "";
+    checks.known({"drc", "lvs"});
+    const kit::Reader drc = checks.object("drc"), lvs = checks.object("lvs");
+    drc.known({"deck", "defines", "edits"});
+    p.drcDeck = drc.text("deck"), p.drcDefines = drc.texts("defines");
+    for (const auto& e : drc.rows("edits")) e.known({"replace", "with"}), p.drcEdits.push_back({e.requiredText("replace"), e.text("with")});
+    lvs.known({"deck", "none_because", "cell_netlists", "flatten"});
+    p.lvsDeck = lvs.text("deck"), p.cdl = lvs.text("cell_netlists"), p.lvsFlatten = lvs.text("flatten");
+    if (p.lvsDeck.empty()) p.noLvs = lvs.text("none_because", "the kit " + k.name + " has no LVS deck (checks.lvs.deck)");
+    p.digital = r.has("digital");
+    if (!p.digital) return p;
+
+    d.known({"time_unit", "supply_v", "liberty", "corners", "wire_rc", "cell_gds", "layer_properties", "flow_config", "cell_verilog", "gate_simulation", "tech_lef", "clock_gate", "scan_clock_gate",
+             "cell_capacitance_ff_um2", "decap_capacitance_ff_um2", "blocks"});
+    p.timeUnit = d.text("time_unit", "1ns");
+    if (p.timeUnit != "1ns" && p.timeUnit != "1ps") d.problem("time_unit", "is " + p.timeUnit + ": 1ns or 1ps, as the Liberty files have it");
+    p.nsPerTimeUnit = p.timeUnit == "1ps" ? 1e-3 : 1;
+    p.supplyVolts = d.required("supply_v", 1e-6);
+    p.liberty = d.texts("liberty");
+    if (p.liberty.empty()) d.problem("liberty", "is missing: the timing files the flow closes at");
+    for (const auto& c : d.rows("corners")) {
+        c.known({"name", "liberty", "transistors"});
+        const std::string name = c.requiredText("name");
+        p.corners.push_back({name, c.texts("liberty")});
+        if (p.corners.back().second.empty()) c.problem("liberty", "is missing");
+        if (!c.has("transistors")) continue;
+        const kit::Reader t = c.object("transistors");
+        t.known({"section", "volts", "celsius"});
+        p.spiceCorners.push_back({name, t.requiredText("section"), t.required("volts", 1e-6), t.required("celsius", -273)});
+    }
+    p.setRC = d.requiredText("wire_rc");
+    p.orfsConfig = d.texts("flow_config"), p.cellVerilog = d.texts("cell_verilog"), p.gateSim = d.flag("gate_simulation");
+    p.layerProperties = d.text("layer_properties"), p.cellGds = d.texts("cell_gds"), p.techLef = d.text("tech_lef");
+    p.clockGate = d.text("clock_gate"), p.scanClockGate = d.text("scan_clock_gate");
+    p.cellCapacitance = d.number("cell_capacitance_ff_um2", 0, 0), p.decapCapacitance = d.number("decap_capacitance_ff_um2", 0, 0);
+    if (d.has("blocks")) {
+        const kit::Reader b = d.object("blocks");
+        b.known({"top_metal", "grid", "grid_over", "seat", "chip_metals", "least_um"});
+        const auto script = [&](const char* key) {
+            const std::string file = b.requiredText(key), text = file.empty() ? "" : kit::text(k, file);
+            if (!file.empty() && text.empty()) b.problem(key, "is " + file + ", which the kit does not have");
+            return text;
+        };
+        p.blockTop = b.requiredText("top_metal"), p.blockGrid = script("grid"), p.gridOverBlocks = script("grid_over"), p.seatBlocks = script("seat");
+        p.chipMetals = b.texts("chip_metals"), p.blockLeast = b.number("least_um", 0, 0);
+    }
+    return p;
+}
+
+namespace {
+// Every kit as a platform; what was handed out before one changed stays valid
+std::vector<const Platform*> everyKit() {
+    static std::mutex lock;
+    static uint64_t of = 0;
+    static std::vector<const Platform*> now;
+    static std::map<std::string, std::pair<QJsonObject, const Platform*>> had;
+    static std::vector<std::unique_ptr<Platform>> ever;
+    const std::lock_guard<std::mutex> hold(lock);
+    if (const uint64_t g = kit::generation(); of != g) {
+        now.clear();
+        for (const auto& k : kit::all()) {
+            if (!k->error.empty()) continue;
+            std::vector<std::string> problems;
+            auto p = std::make_unique<Platform>(platformFrom(*k, &problems));
+            if (!problems.empty()) continue;  // kit_check says why
+            const auto at = had.find(k->name);
+            const bool same = at != had.end() && at->second.first == k->json && at->second.second->kitFolders == p->kitFolders && at->second.second->blockGrid == p->blockGrid &&
+                              at->second.second->gridOverBlocks == p->gridOverBlocks && at->second.second->seatBlocks == p->seatBlocks;
+            if (!same) had[k->name] = {k->json, p.get()}, ever.push_back(std::move(p));
+            now.push_back(had[k->name].second);
+        }
+        of = g;
+    }
+    return now;
+}
+}  // namespace
+
+std::vector<const Platform*> platforms() {
+    std::vector<const Platform*> out;
+    for (const Platform* p : everyKit()) if (p->digital) out.push_back(p);
+    return out;
 }
 
 const Platform* findPlatform(const std::string& name) {
-    for (const auto& p : platforms())
-        if (p.name == name) return &p;
+    for (const Platform* p : platforms())
+        if (p->name == name) return p;
+    return nullptr;
+}
+
+const Platform* processPlatform(const std::string& tech) {
+    for (const Platform* p : everyKit())
+        if (!tech.empty() && p->tech == tech) return p;
     return nullptr;
 }
 
@@ -186,12 +191,15 @@ std::string withStraps(const std::string& grid, const std::map<std::string, Stra
 
 std::string knownPlatforms() {
     std::string names;
-    for (const auto& p : platforms()) names += (names.empty() ? "" : ", ") + p.name;
+    for (const Platform* p : platforms()) names += (names.empty() ? "" : ", ") + p->name;
     return names;
 }
 
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file) {
     if (file.rfind("~/", 0) == 0) return std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + file.substr(1);
+    if (file.rfind('/', 0) == 0) return file;
+    for (const auto& folder : p.kitFolders)  // the kit's own; one built in names ORFS's
+        if (const fs::path own = fs::path(folder) / file; folder.rfind(':', 0) != 0 && fs::exists(own)) return own.string();
     return (fs::path(flowDir) / "platforms" / p.name / file).string();
 }
 

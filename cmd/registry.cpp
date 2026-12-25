@@ -1,9 +1,13 @@
 #include "cmd/registry.h"
 
+#include "kit/kit.h"
+#include "oadb/oadb.h"
+
 #include <QRegularExpression>
 
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <stdexcept>
 
 namespace cmd {
@@ -24,7 +28,7 @@ bool isType(const QJsonValue& v, const QString& t) {
 
 // The schema subset validate() reads; anything else is a mistake in the command, caught when it is registered
 void checkSchema(const QJsonObject& s, const QString& where) {
-    static const QStringList keys = {"type", "description", "properties", "required", "enum", "items"};
+    static const QStringList keys = {"type", "description", "properties", "required", "enum", "items", "x-choices"};  // x-choices: a form lists what there is now (a kit may be made while the app runs)
     for (auto it = s.begin(); it != s.end(); ++it)
         if (!keys.contains(it.key())) throw std::invalid_argument((where + ": schema key '" + it.key() + "' is not supported").toStdString());
     if (s.contains("type") && !kTypes.contains(s["type"].toString()))
@@ -102,6 +106,7 @@ std::vector<const Command*> Registry::commands() const {
 
 Result Registry::call(Context& ctx, const QString& name, const QJsonObject& args) {
     ctx.registry = this;
+    kit::refresh(std::filesystem::absolute(std::filesystem::path(ctx.workspace.file())).parent_path().string());  // a kit edited since is as it now is
     Result r;
     if (const Command* c = find(name); !c)
         r.error = "no command '" + name + "'";

@@ -93,6 +93,8 @@ open build/OpenVLSI.app
 
 Implement, Verify and Test use those tools. **Keep the workspace in a path without spaces:** the flow's `make` cannot handle them, and refuses with that reason. The default, `~/OpenVLSI`, is fine.
 
+What the app knows of a process is a **process kit**, a folder of plain files: three come with it, and File > New Process Kit… makes your own, from nothing or from one of those. [kits.md](kits.md) says what is in one.
+
 For transistor-level work, install the device library once: File > Install PDK (`pdk_install`). To build from the PDK's own cells, then File > Install PDK Cells (`pdk_install_cells`): `stdcell` (84 standard cells), `io` (pads and their parts) or `sram` (the SRAM macros). Each cell has the PDK's layout, a symbol, its CDL for LVS and, for the standard cells, a netlist that simulates. Place them in a schematic and in a layout like your own cells; LVS compares against their CDL.
 
 A whole chip by hand: in its top layout, Create > Pad Ring… (`layout_pad_ring`: the pads of each side, a die size), Seal Ring… (`layout_seal_ring`) and, once the core is placed and wired, Fill… (`layout_fill`, about a minute). Wire each pad's core pin (`p2c` of an input pad, `c2p` of an output pad, on Metal2 at its inner edge) to your blocks, and strap the core supplies to the ring's innermost rails (vdd on Metal3, vss on Metal4). Whole-chip DRC is `verify_drc` with `density` (after fill) and `recommended` off (IHP's own pads break two recommended rules); LVS compares the pads and SRAM macros by their pins.

@@ -83,7 +83,8 @@ int main() {
     // ── stand-in tools: a platform tree with empty decks, and a make that prints ORFS's stage lines ──
     const fs::path bin = dir / "bin", orfs = dir / "orfs";
     fs::create_directories(bin);
-    for (const auto& p : flow::platforms()) {
+    for (const flow::Platform* each : flow::platforms()) {
+        const flow::Platform& p = *each;
         std::vector<std::string> files{p.drcDeck, p.setRC};
         files.insert(files.end(), p.liberty.begin(), p.liberty.end());
         if (!p.lvsDeck.empty()) files.insert(files.end(), {p.lvsDeck, p.cdl});

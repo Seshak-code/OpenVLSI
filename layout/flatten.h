@@ -60,6 +60,9 @@ struct Flat {
     std::vector<float> boxes;    // x0 y0 x1 y1: masters past the level limit, drawn as boxes
 };
 
+// The size in metres of a layout view's database unit: its own (an imported one's), else that of the process its library was attached to, else a nanometre
+double unitOf(const oadb::Library& l, const std::string& cell, const std::string& view);
+
 class Hierarchy {
 public:
     // lib/cell/view is the top. Masters without lib or view are in the same library, "layout" view. A missing master, or a

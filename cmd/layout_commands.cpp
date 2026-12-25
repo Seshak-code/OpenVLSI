@@ -64,6 +64,7 @@ int exportGds(oadb::Workspace& ws, const std::string& libName, const std::string
     gds.name = libName;
     // A GDS file has one namespace of structures: a cell is written once, and two libraries' cells of one name cannot both be
     std::map<std::string, std::string> seen;  // structure -> its library
+    bool sized = false;  // the unit is known, of the first cell met
     std::function<void(const std::string&, const std::string&, const std::string&)> add = [&](const std::string& lib, const std::string& name, const std::string& v) {
         const auto [at, fresh] = seen.emplace(name, lib);
         if (!fresh) {
@@ -118,7 +119,9 @@ int exportGds(oadb::Workspace& ws, const std::string& libName, const std::string
                                       return ws.library(i.lib.empty() ? lib : i.lib).cellProp(i.cell, "fill").has_value();
                                   }), g.instances.end());
         }
-        if (const auto u = l.prop(name, v, "metersPerDbu")) gds.metersPerDbu = std::stod(*u);
+        const double unit = layout::unitOf(l, name, v);
+        if (sized && std::abs(unit / gds.metersPerDbu - 1) > 1e-6) throw std::invalid_argument(lib + "/" + name + " is drawn in another database unit than the rest");
+        gds.metersPerDbu = unit, sized = true;
         for (const auto& i : g.instances) add(i.lib.empty() ? lib : i.lib, i.cell, i.view.empty() ? kView : i.view);
         gds.cells.push_back(std::move(g));
     };
