@@ -13,6 +13,9 @@
   - `constraint_add {type: current_mirror}`, `layout_pcell_mirror` (`commonCentroid`); m3_gate step_mirror. ADE accuracy presets.
   - `flow_run {clock_gating}`: RV32I 1.82 mW to 1.07, peak current 186 mA to 23, proven (`withoutClockGates`); m5_gate `--gating`; with scan chains too (`scanClockGate`, `dft::Circuit::clockGates`). `flow_explore {runs}`: a Gaussian process chooses
     (`flow/search.h`). `constraint_add {type: symmetry}`. Monte Carlo by Latin hypercube (`sampling: lhs`; TreeSPICE's `.options lhs= sample=`). Assertions, cover statements, states.
+  - `flow_floorplan`, `flow_run {die_um, macros}`, a run's Floorplan tab (`floorplan_view`, `floorplan_view_change`). `power_analyze {package}`: the bond wires' R and L.
+  - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
+    characterization step (its scan-enable check restated).
   - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
 - **Learned:**
   - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
@@ -20,6 +23,7 @@
   - ORFS's step hooks (`PRE_GLOBAL_ROUTE_TCL`, ...) run inside a proc: their variables are not global. Copied stages of one age make `make finish` start where a stage is missing.
   - Verilator cannot build under a path with a space; an `if` / `else if` chain is `line` coverage to it, an `if` / `else` `branch`.
   - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
+  - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
 - **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core loses 161 mV for a moment at a clock buffer by the model (110 with clock gates; static: 0.6 mV): worth a look with the owner.
 - **Next:** docs/rebuild.md, "Order"; STIL; matched groups in two rows.
 
