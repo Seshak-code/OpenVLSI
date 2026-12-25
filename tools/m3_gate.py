@@ -924,6 +924,19 @@ def step_route(m, a, work):
     (g0, u0, p0), (g1, u1, p1) = seen["schematic"], seen["laidout"]
     check(g0 > 40 and abs(g1 - g0) < 3 and 0.85 < u1 / u0 < 1 and p0 - 10 < p1 < p0, f"as laid out it still amplifies: {g1:.1f} dB, {u1:.1f} MHz and {p1:.0f} degrees of margin, where the schematic has {g0:.1f}, {u0:.1f} and {p0:.0f}")
 
+    # Its bias line between grounded wires: the output beside it is then out of its sight
+    far = {}
+    for view, more in (("bare", {}), ("shielded", {"shields": {"ibias": "vss"}})):
+        v = dict(**amp, view=view)
+        m("layout_generate", **v)
+        r = m("layout_route", **v, **more)
+        drc, lvs = m("verify_drc", **v), m("verify_lvs", **v)
+        x = m("verify_extract", run=lvs["run"], to="seen", coupling=True) if lvs.get("matched") else {"couplings": []}
+        far[view] = (r["clean"] and drc.get("clean") is True and lvs.get("matched") is True, next((n.get("shielded_um", 0) for n in r["routed"] if n["net"] == "ibias"), 0),
+                     sum(q["c_ff"] for q in x["couplings"] if {q["a"], q["b"]} == {"ibias", "out"}))
+    check(far["bare"][0] and far["shielded"][0] and far["shielded"][1] > 15 and far["shielded"][2] < 0.35 * far["bare"][2],
+          f"its bias line with a ground beside {far['shielded'][1]:.0f} um of its sides: the output couples {far['shielded'][2]:.2f} fF into it, {far['bare'][2]:.2f} without; DRC clean, LVS matched")
+
     # A cell of cells: the op-amp twice, one after the other, and their bias resistors
     top = dict(library="design", cell="cascade")
     m("cell_create", **top)

@@ -850,6 +850,7 @@ void addLayoutEditCommands(Registry& r) {
            object({{"library", kLib}, {"cell", kCell}},
                   {{"view", kView}, {"nets", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "these nets only (default: all with something left to join)"}}},
                    {"widths_um", QJsonObject{{"type", "object"}, {"description", "wider wires, by net, as {\"vdd\": 0.8}: that wide wherever there is room once all is routed, with as many cuts to a via as that fits; else each metal's least width"}}},
+                   {"shields", QJsonObject{{"type", "object"}, {"description", "quiet nets, each with the ground whose wires are to run along both sides of its own, wherever there is room: {\"vref\": \"vss\"}"}}},
                    {"top", param("string", "the highest metal to use (default Metal4); a terminal above it is still reached")},
                    {"step", param("integer", "the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower")}}),
            [](Context& c, const QJsonObject& a) {
@@ -864,6 +865,11 @@ void addLayoutEditCommands(Registry& r) {
                    if (!(it.value().toDouble() > 0)) throw std::invalid_argument("the width of " + it.key().toStdString() + " is a number of microns above 0");
                    o.widths[it.key().toStdString()] = std::llround(it.value().toDouble() * 1e-6 / t.metersPerDbu);
                }
+               const QJsonObject shields = a["shields"].toObject();
+               for (auto it = shields.begin(); it != shields.end(); ++it) {
+                   if (!it.value().isString()) throw std::invalid_argument("a shield is a net's name: {\"" + it.key().toStdString() + "\": \"vss\"}");
+                   o.shields[it.key().toStdString()] = it.value().toString().toStdString();
+               }
                if (a.contains("top") && (o.top = layout::metalIndex(t, str(a, "top"))) < 0) throw std::invalid_argument(str(a, "top") + " is no metal of " + t.name);
                o.top = std::min(o.top, int(t.metals.size()) - 1);
                if (a.contains("step")) o.step = whole(a["step"], "step");
@@ -874,6 +880,7 @@ void addLayoutEditCommands(Registry& r) {
                        l.addLayoutObjects(cell, view, n.shapes, {});
                        QJsonObject one{{"net", q(n.name)}, {"length_um", n.um}, {"vias", n.vias}};
                        if (!n.mirrors.empty()) one["mirrors"] = q(n.mirrors);
+                       if (n.shielded > 0) one["shielded_um"] = n.shielded;
                        nets.append(one);
                    }
                });

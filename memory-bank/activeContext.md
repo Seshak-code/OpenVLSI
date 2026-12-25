@@ -27,7 +27,7 @@
   - `dft_patterns {faults: bridge}` (`dft::bridges`): shorts between the nets with the most coupling in the SPEF, as stuck-at faults of a rewritten circuit, in rounds where sites together would loop. test_dft by brute force.
   - `layout_route` (`layout/route`, Route > All Nets): a maze router on a 50 nm grid, all metals, rip-up and reroute, then its own shapes mended (gaps filled, small pieces lengthened), then wires widened where there is room.
     Judged on IHP's cells imported by `netlist_import`: 79 of 79 DRC clean and LVS matched; that sweep (all cells, not only m3_gate's eleven) is the way to check a change to it. `layout_generate` puts ties along a long row (LU.a, LU.b).
-    `layout_connectivity` counts the metal inside placed cells now. Nets that mirror each other about `connectivity.twice_axis` are routed once and imaged. LVS joins devices alike in series and drops the net between them: an
+    `layout_connectivity` counts the metal inside placed cells now. Nets that mirror each other about `connectivity.twice_axis` are routed once and imaged. `shields`: pieces of the ground beside a quiet net, optional one by one (`Router::needed`). LVS joins devices alike in series and drops the net between them: an
     extraction says so (`unmeasured_um2`).
   - `layout_generate` places a schematic's other cells by their own layouts (their pins are the terminals), so a hierarchy is laid out block by block: two op-amps and a bias, IHP's standard cells into a ring.
   - Config views bind one instance by its path (`config_set {instances}`, the hierarchy editor's Instances field): a cell that differs somewhere gets a subcircuit of its own, named by where it is.

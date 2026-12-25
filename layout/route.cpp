@@ -62,6 +62,8 @@ struct Router {
     bool settled = false;                   // every net but the one at hand stays
     int partner = -1;                       // the net that is to have the mirror image of the one at hand
     int64_t axis2 = 0;                      // twice the x they mirror about
+    std::vector<size_t> needed;             // by net: how many of its groups must be joined; the rest are shields, which may be left out
+    std::vector<std::set<size_t>> leftOut;  // by net: those that were
     std::vector<std::vector<std::vector<int>>> groups;  // by net: its terminals as already joined, each group's pieces in fixed
     std::vector<std::vector<std::pair<int, Rect>>> banned;      // by net: a metal, and centres its wires and vias there may not have
     // for the net at hand: 0 free, up to 254 another net's wire (1 more for each time it was moved), kNever
@@ -171,8 +173,13 @@ struct Router {
                         grow(bounds[g], x0 + x * step, y0 + y * step);
                     }
             }
-        for (const auto& p : places)
-            if (p.empty()) return false;  // a terminal between the grid's lines
+        leftOut[size_t(net)].clear();
+        const size_t must = std::min(parent.size(), needed[size_t(net)]);
+        for (size_t g = 0; g < places.size(); ++g) {
+            if (!places[g].empty()) continue;
+            if (g < must) return false;  // a terminal between the grid's lines
+            leftOut[size_t(net)].insert(g), parent[g] = 0;
+        }
         const size_t layer = size_t(nx) * size_t(ny);
         const float viaCost = 800, crossing = 6;
         for (;;) {
@@ -229,7 +236,13 @@ struct Router {
                 if (m + 1 < metals) change(m, m + 1, 4);
                 if (m > 0) change(m - 1, m - 1, 5);
             }
-            if (found == SIZE_MAX) return false;
+            if (found == SIZE_MAX) {
+                for (size_t g = 0; g < must; ++g)
+                    if (root(int(g)) != here) return false;
+                for (size_t g = must; g < parent.size(); ++g)
+                    if (root(int(g)) != here) leftOut[size_t(net)].insert(g);
+                return true;
+            }
             // back along the way, as straight runs and vias
             const int joined = root(of[found]);
             std::vector<size_t> way{found};
@@ -527,7 +540,7 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
             }
     };
     regroup(true);
-    r.wires.resize(nets), r.length.assign(nets, 0), r.viaCount.assign(nets, 0), r.history.assign(nets, 0), r.banned.resize(nets), r.spots.resize(nets), r.runs.resize(nets);
+    r.wires.resize(nets), r.length.assign(nets, 0), r.viaCount.assign(nets, 0), r.history.assign(nets, 0), r.banned.resize(nets), r.spots.resize(nets), r.runs.resize(nets), r.needed.assign(nets, SIZE_MAX), r.leftOut.resize(nets);
     for (const Piece& p : r.fixed) grow(all, p.r);
     for (const auto& n : options.nets)
         if (!numbered.count(n)) throw std::invalid_argument("the layout has no net " + n);
@@ -596,6 +609,48 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         regroup(true);
     }
 
+    // The quiet ones, early while there is room: each whole, then a wire of its shield's net along either side, which the rest of that net's routing joins to it
+    std::vector<double> shielded(nets, 0);
+    std::vector<std::vector<Piece>> guards(nets);  // by the shield's net
+    std::vector<std::vector<int>> guarded(nets);   // and whose each is
+    for (const auto& [quiet, ground] : options.shields) {
+        if (!numbered.count(quiet) || !numbered.count(ground)) throw std::invalid_argument("the layout has no net " + (numbered.count(quiet) ? ground : quiet));
+        if (quiet == ground) throw std::invalid_argument(quiet + " cannot shield itself");
+        const int n = numbered.at(quiet), g = numbered.at(ground);
+        bool whole = r.groups[size_t(n)].size() < 2;
+        for (int t = 0; t < 12 && !whole; ++t) {
+            lift(n);
+            if (!r.join(n)) break;
+            whole = r.mend(n);
+        }
+        if (!whole) lift(n);
+        r.banned[size_t(n)].clear();
+        r.fixed.insert(r.fixed.end(), r.wires[size_t(n)].begin(), r.wires[size_t(n)].end());
+        kept[size_t(n)].insert(kept[size_t(n)].end(), r.wires[size_t(n)].begin(), r.wires[size_t(n)].end());
+        keptLength[size_t(n)] += r.length[size_t(n)], keptVias[size_t(n)] += r.viaCount[size_t(n)];
+        lift(n);
+        for (const Piece& p : std::vector<Piece>(kept[size_t(n)])) {
+            const bool alongX = p.r.x1 - p.r.x0 >= p.r.y1 - p.r.y0;
+            const int64_t from = alongX ? p.r.x0 : p.r.y0, to = alongX ? p.r.x1 : p.r.y1, edge[2] = {alongX ? p.r.y0 : p.r.x0, alongX ? p.r.y1 : p.r.x1};
+            if (p.cut || to - from < 1000) continue;
+            const int64_t w = tech.metals[size_t(p.index)].minWidth, s = r.space(p.index, p.r, p.r);
+            for (const bool far : {false, true}) {
+                const int64_t a = far ? edge[1] + s : edge[0] - s - w, b = a + w;
+                const auto stretch = [&](int64_t x, int64_t y) { return Piece{false, p.index, alongX ? Rect{x, a, y, b} : Rect{a, x, b, y}, g}; };
+                for (int64_t at = from; at < to;) {  // as far as there is room, by half microns
+                    int64_t end = at;
+                    while (end < to && r.clear(stretch(end, std::min(to, end + 500)), false)) end = std::min(to, end + 500);
+                    if (end - at >= 1000) guards[size_t(g)].push_back(stretch(at, end)), guarded[size_t(g)].push_back(n);
+                    at = end == at ? at + 500 : end + 500;
+                }
+            }
+        }
+    }
+    regroup(true);
+    for (size_t g = 0; g < nets; ++g) r.needed[g] = r.groups[g].size();
+    for (size_t g = 0; g < nets; ++g)
+        for (const Piece& p : guards[g]) r.groups[g].push_back({int(r.fixed.size())}), r.fixed.push_back(p), grow(extent[g], p.r);
+
     // The short ones first
     std::vector<int> waiting;
     for (size_t n = 0; n < nets; ++n)
@@ -646,6 +701,16 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
     for (const int n : wanted)
         if (const auto w = options.widths.find(r.names[size_t(n)]); w != options.widths.end() && !failed.count(n)) r.widen(n, w->second);
 
+    for (size_t g = 0; g < nets; ++g) {  // what was not reached is not drawn
+        std::vector<Piece> reached;
+        for (size_t k = 0; k < guards[g].size() && !failed.count(int(g)); ++k) {
+            if (r.leftOut[g].count(r.needed[g] + k)) continue;
+            reached.push_back(guards[g][k]);
+            shielded[size_t(guarded[g][k])] += double(std::max(guards[g][k].r.x1 - guards[g][k].r.x0, guards[g][k].r.y1 - guards[g][k].r.y0));
+        }
+        guards[g] = reached;
+    }
+
     RouteResult out;
     for (int n = 0; n < int(nets); ++n) {
         if (failed.count(n)) {
@@ -653,9 +718,11 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
             continue;
         }
         const bool image = mirrors[size_t(n)] >= 0 && !failed.count(mirrors[size_t(n)]);
-        if (kept[size_t(n)].empty() && std::find(wanted.begin(), wanted.end(), n) == wanted.end()) continue;
+        if (kept[size_t(n)].empty() && guards[size_t(n)].empty() && std::find(wanted.begin(), wanted.end(), n) == wanted.end()) continue;
         RoutedNet one{r.names[size_t(n)], (r.length[size_t(n)] + keptLength[size_t(n)]) * tech.metersPerDbu * 1e6, r.viaCount[size_t(n)] + keptVias[size_t(n)], {}, image ? r.names[size_t(mirrors[size_t(n)])] : std::string()};
+        one.shielded = shielded[size_t(n)] * tech.metersPerDbu * 1e6;
         std::vector<Piece> pieces = kept[size_t(n)];
+        pieces.insert(pieces.end(), guards[size_t(n)].begin(), guards[size_t(n)].end());
         pieces.insert(pieces.end(), r.wires[size_t(n)].begin(), r.wires[size_t(n)].end());
         for (const Piece& p : pieces) one.shapes.push_back(rectShape({p.cut ? tech.vias[size_t(p.index)].cutLayer : tech.metals[size_t(p.index)].layer, 0}, p.r));
         out.nets.push_back(std::move(one));

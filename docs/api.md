@@ -1836,6 +1836,7 @@ Routes a generated layout's nets: joins each net's terminals with wires and vias
 | `cell` | string | yes | cell name |
 | `library` | string | yes | library name |
 | `nets` | array |  | these nets only (default: all with something left to join) |
+| `shields` | object |  | quiet nets, each with the ground whose wires are to run along both sides of its own, wherever there is room: {"vref": "vss"} |
 | `step` | integer |  | the grid of the wires' centres, database units (default 50): smaller finds tighter ways, slower |
 | `top` | string |  | the highest metal to use (default Metal4); a terminal above it is still reached |
 | `view` | string |  | the layout view (default "layout") |
