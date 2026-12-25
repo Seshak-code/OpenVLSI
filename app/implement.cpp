@@ -658,7 +658,7 @@ void ImplementPanel::refresh() {
     QJsonArray listed = r.value.toArray();
     for (const auto& v : session_.call("flow_explore_list").value.toArray()) {
         QJsonObject o = v.toObject();
-        o["run"] = o["explore"];
+        o["run"] = o["explore"].toString();
         listed.append(o);
     }
     for (const auto& v : listed) {

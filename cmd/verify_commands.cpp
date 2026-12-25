@@ -89,6 +89,7 @@ fs::path newRun(Context& c, const std::string& library, const std::string& cell,
 bool runDeck(const RtlFlowTools& tools, const fs::path& dir, const std::vector<std::string>& args, const std::atomic<bool>* cancel, std::string* why) {
     acutesim::orchestration::Subprocess p(tools.klayout, args);
     p.setWorkingDirectory(dir.string());
+    p.setTimeout(std::chrono::hours(4));  // a whole chip's deck takes ten minutes and more; a person stops it sooner
     if (!tools.binDir.empty()) {
         const char* path = std::getenv("PATH");
         p.setEnvironment({{"PATH", tools.binDir + ":" + (path ? path : "")}});
@@ -98,7 +99,7 @@ bool runDeck(const RtlFlowTools& tools, const fs::path& dir, const std::vector<s
     const auto print = [&](const std::string& text) { log << text << std::flush; };  // as it comes, for who watches
     const auto r = p.runWithStreaming(print, print);
     if (r.exit_code != 0) {
-        *why = "the deck stopped with exit " + std::to_string(r.exit_code) + "; see its log";
+        *why = r.timed_out ? std::string("the deck was stopped after four hours") : "the deck stopped with exit " + std::to_string(r.exit_code) + "; see its log";
         return false;
     }
     return true;
@@ -483,6 +484,7 @@ QJsonObject klayoutJson(const char* text, const fs::path& script, const fs::path
     args.push_back("-r");
     args.push_back(script.string());
     acutesim::orchestration::Subprocess p(tools.klayout, args);
+    p.setTimeout(std::chrono::hours(1));
     const auto r = p.run();
     if (r.exit_code != 0 || !fs::exists(tmp)) throw std::runtime_error("KLayout could not read the netlists: " + r.stdout_output + r.stderr_output);
     fs::rename(tmp, out);
@@ -982,6 +984,7 @@ void addVerifyCommands(Registry& r) {
                exportGds(c.workspace, s(a, "library"), cell, view, (dir / "in.gds").string());
                acutesim::orchestration::Subprocess p(tools.klayout, {"-n", "sg13g2", "-zz", "-r", (scripts / "filler.py").string(), "-rd", "output_file=" + (dir / "filled.gds").string(),
                                                                     (dir / "in.gds").string()});
+               p.setTimeout(std::chrono::hours(1));
                p.setWorkingDirectory(dir.string());
                p.setEnvironment({{"PDK_ROOT", (dir / "pdk").string()}, {"PDK", "sg13g2"}});
                const auto r = p.run();

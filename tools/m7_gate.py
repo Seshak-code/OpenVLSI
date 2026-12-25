@@ -767,6 +767,54 @@ def step_liberate(m, work, flowdir):
     check(ours is not None and theirs is not None and 0 <= ours / theirs - 1 < 0.10, f"register to register: a fastest clock of {ours} ns, against {theirs} ns with IHP's, the cautious side {'' if ours else log[-300:]}")
 
 
+def step_variation(m, work, flowdir, samples=400):
+    """The cells' own mismatch in timing: a path's spread by OpenSTA from lib_variation's tables, against Monte Carlo of the same path's transistors"""
+    print("On-chip variation: each cell's mismatch, in the timing of a path", flush=True)
+    path = [("sg13g2_inv_1", "A", "Y", {}), ("sg13g2_nand2_1", "A", "Y", {"B": 1}), ("sg13g2_inv_1", "A", "Y", {}), ("sg13g2_nor2_1", "A", "Y", {"B": 0}), ("sg13g2_xor2_1", "A", "X", {"B": 1}), ("sg13g2_nand2_1", "B", "Y", {"A": 1}),
+            ("sg13g2_buf_1", "A", "X", {}), ("sg13g2_nor2_1", "B", "Y", {"A": 0})]
+    cells = sorted({c for c, *_ in path})
+    v = m("lib_variation", cells=cells)
+    check(set(cells) <= set(v["cells"]) and not v["without"], f"lib_variation: {len(cells)} cells' delays and transitions by their transistors' mismatch, {v['simulations']} simulations")
+    # OpenSTA: the path at 0 and at 3 sigma
+    pins, wires = [], ["a"]
+    for k, (cell, i, o, side) in enumerate(path):
+        wires.append(f"n{k}")
+        pins.append(f"  {cell} u{k} (.{i}({wires[k]}), .{o}({wires[k + 1]})" + "".join(f", .{p}(1'b{level})" for p, level in side.items()) + ");\n")
+    with open(os.path.join(work, "varied.v"), "w") as f:
+        f.write("module path (a, y); input a; output y; wire " + ", ".join(wires[1:]) + ";\n" + "".join(pins) + f"  assign y = {wires[-1]};\nendmodule\n")
+    lef = os.path.join(flowdir, "platforms/ihp-sg13g2/lef")
+    with open(os.path.join(work, "varied.tcl"), "w") as f:
+        f.write(f"read_lef {lef}/sg13g2_tech.lef\nread_lef {lef}/sg13g2_stdcell.lef\nread_liberty {v['library']}\nread_verilog {work}/varied.v\nlink_design path\nset_input_transition 0.05 [all_inputs]\nset_load 0.01 [all_outputs]\n"
+                "foreach q {0.0001 3} {\n  set sta_pocv_mode normal\n  set sta_pocv_quantile $q\n  foreach e {rise fall} { report_checks -unconstrained -${e}_from [get_ports a] -to [get_ports y] -digits 5 }\n}\nexit\n")
+    out = subprocess.run([os.path.expanduser("~/eda/bin/openroad"), "-no_init", "-exit", os.path.join(work, "varied.tcl")], capture_output=True, text=True).stdout
+    t = [float(line.split()[0]) for line in out.splitlines() if "data arrival time" in line]
+    check(len(t) == 4 and t[2] > t[0] and t[3] > t[1], f"OpenSTA reads them: the path takes {t[:2]} ns, and at 3 sigma {t[2:]} {'' if len(t) == 4 else out[-600:]}")
+    # The same path as a schematic, its transistors' mismatch drawn at random
+    m("library_create", library="varied", path=os.path.join(work, "varied.oalib"))
+    top = dict(library="varied", cell="path")
+    m("cell_create", **top)
+    m("view_create", **top, view="schematic", type="schematic")
+    for k, (cell, i, o, side) in enumerate(path):
+        place(m, "varied", "path", f"X{k}", "sg13g2_stdcell", cell, 1500 * k, 0, {i: wires[k], o: wires[k + 1], "VDD": "vdd", "VSS": "gnd!", **{p: "vdd" if level else "gnd!" for p, level in side.items()}})
+    place(m, "varied", "path", "VDD", "analogLib", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.2"})
+    ramp = f"{0.05 / 0.6:.6f}n"
+    place(m, "varied", "path", "VA", "analogLib", "vpulse", -2500, 0, {"PLUS": "a", "MINUS": "gnd!"}, {"v1": "0", "v2": "1.2", "td": "0.2n", "tr": ramp, "tf": ramp, "pw": "3n", "per": "9n"})
+    place(m, "varied", "path", "CL", "analogLib", "cap", 1500 * len(path), 0, {"PLUS": wires[-1], "MINUS": "gnd!"}, {"c": "10f"})
+    ade = dict(library="varied", cell="path", view="ade")
+    m("view_create", **ade, type="maestro")
+    y = wires[-1]
+    ways = [f'cross(VT({y}), 0.6, 1, "either") - cross(VT(a), 0.6, 1, "rising")', f'cross(VT({y}), 0.6, 2, "either") - cross(VT(a), 0.6, 1, "falling")']
+    m("ade_setup_set", **ade, setup={"tests": [{"name": "t", "design": "varied/path/schematic", "analyses": [{"type": "tran", "step": "1p", "stop": "6n", "start": "0", "maxstep": "4p"}]}],
+                                     "outputs": [{"name": n, "test": "t", "expression": e} for n, e in zip(("rise", "fall"), ways)],
+                                     "montecarlo": {"samples": samples, "seed": 1, "temperature": "25", "models": [{"file": os.path.join(work, "sg13g2_lv.lib"), "section": "mos_tt_mismatch"}], "variables": {"mc_mismatch": "1"}}})
+    st = m("ade_run", mode="montecarlo", **ade)["statistics"]
+    sigma = [1e3 * (t[k + 2] - t[k]) / 3 for k in (0, 1)]
+    seen = [1e12 * st[n]["sd"] for n in ("rise", "fall")]
+    mean = [1e9 * st[n]["mean"] for n in ("rise", "fall")]
+    check(all(abs(a / b - 1) < 0.15 for a, b in zip(sigma, seen)) and all(abs(a / b - 1) < 0.08 for a, b in zip(t[:2], mean)),
+          f"its spread by OpenSTA, {sigma[0]:.2f} and {sigma[1]:.2f} ps, is that of {samples} samples of its transistors, {seen[0]:.2f} and {seen[1]:.2f} (known to {100 / (2 * samples) ** 0.5:.0f} %); its mean {t[0]:.4f} and {t[1]:.4f} ns against {mean[0]:.4f} and {mean[1]:.4f}")
+
+
 def step_sky130(m, flowdir):
     if not os.path.isdir(os.path.join(flowdir, "platforms/sky130hd")):
         print("SkyWater 130: SKIP (no ORFS sky130hd platform)", flush=True)
@@ -806,6 +854,7 @@ def main():
     seal_ring_is_ihps(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_macro(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_liberate(m, work, os.path.expanduser("~/eda/orfs/flow"))
+    step_variation(m, work, os.path.expanduser("~/eda/orfs/flow"))
     step_sky130(m, os.path.expanduser("~/eda/orfs/flow"))
     m.p.stdin.close()
     m.p.wait()

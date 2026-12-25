@@ -91,6 +91,8 @@ void addSignoffCommands(Registry& r);     // timing_analyze, timing_report, powe
 void addVerifyCommands(Registry& r);      // verify_drc, verify_lvs, verify_status, verify_list, verify_markers
 void addTestCommands(Registry& r);        // test_run, test_firmware, test_spice, test_shmoo, test_status, test_stop, test_list, test_signals, test_value
 void addFlowCommands(Registry& r);        // flow_tools, flow_platforms, flow_run, flow_status, flow_stop, flow_list, flow_report
+// The platform's Liberty at a corner with the variation of a routed netlist's cells in it (lib_variation), and those cells that have none; throws naming the ones not done
+std::pair<std::string, QJsonArray> variedLibrary(Context& c, const flow::Platform& pdk, const std::string& corner, const std::string& netlist);
 void addCharCommands(Registry& r);        // lib_characterize
 void addFormalCommands(Registry& r);      // formal_equivalence, formal_prove, formal_result, formal_list
 void addDftCommands(Registry& r);         // dft_patterns, dft_result, dft_list

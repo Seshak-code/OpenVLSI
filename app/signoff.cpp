@@ -160,7 +160,7 @@ void SignoffView::refresh() {
             const bool scaled = rc["r"].toDouble(1) != 1 || rc["c"].toDouble(1) != 1;
             derated = derated || scaled;
             const QJsonObject ocv = o["ocv"].toObject();
-            const QString varied = ocv["early"].toDouble(1) != 1 || ocv["late"].toDouble(1) != 1 ? QString(", delays ×%1 early ×%2 late").arg(ocv["early"].toDouble(1)).arg(ocv["late"].toDouble(1)) : QString();
+            const QString varied = (ocv["early"].toDouble(1) != 1 || ocv["late"].toDouble(1) != 1 ? QString(", delays ×%1 early ×%2 late").arg(ocv["early"].toDouble(1)).arg(ocv["late"].toDouble(1)) : QString()) + (o.contains("variation") ? QString(", at %1 sigma of the cells' mismatch").arg(o["variation"].toDouble()) : QString());
             if (!modes.contains(o["mode"].toString())) {
                 modes << o["mode"].toString();
                 lines << QString();

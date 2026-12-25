@@ -23,6 +23,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace cmd {
 
@@ -79,9 +81,12 @@ Run runOf(Context& c, const QJsonObject& a) {
 
 // The script's common start: libraries, the routed design, its constraints, and the best parasitics the run has
 // (sdc: other constraints than the run's own; parasitics: another SPEF than the run's own, and earliest one more for the earliest arrivals)
-std::string loadDesign(const Run& r, const RtlFlowTools& tools, bool* spef, const std::string& corner = {}, const fs::path& sdc = {}, const fs::path& parasitics = {}, const fs::path& earliest = {}) {
+std::string loadDesign(const Run& r, const RtlFlowTools& tools, bool* spef, const std::string& corner = {}, const fs::path& sdc = {}, const fs::path& parasitics = {}, const fs::path& earliest = {},
+                       const std::string& varied = {}, double sigmas = 0) {
     std::ostringstream t;
-    for (const auto& lib : flow::libertyFor(*r.pdk, corner)) t << "read_liberty " << flow::platformFile(*r.pdk, tools.flowDir, lib) << "\n";
+    bool first = true;  // the cells' own
+    for (const auto& lib : flow::libertyFor(*r.pdk, corner)) t << "read_liberty " << (std::exchange(first, false) && !varied.empty() ? varied : flow::platformFile(*r.pdk, tools.flowDir, lib)) << "\n";
+    if (!varied.empty()) t << "set sta_pocv_mode normal\nset sta_pocv_quantile " << sigmas << "\n";
     for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) t << "read_liberty " << lib << "\n";  // else a path into a macro is no path
     t << "read_db " << (r.results / "6_final.odb").string() << "\nread_sdc {" << (sdc.empty() ? r.results / "6_final.sdc" : sdc).string() << "}\nsource "
       << flow::platformFile(*r.pdk, tools.flowDir, r.pdk->setRC) << "\n";
@@ -99,6 +104,8 @@ struct View {
     double r = 1, c = 1;  // what the extracted resistance and capacitance are multiplied by
     double early = 1, late = 1;  // on-chip variation: what the delays of the early and late paths of a check are multiplied by
     bool crosstalk = false;
+    std::string liberty;    // the platform's cells with their variation (variedLibrary); empty: the platform's own
+    double sigmas = 0;      // and how many standard deviations a path is held to
     double noiseLimit = 0;  // the largest bump on a quiet net, as a part of the supply
 };
 
@@ -132,6 +139,7 @@ bool openroad(const RtlFlowTools& tools, const fs::path& dir, const std::string&
     fs::create_directories(dir);
     std::ofstream(dir / "run.tcl") << script << "exit\n";
     acutesim::orchestration::Subprocess p(tools.openroad, {"-no_init", "-exit", (dir / "run.tcl").string()});
+    p.setTimeout(std::chrono::hours(1));
     p.setWorkingDirectory(dir.string());
     if (cancel) p.setCancelFlag(cancel);
     const auto res = p.run();
@@ -255,7 +263,7 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
         flow::Factors by;
         static const QRegularExpression slack("worst slack (max|min) (-?[0-9.eE+-]+)"), clockLine("CLOCK_PERIOD (\\S+) ([0-9.eE+-]+)");
         for (int pass = 0; pass < 4; ++pass) {
-            const std::string load = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest) + (pass ? "" : "set_operating_conditions -analysis_type on_chip_variation\n") +
+            const std::string load = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest, view.liberty, view.sigmas) + (pass ? "" : "set_operating_conditions -analysis_type on_chip_variation\n") +
                                      "set_timing_derate -early " + std::to_string(view.early) + "\nset_timing_derate -late " + std::to_string(view.late) + "\n";
             if (!openroad(tools, dir, load + "foreach c [all_clocks] { puts \"CLOCK_PERIOD [get_name $c] [get_property $c period]\" }\n" + kSwitching, cancel, &log, &why)) throw std::runtime_error(label + ": " + why);
             at = switchingIn(dir / "switching.txt", extracted, unit);
@@ -297,18 +305,34 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
         }
         crosstalk["noise"] = QJsonObject{{"limit", view.noiseLimit}, {"over", over}, {"worst", list}};
     }
-    const std::string script = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest) +
+    const std::string script = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest, view.liberty, view.sigmas) +
                                "set_timing_derate -early " + std::to_string(view.early) + "\nset_timing_derate -late " + std::to_string(view.late) + "\n" +
                                "foreach c [all_clocks] { puts \"CLOCK_PERIOD [get_name $c] [get_property $c period]\" }\nreport_wns\nreport_tns\nreport_clock_min_period\nreport_checks -path_delay max -group_path_count " + std::to_string(paths) +
                                " -format json > setup.json\n"
                                // from one edge of a clock to the other: report_clock_min_period leaves these out
                                "report_checks -path_delay max -rise_from [all_clocks] -fall_to [all_clocks] -group_path_count 500 -format json > half_rf.json\n"
-                               "report_checks -path_delay max -fall_from [all_clocks] -rise_to [all_clocks] -group_path_count 500 -format json > half_fr.json\nreport_checks -path_delay min -group_path_count " + std::to_string(paths) + " -format json > hold.json\n";
+                               "report_checks -path_delay max -fall_from [all_clocks] -rise_to [all_clocks] -group_path_count 500 -format json > half_fr.json\nreport_checks -path_delay min -group_path_count " + std::to_string(paths) + " -format json > hold.json\n" +
+                               // With variation the JSON's slacks are means, and report_wns adds the spread where it should take it away (OpenROAD bfac054): the endpoints' report is right
+                               (view.sigmas > 0 ? "puts ENDS_max\nreport_checks -path_delay max -format end -group_path_count 1000000 -digits 6\nputs ENDS_min\nreport_checks -path_delay min -format end -group_path_count 1000000 -digits 6\nputs ENDS_\n" : "");
     if (!openroad(tools, dir, script, cancel, &log, &why)) throw std::runtime_error(label + ": " + why);
     const double unit = r.pdk->nsPerTimeUnit;
     static const QRegularExpression wns("wns max (-?[0-9.eE+-]+)"), tns("tns max (-?[0-9.eE+-]+)"), period("(\\S+) period_min = (-?[0-9.eE+-]+) fmax = (-?[0-9.eE+-]+)");
     const QString text = q(log);
     const auto wm = wns.match(text), tm = tns.match(text);
+    std::map<QString, double> ends[2];  // with variation: an endpoint -> its worst setup and hold slack, ns
+    if (view.sigmas > 0) {
+        static const QRegularExpression line("^(\\S+) \\(.*\\)\\s+-?[0-9.]+\\s+-?[0-9.]+\\s+(-?[0-9.]+) \\((?:MET|VIOLATED)\\)$");
+        int which = -1;
+        for (const QString& l : text.split('\n')) {
+            if (l.startsWith("ENDS_")) which = l == "ENDS_max" ? 0 : l == "ENDS_min" ? 1 : -1;
+            if (which < 0) continue;
+            if (const auto m = line.match(l); m.hasMatch()) {
+                const auto [at, fresh] = ends[which].try_emplace(m.captured(1), m.captured(2).toDouble() * unit);
+                if (!fresh) at->second = std::min(at->second, m.captured(2).toDouble() * unit);
+            }
+        }
+        if (ends[0].empty() || ends[1].empty()) throw std::runtime_error(label + ": OpenSTA reported no endpoints with their variation");
+    }
     // A path with half a cycle (an SRAM on the falling edge) limits the period twice as hard: T - 2 slack, between registers, on an even clock.
     // ponytail: of each kind's 500 worst; a clock of another duty needs its own waveform in this
     std::map<QString, double> halves;
@@ -324,7 +348,7 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
             const QString clock = p["target_clock"].toString();
             if (p["source_clock"] != p["target_clock"] || !p["startpoint"].toString().contains('/') || !p["endpoint"].toString().contains('/')) continue;
             if (!periodOf.count(clock)) throw std::runtime_error(label + ": OpenSTA gave no period for " + clock.toStdString() + ", which has paths of half a cycle");
-            halves[clock] = std::max(halves[clock], periodOf[clock] - 2 * p["slack"].toDouble() * 1e9);
+            halves[clock] = std::max(halves[clock], periodOf[clock] - 2 * std::min(p["slack"].toDouble() * 1e9, ends[0].count(p["endpoint"].toString()) ? ends[0][p["endpoint"].toString()] : INFINITY));
         }
     QJsonArray clocks;
     auto it = period.globalMatch(text);
@@ -337,26 +361,37 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
     if (!wm.hasMatch() || !tm.hasMatch()) throw std::runtime_error(label + ": OpenSTA printed no WNS or TNS");
     if (clocks.isEmpty()) throw std::runtime_error(label + ": OpenSTA printed no clock period (do its constraints create a clock?)");
     // OpenSTA lists its path groups one after another (the asynchronous checks first): the worst of all is wanted first
-    const auto tagged = [&](const fs::path& file) {
+    const auto tagged = [&](const fs::path& file, std::map<QString, double>& varied) {
         std::vector<QJsonObject> all;
         for (const auto& v : pathsIn(file)) {
             QJsonObject p = v.toObject();
             p["corner"] = q(corner);
             p["mode"] = q(view.mode);
+            if (view.sigmas > 0) {
+                const auto at = varied.find(p["endpoint"].toString());
+                if (at == varied.end()) throw std::runtime_error(label + ": OpenSTA gave no slack with variation for " + s(p, "endpoint"));
+                p["mean_slack_ns"] = p["slack_ns"].toDouble(), p["slack_ns"] = at->second;  // the value: a reference into p moves when p grows
+            }
             all.push_back(p);
         }
         return worstFirst(all, all.size());
     };
-    const QJsonArray setup = tagged(dir / "setup.json"), hold = tagged(dir / "hold.json");
+    const QJsonArray setup = tagged(dir / "setup.json", ends[0]), hold = tagged(dir / "hold.json", ends[1]);
+    double wnsNs = wm.captured(1).toDouble() * unit, tnsNs = tm.captured(1).toDouble() * unit;
+    if (view.sigmas > 0) {
+        wnsNs = tnsNs = 0;
+        for (const auto& [end, slack] : ends[0]) wnsNs = std::min(wnsNs, slack), tnsNs += std::min(0.0, slack);
+    }
     if (setup.isEmpty() || hold.isEmpty()) throw std::runtime_error(label + ": OpenSTA reported no paths");
     QJsonArray libs;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) libs.append(q(fs::path(lib).filename().string()));
     for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) libs.append(q(fs::path(lib).filename().string()));
     QJsonObject out{{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}}, {"ocv", QJsonObject{{"early", view.early}, {"late", view.late}}},
-            {"wns_ns", wm.captured(1).toDouble() * unit}, {"tns_ns", tm.captured(1).toDouble() * unit}, {"clocks", clocks},
+            {"wns_ns", wnsNs}, {"tns_ns", tnsNs}, {"clocks", clocks},
             {"setup_slack_ns", setup[0].toObject()["slack_ns"]}, {"hold_slack_ns", hold[0].toObject()["slack_ns"]},
             {"met", setup[0].toObject()["slack_ns"].toDouble() >= 0 && hold[0].toObject()["slack_ns"].toDouble() >= 0}, {"setup", setup}, {"hold", hold},
             {"parasitics", spef ? "extracted (SPEF)" : "estimated from global routing"}};
+    if (view.sigmas > 0) out["variation"] = view.sigmas;
     if (view.crosstalk) out["crosstalk"] = crosstalk;  // its bumps are a screen, not a verdict: met stays the timing's
     return out;
 }
@@ -846,6 +881,7 @@ void addSignoffCommands(Registry& r) {
                                                                                            "a corner not named keeps what was extracted"}}},
                                     {"ocv", QJsonObject{{"type", "object"}, {"description", "on-chip variation: per corner, what early and late path delays are multiplied by, as {\"slow\": {\"early\": 0.95, \"late\": 1.05}}; "
                                                                                             "the clock path both share is counted once"}}},
+                                    {"variation", param("number", "on-chip variation from the cells' own mismatch (lib_variation, run first): each path is held to its mean delay and this many of its standard deviations, 3 say, the cells' independent spreads adding as squares")},
                                     {"crosstalk", param("boolean", "count what neighbouring wires do: arrivals later (earlier for hold) by the neighbours that can switch against (with) each net at the same time; and, as a screen on the high side, the bump on each quiet net (crosstalk.noise). Needs the extracted parasitics")},
                                     {"noise_limit", param("number", "with crosstalk: the largest bump allowed on a quiet net, as a part of the supply (default 0.5)")},
                                     {"modes", QJsonObject{{"type", "array"}, {"description", "the modes, as [{\"name\": \"func\"}, {\"name\": \"scan\", \"sdc\": \"/abs/scan.sdc\"}]; sdc left out is the run's own constraints"},
@@ -908,17 +944,24 @@ void addSignoffCommands(Registry& r) {
                if (a.contains("noise_limit") && !crosstalk) throw std::invalid_argument("noise_limit goes with crosstalk");
                if (!(noiseLimit > 0 && noiseLimit < 1)) throw std::invalid_argument("noise_limit is a part of the supply, between 0 and 1");
                if (crosstalk && !fs::exists(run.results / "6_final.spef")) throw std::runtime_error("the run has no extracted parasitics to find crosstalk in");
+               const double sigmas = a["variation"].toDouble(0);
+               if (a.contains("variation") && !(sigmas > 0 && sigmas <= 10)) throw std::invalid_argument("variation is how many sigmas, above 0 to 10");
+               std::map<std::string, std::string> varied;
+               QJsonArray without;  // cells whose variation is not known
+               if (sigmas > 0)
+                   for (const auto& corner : corners) std::tie(varied[corner], without) = variedLibrary(c, *run.pdk, corner, (run.results / "6_final.v").string());
                std::vector<View> views;
                for (const auto& [mode, sdc] : modes)
                    for (const auto& corner : corners) {
                        const QJsonObject f = rc[q(corner)].toObject();
                        const QJsonObject v = ocv[q(corner)].toObject();
-                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1), v["early"].toDouble(1), v["late"].toDouble(1), crosstalk, noiseLimit});
+                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1), v["early"].toDouble(1), v["late"].toDouble(1), crosstalk, varied[corner], sigmas, noiseLimit});
                    }
                if (!rc.isEmpty() && !fs::exists(run.results / "6_final.spef")) throw std::runtime_error("the run has no extracted parasitics to derate");
                QJsonObject analysis{{"paths", paths}};
-               for (const char* k : {"corners", "rc", "ocv", "modes", "crosstalk", "noise_limit"})
+               for (const char* k : {"corners", "rc", "ocv", "modes", "crosstalk", "noise_limit", "variation"})
                    if (a.contains(k)) analysis[k] = a[k];
+               if (!without.isEmpty()) analysis["without_variation"] = without;
                fs::create_directories(run.signoff);
                writeJson(run.signoff / "timing.json", {{"state", "running"}, {"analysis", analysis}});
                if (!a.contains("wait") || a["wait"].toBool()) {

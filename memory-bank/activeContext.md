@@ -17,12 +17,19 @@
   - Gates on the final code: m5_gate `--pdk --osdi --blocks --scan` 98/98 (its transistor runs side by side now: the first time it ran to the end), m3_gate 100/100, m2_gate 40/40, m7_gate's
     characterization step (its scan-enable check restated).
   - Buses in schematics: `sch::bits`, `sch::instances`, `sch::pins` (all users of a schematic read those, never the library's own); `instance_rename`; m7_gate step_bus. A made block's symbol and an SRAM's have a pin a bus (`portSymbol`); symbols made before keep a pin a bit.
+  - Matched pairs in two rows (`constraint_add {rows: 2}`, `layout_pcell_pair {rows}`); m3_gate step_quad.
+  - `cell_copy`, `view_copy`; `cell_rename` carries the instances, configs and ADE setups that name the cell, in every library.
+  - `lib_variation` and `timing_analyze {variation: 3}`: POCV from the PDK's mismatch, by one-sigma moves of each named draw (no random samples). m7_gate step_variation. `pdk_install` writes the slow and fast
+    mismatch sections (a workspace made before has only typ's: install the PDK again). verify_drc and LVS may take four hours, not ten minutes: a chip's DRC had been killed at 600 s, as "exit -1".
   - `ade_high_sigma` (`sim/high_sigma`, ADE's High Sigma): importance sampling. TreeSPICE's `.options draws=FILE` (each draw a normal variable's value) and `treespice --draws` (their names). A small PDK run is 2.4 times
     faster (OSDI parameters by a map, words split without streams); ADE writes a history a few times a second, not at every point.
   - `patterns.stil` (`dft::stil`), played on the netlist by `tools/stil_play.py` in m5_gate. m7_gate cells, chip, rv32i 32/32.
   - `dft_patterns {faults: transition}` (`dft::atSpeed`: the circuit unrolled, a slow net as a stuck-at fault); scan chains ordered by place (`kScanOrder`).
 - **Learned:**
   - Scaled-sigma sampling (fit failure rates at widened spreads) is off by a decade at 5,000 runs; do not go back to it. A normal tail stretched from 200 samples was 10 times too hopeful on the op-amp.
+  - A generator's DRC says nothing when its shapes have no area: a layout's rectangles are closed five-point outlines, and two corners alone draw nothing. LVS caught it.
+  - OpenROAD bfac054 with `sta_pocv_mode`: `report_wns` and `report_worst_slack` add the spread instead of taking it away, and the JSON paths' slacks are means; `report_checks -format end` is right. Its Liberty
+    reader wants `ocv_sigma_*_constraiint` (sic). `o["a"] = o["b"]` on one QJsonObject may copy another key's value: take the value out first.
   - A gate piped into `tail` or `grep` returns their exit code: judge it by its summary line.
   - `i(x1.vm)` is `i(v.x1.vm)`, in TreeSPICE as in ngspice. MOS level 1's gate charge is not conserved: a ring's period moves with the tolerances in both simulators; PSP's does not.
   - OpenSTA's average power is 65 % over what a gate-level test's events cost on gcd: it takes a flip-flop's data and what it holds for unrelated.
@@ -31,7 +38,7 @@
   - A scan enable's limits are the worst over what it chooses between: longer than IHP's, on purpose.
   - Never copy over a program that is running (macOS kills it, and the copy after it): each frozen copy of openvlsi-mcp in a directory of its own.
 - **Open:** a run on screen with the real mouse (the screen was locked); the RISC-V core loses 161 mV for a moment at a clock buffer by the model (110 with clock gates; static: 0.6 mV): worth a look with the owner.
-- **Next:** docs/rebuild.md, "Order"; matched groups in two rows; bridging faults; AOCV.
+- **Next:** docs/rebuild.md, "Order"; bridging faults; AOCV.
 
 ---
 

@@ -22,6 +22,7 @@ struct LibGroup {
     std::map<std::string, std::string> attrs;     // simple attributes, quotes removed
     std::map<std::string, std::string> complex;  // index_1 (...), values (...): the text between the parentheses
     std::vector<LibGroup> groups;
+    size_t end = 0;  // where its closing brace is in the text
 };
 
 struct LibReader {
@@ -76,7 +77,7 @@ struct LibReader {
         for (;;) {
             space();
             if (i >= t.size()) throw std::runtime_error("Liberty: group " + g.type + " (" + g.arg + ") is not closed");
-            if (t[i] == '}') return ++i, g;
+            if (t[i] == '}') return g.end = i++, g;
             const size_t at = i;
             const std::string name = word();
             if (name.empty()) throw std::runtime_error("Liberty: unexpected '" + std::string(1, t[i]) + "' in " + g.type + " (" + g.arg + ")");

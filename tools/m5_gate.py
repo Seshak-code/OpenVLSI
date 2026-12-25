@@ -201,6 +201,19 @@ def step_blocks(m, a, gcd, work):
     check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
 
 
+def step_variation(m, run):
+    """The run's timing with its cells' own mismatch at 3 sigma (lib_variation: some twenty minutes the first time), against the means and a flat derate"""
+    print("On-chip variation from the transistors' mismatch, in the design's timing", flush=True)
+    v = m("lib_variation", flow_run=run)
+    plain, three, flat = (m("timing_analyze", run=run, corners=["typ"], **k) for k in ({}, {"variation": 3}, {"ocv": {"typ": {"early": 0.95, "late": 1.05}}}))
+    slack = {n: (r["setup"][0]["slack_ns"], r["hold"][0]["slack_ns"], r["clocks"][0]["min_period_ns"]) for n, r in (("plain", plain), ("3 sigma", three), ("5 %", flat))}
+    first = three["setup"][0]
+    check(slack["plain"][0] > slack["3 sigma"][0] > slack["5 %"][0] and slack["plain"][1] > slack["3 sigma"][1] and slack["plain"][2] < slack["3 sigma"][2] < slack["5 %"][2],
+          f"{len(v['cells'])} cells; setup slack, hold slack and period, ns: {slack}: 3 sigma costs both checks something, and less than 5 % on every path does")
+    check(abs(first["mean_slack_ns"] - plain["setup"][0]["slack_ns"]) < 1e-3 and (first["slack_ns"] >= 0 or abs(three["wns_ns"] - first["slack_ns"]) < 1e-6) and all(p["slack_ns"] < p["mean_slack_ns"] for p in three["setup"] + three["hold"]),
+          f"each path has its mean and its slack at 3 sigma, and WNS is the worst of these: {three['wns_ns']:.4f} ns, TNS {three['tns_ns']:.4f}")
+
+
 def on_a_tester(m, p):
     """The patterns' STIL, played on the routed netlist by a reader that knows only the file: on the good chip, and with an output held low"""
     import stil_play
@@ -302,6 +315,7 @@ def main():
     p.add_argument("--spice-corner-ns", type=float, default=30.0)  # the first sample that differs on gcd is at 15.5 ns
     p.add_argument("--blocks", action="store_true", help="also build it as a block and place two in another design (about 3 minutes)")
     p.add_argument("--scan", action="store_true", help="also build it with a scan chain and make its test patterns (about 2 minutes)")
+    p.add_argument("--variation", action="store_true", help="also statistical timing from the cells' mismatch: needs --pdk and --osdi")
     p.add_argument("--gating", action="store_true", help="also build it with clock gates, and compare its power; and with a scan chain too (about 3 minutes)")
     p.add_argument("--settings-run", action="store_true", help="also run the flow once more with a setting (about 2 minutes)")
     a = p.parse_args()
@@ -530,6 +544,8 @@ def main():
     step_crosstalk(m, a, run, work)
     if a.platform == "ihp-sg13g2":
         step_eco(m, a, run)
+    if a.variation and a.pdk and a.osdi:
+        step_variation(m, run)
     if a.blocks:
         step_blocks(m, a, gcd, work)
     if a.scan:

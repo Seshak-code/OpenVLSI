@@ -266,6 +266,17 @@ Every cell of a library with its views and their types, in one call: {cell: [{vi
 
 ## Cells
 
+### `cell_copy`
+
+Copies a cell with its properties and all of its views, in this library or into another, as one undo step there. What it places stays placed; its own configs and ADE setups that name it name the copy.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `to` | string | yes | the copy's name |
+| `to_library` | string |  | the library to put it in (default the same) |
+
 ### `cell_create`
 
 Creates an empty cell.
@@ -315,7 +326,7 @@ Sets a cell property (CDF parameters, simulator info, instNamePrefix, ...) to a 
 
 ### `cell_rename`
 
-Renames a cell.
+Renames a cell, and everything in the workspace that names it follows: its instances in schematics and layouts, configs and ADE setups. Each library's change is an undo step of its own. Returns the new name and how many instances moved.
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -324,6 +335,19 @@ Renames a cell.
 | `to` | string | yes | new cell name |
 
 ## Views
+
+### `view_copy`
+
+Copies a view: beside it under another name, or to another cell (made when there is none), in this library or another. One undo step.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cell` | string | yes | cell name |
+| `library` | string | yes | library name |
+| `to_cell` | string |  | the cell to put it in (default the same) |
+| `to_library` | string |  | and the library (default the same) |
+| `to_view` | string |  | the copy's name (default the same) |
+| `view` | string | yes | view name |
 
 ### `view_create`
 
@@ -419,7 +443,8 @@ Adds a layout constraint to a schematic's instances; layout_generate draws by it
 | `cell` | string | yes | cell name |
 | `instances` | array | yes | the instances' names |
 | `library` | string | yes | library name |
-| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A. current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4). symmetry: two devices alike, of any kind, drawn as each other's mirror image about the layout's axis |
+| `rows` | integer |  | a matched pair in 1 row (default) or 2 |
+| `type` | string | yes | matched_pair: two transistors of one size sharing source and body, drawn as one cell, their fingers A B B A (rows 2: B A A B below them). current_mirror: two or more of one length and finger width sharing source, gate and body, drawn as one cell, their pairs of fingers about one centre: B A B for 1 : 2 (ng 2 and 4). symmetry: two devices alike, of any kind, drawn as each other's mirror image about the layout's axis |
 | `view` | string | yes | view name |
 
 ### `constraint_delete`
@@ -1750,6 +1775,7 @@ Generates the master of a matched pair (once per size) and returns its cell's na
 | `l` | number | yes | gate length, database units |
 | `library` | string | yes | library name |
 | `ng` | integer | yes | each one's fingers: 4, 8, ... |
+| `rows` | integer |  | 1 (default), or 2: B A A B below, so that a gradient up the page cancels too (ng 4, crossed over, or 8, 16, ...) |
 | `type` | string | yes | both transistors' kind |
 | `w` | number | yes | each one's total width, database units |
 
@@ -2286,6 +2312,18 @@ A characterization run's result, as lib_characterize returned it when it finishe
 |---|---|---|---|
 | `run` | string | yes | <library>_<cell>/run.N, as lib_characterize and jobs_list name it |
 
+### `lib_variation`
+
+On-chip variation, for timing that knows it (timing_analyze's variation): how far each cell's delays and output transitions spread by the mismatch of its own transistors (Liberate LVF's job). Each random number the process's mismatch models draw for the cell is moved by one sigma in a TreeSPICE run of its own, and the moves add as squares. Kept per cell and corner, so each is done once, and put into the platform's own Liberty as ocv_sigma tables. For the cells a run uses, or those named. Clock gates have none yet.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `cells` | array |  | or these cells |
+| `corner` | string |  | slow, typ (the default) or fast |
+| `flow_run` | string |  | an implementation run, <design>/run.N: every cell in it that has a delay |
+| `library` | string |  | the cells' library (default sg13g2_stdcell; pdk_install_cells) |
+| `wait` | boolean |  | wait for the result (default true); false starts it in the background (jobs_list, job_stop) |
+
 ## Jobs
 
 ### `job_log`
@@ -2757,6 +2795,7 @@ Static timing of a run's routed design through OpenSTA, in every mode at every c
 | `paths` | integer |  | how many paths per group (default 20) |
 | `rc` | object |  | per corner, what to multiply the extracted resistance and capacitance by, as {"slow": {"r": 1.15, "c": 1.1}}; a corner not named keeps what was extracted |
 | `run` | string | yes | an implementation run: <design>/run.N |
+| `variation` | number |  | on-chip variation from the cells' own mismatch (lib_variation, run first): each path is held to its mean delay and this many of its standard deviations, 3 say, the cells' independent spreads adding as squares |
 | `wait` | boolean |  | wait for it (default true) |
 
 ### `timing_report`
