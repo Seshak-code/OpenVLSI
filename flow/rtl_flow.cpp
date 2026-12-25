@@ -167,12 +167,35 @@ static std::string nominalCorner(const Platform& p) {
 Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner) {
     Macros m;
     const std::string wanted = corner.empty() ? nominalCorner(p) : corner;
-    std::ifstream in(fs::path(results) / "6_macros.txt");  // a run from before it was written: none known
+    // A macro given one Liberty has it at every corner, unless its name says its corner (..._typ_1p20V_25C.lib) and one file beside it says this one
+    const auto atCorner = [&](const std::string& file) {
+        const std::string name = fs::path(file).filename().string(), word = "_" + nominalCorner(p) + "_";
+        const size_t at = name.rfind(word);
+        if (at == std::string::npos || wanted == nominalCorner(p)) return file;
+        const std::string start = name.substr(0, at) + "_" + wanted + "_";
+        std::vector<std::string> found;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(fs::path(file).parent_path(), ec))
+            if (e.path().filename().string().rfind(start, 0) == 0) found.push_back(e.path().string());
+        return found.size() == 1 ? found.front() : file;
+    };
+    std::ifstream in(fs::path(results) / "6_macros.txt");
+    if (!in) {  // a run from before the flow wrote it: its configuration's (results is <run>/results/<platform>/<design>/base)
+        const fs::path design = fs::path(results).parent_path();
+        std::ifstream config(design.parent_path().parent_path().parent_path() / "src" / design.filename() / "config.mk");
+        static const std::string key = "export ADDITIONAL_LIBS = ";
+        for (std::string line; std::getline(config, line);) {
+            if (line.rfind(key, 0) != 0) continue;
+            std::istringstream words(line.substr(key.size()));
+            for (std::string f; words >> f;) m.liberty.push_back(atCorner(f));
+        }
+        return m;
+    }
     for (std::string line; std::getline(in, line);) {
         std::istringstream words(line);
         std::string kind, first, second;
         words >> kind >> first >> second;
-        if (kind == "liberty") m.liberty.push_back(first);
+        if (kind == "liberty") m.liberty.push_back(atCorner(first));
         if (kind != "block") continue;
         m.blocks.push_back({first, second});
         const fs::path lib = fs::path(second) / (first + "_" + wanted + ".lib");

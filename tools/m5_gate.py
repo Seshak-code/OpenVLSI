@@ -200,6 +200,46 @@ def step_blocks(m, a, gcd, work):
     check(not bad["passed"], f"and not at 1.6 ns, faster than a block can go: {bad.get('error', '')}")
 
 
+def step_crosstalk(m, a, run, work):
+    """What neighbouring wires do, in the run's timing; with the PDK's models, its predictions against the cells' transistors on the extracted wires."""
+    print("Crosstalk", flush=True)
+    alone = {c["corner"]: c for c in m("timing_analyze", run=run)["corners"]}
+    t = m("timing_analyze", run=run, crosstalk=True)
+    by = {c["corner"]: c for c in t["corners"]}
+    cost = {k: (c["crosstalk"]["setup_slack_without_ns"] - c["setup_slack_ns"], c["crosstalk"]["hold_slack_without_ns"] - c["hold_slack_ns"]) for k, c in by.items()}
+    check(set(by) == {"slow", "typ", "fast"} and all(s > 0 and h > -1e-3 for s, h in cost.values()) and all(abs(c["crosstalk"]["setup_slack_without_ns"] - alone[k]["setup_slack_ns"]) < 0.02 for k, c in by.items()),
+          "counting the neighbours takes from both checks at every corner, from what the plain analysis gives: " + ", ".join(f"{k} setup {s * 1e3:.0f} ps, hold {h * 1e3:.1f} ps" for k, (s, h) in cost.items()))
+    x = by["typ"]["crosstalk"]
+    check(0.1 < x["coupled_part"] < 0.9 and 1 < x["most_loaded"]["factor"] <= 3 and x["noise"]["worst"], f"{x['coupled_part']:.0%} of the wires' capacitance is to neighbours; {x['most_loaded']['net']} may see {x['most_loaded']['factor']:.2f} times its own; "
+          f"the largest bump, on {x['noise']['worst'][0]['net']}, {x['noise']['worst'][0]['peak']:.2f} of the supply")
+    strict = m("timing_analyze", run=run, crosstalk=True, corners=["typ"], noise_limit=0.05)["corners"][0]["crosstalk"]["noise"]["over"]
+    check(strict > x["noise"]["over"], f"a limit of 5 % flags more of them: {strict} against {x['noise']['over']}")
+    if not (a.pdk and a.osdi):
+        return
+    import crosstalk_check
+    if "sg13g2" not in m("workspace_libraries"):
+        m("pdk_install", pdk="ihp-sg13g2", root=os.path.abspath(a.pdk), osdi=os.path.abspath(a.osdi))
+    if "sg13g2_stdcell" not in m("workspace_libraries"):
+        m("pdk_install_cells", set="stdcell")
+    design, _ = run.split("/")
+    extracted = os.path.join(work, "implementation", run, "results", a.platform, design, "base", "6_final.spef")
+    names, nets, _ = crosstalk_check.spef(extracted)
+    held = {i: crosstalk_check.driver(n) for i, n in nets.items()}
+    # the nets with most of their load on neighbours, and a few from the middle
+    ranked = sorted((i for i in nets if held[i] and nets[i]["cap"]), key=lambda i: -sum(c for _, b, c in nets[i]["cap"] if b) / float(held[i][1].rsplit("_", 1)[1]))
+    pick = [names[i] for i in ranked[:5] + ranked[len(ranked) // 4:len(ranked) // 4 + 3]]
+    ohm = {names[i]: 3009 / float(held[i][1].rsplit("_", 1)[1]) for i in ranked}  # an inverter's, pulling down, in the typical Liberty
+    models = [".param mc_mismatch=0", f'.osdi "{os.path.abspath(a.osdi)}"', f'.lib "{work}/sg13g2_lv.lib" mos_tt', ".temp 25"]
+    got = crosstalk_check.check(extracted, os.path.join(work, "sg13g2_stdcell.sp"), models, os.path.join(a.flowdir, "platforms", a.platform, "lib/sg13g2_stdcell_typ_1p20V_25C.lib"),
+                                os.path.join(os.path.dirname(os.path.abspath(a.mcp)), "treespice"), pick, resistance=ohm)
+    for g in got:
+        print(f"    {g['net']}: {g['quiet']:.0f} ps alone, {g['against']:.0f} with its neighbours against it, {g['bound']:.0f} predicted; bump {g['bump']:.3f}, {g['bump_model']:.3f} predicted", flush=True)
+    off = [g["bound"] / g["against"] - 1 for g in got]
+    check(all(-0.05 < o < 0.10 for o in off) and max(g["against"] / g["quiet"] for g in got) > 1.1, f"the transistors, their neighbours switching at the worst moment, are as late as predicted: {min(off):+.1%} to {max(off):+.1%}, where the neighbours add up to {max(g['against'] / g['quiet'] - 1 for g in got):.0%}")
+    over = [g["bump_model"] / g["bump"] for g in got if g["bump"] > 0.02]
+    check(over and all(1 <= o < 2.2 for o in over), f"and a quiet net is bumped less than predicted: {min(over):.2f} to {max(over):.2f} times the transistors'")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mcp", required=True)
@@ -407,6 +447,7 @@ def main():
     check(counts["place"]["shapes"] < counts["route"]["shapes"], f"routing adds its wires: place {counts['place']['shapes']} shapes, route {counts['route']['shapes']}")
     wide = counts["route"]["box"]["x1"] - counts["route"]["box"]["x0"]
     check(abs(wide - (final_box["x1"] - final_box["x0"])) < 2, f"the stages share the die: {wide:.1f} um against the final {final_box['x1'] - final_box['x0']:.1f} um")
+    step_crosstalk(m, a, run, work)
     if a.blocks:
         step_blocks(m, a, gcd, work)
     if a.scan:

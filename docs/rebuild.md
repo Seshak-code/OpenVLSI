@@ -379,7 +379,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | Genus, Joules | Yosys through ORFS, any ORFS setting; power at every stage, and a routed design's with a gate-level test's activity at its clock (`power_analyze`) | Clock gating and retiming knobs |
 | Innovus | OpenROAD through ORFS, every stage's layout, MMMC modes and corners in timing, hard macros, pad ring; hierarchy (a run built as a block, placed whole by others, through timing, LVS, proof and simulation) | Interactive floorplan and power planning, ECO |
 | Modus | Scan chains (`flow_run`'s `scan_chains`, OpenROAD's); stuck-at patterns (`dft_patterns`): random, PODEM, then SAT, every fault shown or proven untestable; chain and reset tests; checked on the routed netlist in Icarus, faults forced (gcd 98.7 %, 81 patterns; RV32I 20,534 faults in 5 s) | Transition and bridging faults, compression, memory BIST, STIL, chains ordered by place |
-| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once) | AOCV/POCV, SI (crosstalk), path-based analysis, timing ECO |
+| Tempus | OpenSTA at every corner and mode, RC derates, on-chip variation (`ocv`: early and late, the shared clock path counted once); crosstalk (`crosstalk`: delays with the neighbours that can switch together, within 4 % of the transistors' on extracted wires; bumps on quiet nets, a screen on the high side); paths through macros and of half a cycle | AOCV/POCV, path-based analysis, timing ECO |
 | Voltus | Static IR; electromigration of the grid against the process's limits, wire by width and via by cuts | Dynamic IR, signal nets' electromigration, package models |
 | Quantus | OpenRCX SPEF; extraction of hand-drawn layout (C to ground) | Coupling as coupling, field-solver modes, wire R of hand-drawn layout |
 | Pegasus | KLayout DRC, LVS, ERC, antenna and density; IHP, SkyWater 130 | DFM: litho hotspots, CMP, critical area |
@@ -397,7 +397,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 6. `sp` in TreeSPICE (done 2026-12-24); accuracy presets.
 7. Layout: guard rings, chop and matched pairs (done 2026-12-24); symmetry, mirrors.
 8. DFT: scan insertion (OpenROAD) and ATPG (done 2026-12-24).
-9. Sign-off depth: OCV derates, electromigration, power from activity (done 2026-12-24); SI, dynamic IR.
+9. Sign-off depth: OCV derates, electromigration, power from activity, crosstalk (done 2026-12-24); dynamic IR.
 
 ## What runs today, tool by tool (2026-11-05)
 

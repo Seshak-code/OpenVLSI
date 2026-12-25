@@ -124,7 +124,7 @@ endif()
 
 # ── Flow backends (Yosys / OpenROAD / KLayout drivers, report parsers) and the RV32I SoC ─────────────────────────
 add_library(openvlsi_flow STATIC flow/yosys_log_parser.cpp flow/openroad_report_parser.cpp
-            flow/klayout_report_parser.cpp flow/def_parser.cpp flow/rtl_flow.cpp)
+            flow/klayout_report_parser.cpp flow/def_parser.cpp flow/rtl_flow.cpp flow/crosstalk.cpp)
 target_include_directories(openvlsi_flow PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(openvlsi_flow PUBLIC openvlsi_proc)  # the tools run as processes: nothing of the engine
 add_library(openvlsi_soc STATIC soc/rv32i.cpp soc/soc.cpp)
@@ -166,7 +166,7 @@ set_tests_properties(test_library_manager test_view_editor test_ade_explorer tes
 target_compile_definitions(test_mcp PRIVATE OPENVLSI_MCP_EXE="$<TARGET_FILE:openvlsi-mcp>")
 
 # The flow and SoC gates skip (and pass) without their tools: ~/eda (scripts/setup_eda_tools.sh), datasets/
-foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal test_dft)
+foreach(t test_eda_drivers test_rtl_flow test_firmware_on_silicon test_soc_hello test_flow_commands test_formal test_dft test_crosstalk)
     add_executable(${t} tests/${t}.cpp)
     add_test(NAME ${t} COMMAND ${t})
     target_link_libraries(${t} PRIVATE openvlsi_flow openvlsi_soc)

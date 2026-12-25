@@ -194,10 +194,8 @@ void addDftCommands(Registry& r) {
                QJsonArray liberty;
                for (const auto& f : pdk->liberty) liberty.append(q(flow::platformFile(*pdk, flowDir, f)));
                QJsonArray macros;
-               // its memories and its blocks (a run from before the flow listed them: those of its settings)
+               // its memories and its blocks
                for (const auto& f : flow::macrosOf(*pdk, (dir / "results" / s(rec, "platform") / design / "base").string()).liberty) macros.append(q(f));
-               std::istringstream more(macros.isEmpty() ? rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString() : std::string());
-               for (std::string f; more >> f;) macros.append(q(f));
                a["liberty"] = liberty;
                a["macros"] = macros;
                const auto [out, n] = numberedDirectory(base(c) / "patterns" / design, "run.");

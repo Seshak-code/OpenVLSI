@@ -536,10 +536,8 @@ void addFormalCommands(Registry& r) {
                    if (!a.contains("netlist")) a["netlist"] = q(routed.string());
                    QJsonArray liberty, macros = a["macros"].toArray();
                    for (const auto& f : pdk->liberty) liberty.append(q(flow::platformFile(*pdk, flowDir, f)));
-                   // its memories and its blocks (a run from before the flow listed them: those of its settings)
+                   // its memories and its blocks
                    for (const auto& f : flow::macrosOf(*pdk, (dir / "results" / s(rec, "platform") / design / "base").string()).liberty) macros.append(q(f));
-                   std::istringstream more(macros.isEmpty() ? rec["settings"].toObject()["ADDITIONAL_LIBS"].toString().toStdString() : std::string());
-                   for (std::string f; more >> f;) macros.append(q(f));
                    a["liberty"] = liberty;
                    a["macros"] = macros;
                    a["top"] = rec["top"];

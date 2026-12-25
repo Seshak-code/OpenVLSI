@@ -1,6 +1,7 @@
 // Tempus's and Voltus's roles over an implementation run: static timing through OpenSTA, IR drop and electromigration through OpenROAD's PSM,
 // with the routed design's own parasitics. Results land in the run's directory (signoff/), so they survive the app.
 #include "cmd/registry.h"
+#include "flow/crosstalk.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
 #include "flow/vcd.h"
@@ -75,15 +76,16 @@ Run runOf(Context& c, const QJsonObject& a) {
 }
 
 // The script's common start: libraries, the routed design, its constraints, and the best parasitics the run has
-// (sdc: other constraints than the run's own; parasitics: another SPEF than the run's own)
-std::string loadDesign(const Run& r, const RtlFlowTools& tools, bool* spef, const std::string& corner = {}, const fs::path& sdc = {}, const fs::path& parasitics = {}) {
+// (sdc: other constraints than the run's own; parasitics: another SPEF than the run's own, and earliest one more for the earliest arrivals)
+std::string loadDesign(const Run& r, const RtlFlowTools& tools, bool* spef, const std::string& corner = {}, const fs::path& sdc = {}, const fs::path& parasitics = {}, const fs::path& earliest = {}) {
     std::ostringstream t;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) t << "read_liberty " << flow::platformFile(*r.pdk, tools.flowDir, lib) << "\n";
     for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) t << "read_liberty " << lib << "\n";  // else a path into a macro is no path
     t << "read_db " << (r.results / "6_final.odb").string() << "\nread_sdc {" << (sdc.empty() ? r.results / "6_final.sdc" : sdc).string() << "}\nsource "
       << flow::platformFile(*r.pdk, tools.flowDir, r.pdk->setRC) << "\n";
     *spef = fs::exists(r.results / "6_final.spef");
-    if (*spef) t << "read_spef " << (parasitics.empty() ? r.results / "6_final.spef" : parasitics).string() << "\n";
+    if (!earliest.empty()) t << "set_operating_conditions -analysis_type on_chip_variation\nread_spef -max " << parasitics.string() << "\nread_spef -min " << earliest.string() << "\n";
+    else if (*spef) t << "read_spef " << (parasitics.empty() ? r.results / "6_final.spef" : parasitics).string() << "\n";
     else t << "estimate_parasitics -global_routing\n";
     return t.str();
 }
@@ -94,6 +96,8 @@ struct View {
     fs::path sdc;       // empty: the run's own
     double r = 1, c = 1;  // what the extracted resistance and capacitance are multiplied by
     double early = 1, late = 1;  // on-chip variation: what the delays of the early and late paths of a check are multiplied by
+    bool crosstalk = false;
+    double noiseLimit = 0;  // the largest bump on a quiet net, as a part of the supply
 };
 
 // The run's SPEF with every resistance and capacitance scaled, by its unit lines: the values themselves stay as extracted.
@@ -157,6 +161,72 @@ QJsonArray pathsIn(const fs::path& file) {
     return out;
 }
 
+QJsonArray worstFirst(std::vector<QJsonObject> all, size_t most) {
+    std::stable_sort(all.begin(), all.end(), [](const QJsonObject& a, const QJsonObject& b) { return a["slack_ns"].toDouble() < b["slack_ns"].toDouble(); });
+    QJsonArray list;
+    for (size_t k = 0; k < all.size() && k < most; ++k) list.append(all[k]);
+    return list;
+}
+
+// Every net's switching times, for flow/crosstalk: its driver's arrivals and slews, and the driver's resistance each way. After a timing update (without one
+// OpenSTA crashes on an arrival).
+const char* kSwitching = R"TCL(report_worst_slack -max -digits 6
+report_worst_slack -min -digits 6
+set out [open switching.txt w]
+foreach net [get_nets *] {
+  set pin [lindex [get_pins -quiet -of_objects $net -filter "direction==output"] 0]
+  if { $pin eq "" } { continue }
+  set full [get_full_name $pin]
+  set inst [lindex [get_cells -of_objects $pin] 0]
+  set kind "[get_property $inst ref_name]/[lindex [split $full /] end]"
+  if { ![info exists resistance($kind)] } {
+    set resistance($kind) "0\t0"
+    catch {
+      set of [lindex [get_lib_pins */$kind] 0]
+      set scale [sta::unit_scale resistance]
+      set resistance($kind) "[expr {[get_property $of drive_resistance_max_fall] * $scale}]\t[expr {[get_property $of drive_resistance_max_rise] * $scale}]"
+    }
+  }
+  set pins 0
+  foreach load [get_pins -quiet -of_objects $net -filter "direction==input"] {
+    set of "[get_property [lindex [get_cells -of_objects $load] 0] ref_name]/[lindex [split [get_full_name $load] /] end]"
+    if { ![info exists capacitance($of)] } {
+      set capacitance($of) 0
+      catch { set capacitance($of) [expr {[get_property [lindex [get_lib_pins */$of] 0] capacitance] * [sta::unit_scale capacitance] * 1e12}] }
+    }
+    set pins [expr {$pins + $capacitance($of)}]
+  }
+  set line "[get_full_name $net]\t$resistance($kind)\t$pins"
+  foreach what {arrival_min_rise arrival_max_rise arrival_min_fall arrival_max_fall slew_min_rise slew_max_rise slew_min_fall slew_max_fall} { append line "\t[get_property $pin $what]" }
+  puts $out $line
+}
+close $out
+)TCL";
+
+std::map<std::string, flow::Switching> switchingIn(const fs::path& file, const flow::Spef& spef, double unit) {
+    std::map<std::string, flow::Switching> at;
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line);
+        std::string name, w;
+        std::vector<double> v;
+        std::getline(words, name, '\t');
+        while (std::getline(words, w, '\t')) v.push_back(w == "INF" || w == "-INF" || w == "NA" || w.empty() ? NAN : std::atof(w.c_str()));
+        if (v.size() != 11) throw std::runtime_error("OpenSTA's switching times do not read: " + line);
+        name.erase(std::remove(name.begin(), name.end(), '\\'), name.end());
+        flow::Switching s{{v[3] * unit, v[4] * unit}, {v[5] * unit, v[6] * unit}, {v[7] * unit, v[8] * unit}, {v[9] * unit, v[10] * unit}, v[0], v[1], v[2], true, false};
+        for (size_t k = 3; k < 11; ++k) s.switches = s.switches && std::isfinite(v[k]) && std::fabs(v[k]) < 1e9;  // a tie cell's output never arrives
+        at[name] = s;
+    }
+    if (at.empty()) throw std::runtime_error("OpenSTA gave no switching times");
+    // a net no cell drives comes from outside, whenever it likes, with an edge as fast as any here
+    double fastest = 1;
+    for (const auto& [name, s] : at) if (s.switches) fastest = std::min({fastest, s.riseSlew[0], s.fallSlew[0]});
+    for (const auto& n : spef.nets)
+        if (!at.count(n.name)) at[n.name] = {{0, 0}, {0, 0}, {fastest, fastest}, {fastest, fastest}, 0, 0, 0, true, true};
+    return at;
+}
+
 // One view, in its own OpenROAD: its libraries, the routed design, its constraints and its parasitics. Throws why it could not.
 // ponytail: a process per view; define_corners and one process per mode is the upgrade when runs get long.
 QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowTools& tools, const std::atomic<bool>* cancel) {
@@ -171,45 +241,122 @@ QJsonObject timingAt(const Run& r, const View& view, int paths, const RtlFlowToo
         if (!fs::exists(r.results / "6_final.spef")) throw std::runtime_error(label + ": the run has no extracted parasitics to derate");
         derateSpef(r.results / "6_final.spef", dir / "derated.spef", view.r, view.c);
     }
-    const std::string script = loadDesign(r, tools, &spef, corner, view.sdc, derated ? dir / "derated.spef" : fs::path()) +
+    fs::path wires = derated ? dir / "derated.spef" : fs::path(), earliest;
+    QJsonObject crosstalk;
+    if (view.crosstalk) {
+        // Timed as extracted for the edges' speeds; then with every neighbour lined up, which gives the widest windows there can be; then twice more with
+        // only the neighbours whose windows meet. Each pass's windows hold the true ones, so each result is a bound.
+        const flow::Spef extracted = flow::readSpef((derated ? wires : r.results / "6_final.spef").string());
+        const double unit = r.pdk->nsPerTimeUnit;
+        double period = 0;
+        std::map<std::string, flow::Switching> at;
+        flow::Factors by;
+        static const QRegularExpression slack("worst slack (max|min) (-?[0-9.eE+-]+)"), clockLine("CLOCK_PERIOD (\\S+) ([0-9.eE+-]+)");
+        for (int pass = 0; pass < 4; ++pass) {
+            const std::string load = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest) + (pass ? "" : "set_operating_conditions -analysis_type on_chip_variation\n") +
+                                     "set_timing_derate -early " + std::to_string(view.early) + "\nset_timing_derate -late " + std::to_string(view.late) + "\n";
+            if (!openroad(tools, dir, load + "foreach c [all_clocks] { puts \"CLOCK_PERIOD [get_name $c] [get_property $c period]\" }\n" + kSwitching, cancel, &log, &why)) throw std::runtime_error(label + ": " + why);
+            at = switchingIn(dir / "switching.txt", extracted, unit);
+            if (!pass) {
+                for (auto it = slack.globalMatch(q(log)); it.hasNext();) {
+                    const auto m = it.next();
+                    crosstalk[m.captured(1) == "max" ? "setup_slack_without_ns" : "hold_slack_without_ns"] = m.captured(2).toDouble() * unit;
+                }
+                // ponytail: several clocks of different periods never line up for good, so nothing is ruled out between them; per pair of clocks is the upgrade
+                std::set<double> periods;
+                for (auto it = clockLine.globalMatch(q(log)); it.hasNext();) periods.insert(it.next().captured(2).toDouble() * unit);
+                if (periods.size() == 1) period = *periods.begin();
+            }
+            if (pass == 3) break;  // its windows are for the bumps
+            by = flow::factors(extracted, at, period, pass > 0);
+            wires = dir / "latest.spef", earliest = dir / "earliest.spef";
+            std::ofstream late(wires), early(earliest);
+            flow::writeSpef(extracted, by.late, late);
+            flow::writeSpef(extracted, by.early, early);
+            if (!pass) {  // kept for tools/crosstalk_check.py: the bound itself, before any neighbour is ruled out
+                std::ofstream all(dir / "lined_up.spef");
+                flow::writeSpef(extracted, by.late, all);
+            }
+            if (!late.flush() || !early.flush()) throw std::runtime_error(label + ": cannot write the parasitics in " + dir.string());
+        }
+        double coupled = 0, all = 0;
+        for (const auto& n : extracted.nets) all += n.total(), coupled += n.total() - n.ground;
+        const size_t worst = size_t(std::max_element(by.late.begin(), by.late.end()) - by.late.begin());
+        crosstalk["coupled_part"] = all > 0 ? coupled / all : 0;
+        crosstalk["most_loaded"] = QJsonObject{{"net", q(extracted.nets[worst].name)}, {"factor", by.late[worst]}};
+        QJsonArray list;
+        int over = 0;
+        for (const auto& b : flow::bumps(extracted, at, period)) {
+            over += b.peak > view.noiseLimit;
+            if (list.size() >= 20) continue;
+            QJsonArray from;
+            for (size_t k = 0; k < b.from.size() && k < 5; ++k) from.append(q(extracted.nets[(size_t)b.from[k]].name));
+            list.append(QJsonObject{{"net", q(extracted.nets[(size_t)b.net].name)}, {"peak", b.peak}, {"driver_ohm", QJsonArray{at[extracted.nets[(size_t)b.net].name].low, at[extracted.nets[(size_t)b.net].name].high}}, {"from", from}});
+        }
+        crosstalk["noise"] = QJsonObject{{"limit", view.noiseLimit}, {"over", over}, {"worst", list}};
+    }
+    const std::string script = loadDesign(r, tools, &spef, corner, view.sdc, wires, earliest) +
                                "set_timing_derate -early " + std::to_string(view.early) + "\nset_timing_derate -late " + std::to_string(view.late) + "\n" +
-                               "report_wns\nreport_tns\nreport_clock_min_period\nreport_checks -path_delay max -group_path_count " + std::to_string(paths) +
-                               " -format json > setup.json\nreport_checks -path_delay min -group_path_count " + std::to_string(paths) + " -format json > hold.json\n";
+                               "foreach c [all_clocks] { puts \"CLOCK_PERIOD [get_name $c] [get_property $c period]\" }\nreport_wns\nreport_tns\nreport_clock_min_period\nreport_checks -path_delay max -group_path_count " + std::to_string(paths) +
+                               " -format json > setup.json\n"
+                               // from one edge of a clock to the other: report_clock_min_period leaves these out
+                               "report_checks -path_delay max -rise_from [all_clocks] -fall_to [all_clocks] -group_path_count 500 -format json > half_rf.json\n"
+                               "report_checks -path_delay max -fall_from [all_clocks] -rise_to [all_clocks] -group_path_count 500 -format json > half_fr.json\nreport_checks -path_delay min -group_path_count " + std::to_string(paths) + " -format json > hold.json\n";
     if (!openroad(tools, dir, script, cancel, &log, &why)) throw std::runtime_error(label + ": " + why);
     const double unit = r.pdk->nsPerTimeUnit;
     static const QRegularExpression wns("wns max (-?[0-9.eE+-]+)"), tns("tns max (-?[0-9.eE+-]+)"), period("(\\S+) period_min = (-?[0-9.eE+-]+) fmax = (-?[0-9.eE+-]+)");
     const QString text = q(log);
     const auto wm = wns.match(text), tm = tns.match(text);
+    // A path with half a cycle (an SRAM on the falling edge) limits the period twice as hard: T - 2 slack, between registers, on an even clock.
+    // ponytail: of each kind's 500 worst; a clock of another duty needs its own waveform in this
+    std::map<QString, double> halves;
+    static const QRegularExpression made("CLOCK_PERIOD (\\S+) ([0-9.eE+-]+)");
+    std::map<QString, double> periodOf;
+    for (auto c = made.globalMatch(text); c.hasNext();) {
+        const auto m = c.next();
+        periodOf[m.captured(1)] = m.captured(2).toDouble() * unit;
+    }
+    for (const char* file : {"half_rf.json", "half_fr.json"})
+        for (const auto& v : readJson(dir / file)["checks"].toArray()) {
+            const QJsonObject p = v.toObject();
+            const QString clock = p["target_clock"].toString();
+            if (p["source_clock"] != p["target_clock"] || !p["startpoint"].toString().contains('/') || !p["endpoint"].toString().contains('/')) continue;
+            if (!periodOf.count(clock)) throw std::runtime_error(label + ": OpenSTA gave no period for " + clock.toStdString() + ", which has paths of half a cycle");
+            halves[clock] = std::max(halves[clock], periodOf[clock] - 2 * p["slack"].toDouble() * 1e9);
+        }
     QJsonArray clocks;
     auto it = period.globalMatch(text);
     while (it.hasNext()) {
         const auto m = it.next();
         // period_min is in the library's time unit; fmax is MHz at a nanosecond library's scale: derive it from the period
-        const double ns = m.captured(2).toDouble() * unit;
-        clocks.append(QJsonObject{{"clock", m.captured(1)}, {"min_period_ns", ns}, {"fmax_mhz", ns > 0 ? 1000.0 / ns : 0.0}});
+        const double whole = m.captured(2).toDouble() * unit, half = halves.count(m.captured(1)) ? halves[m.captured(1)] : 0, ns = std::max(whole, half);
+        clocks.append(QJsonObject{{"clock", m.captured(1)}, {"min_period_ns", ns}, {"half_cycle_limit", half > whole}, {"fmax_mhz", ns > 0 ? 1000.0 / ns : 0.0}});
     }
     if (!wm.hasMatch() || !tm.hasMatch()) throw std::runtime_error(label + ": OpenSTA printed no WNS or TNS");
     if (clocks.isEmpty()) throw std::runtime_error(label + ": OpenSTA printed no clock period (do its constraints create a clock?)");
+    // OpenSTA lists its path groups one after another (the asynchronous checks first): the worst of all is wanted first
     const auto tagged = [&](const fs::path& file) {
-        QJsonArray out;
+        std::vector<QJsonObject> all;
         for (const auto& v : pathsIn(file)) {
             QJsonObject p = v.toObject();
             p["corner"] = q(corner);
             p["mode"] = q(view.mode);
-            out.append(p);
+            all.push_back(p);
         }
-        return out;
+        return worstFirst(all, all.size());
     };
     const QJsonArray setup = tagged(dir / "setup.json"), hold = tagged(dir / "hold.json");
     if (setup.isEmpty() || hold.isEmpty()) throw std::runtime_error(label + ": OpenSTA reported no paths");
     QJsonArray libs;
     for (const auto& lib : flow::libertyFor(*r.pdk, corner)) libs.append(q(fs::path(lib).filename().string()));
     for (const auto& lib : flow::macrosOf(*r.pdk, r.results.string(), corner).liberty) libs.append(q(fs::path(lib).filename().string()));
-    return {{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}}, {"ocv", QJsonObject{{"early", view.early}, {"late", view.late}}},
+    QJsonObject out{{"mode", q(view.mode)}, {"corner", q(corner)}, {"liberty", libs}, {"rc", QJsonObject{{"r", view.r}, {"c", view.c}}}, {"ocv", QJsonObject{{"early", view.early}, {"late", view.late}}},
             {"wns_ns", wm.captured(1).toDouble() * unit}, {"tns_ns", tm.captured(1).toDouble() * unit}, {"clocks", clocks},
             {"setup_slack_ns", setup[0].toObject()["slack_ns"]}, {"hold_slack_ns", hold[0].toObject()["slack_ns"]},
             {"met", setup[0].toObject()["slack_ns"].toDouble() >= 0 && hold[0].toObject()["slack_ns"].toDouble() >= 0}, {"setup", setup}, {"hold", hold},
             {"parasitics", spef ? "extracted (SPEF)" : "estimated from global routing"}};
+    if (view.crosstalk) out["crosstalk"] = crosstalk;  // its bumps are a screen, not a verdict: met stays the timing's
+    return out;
 }
 
 // Every view asked for, at once; the report's top level is the worst of them, and each path says whose it is. `analysis` is
@@ -256,16 +403,10 @@ void analyzeTiming(const Run& r, const std::vector<View>& views, int paths, cons
         for (const auto& v : c["setup"].toArray()) allSetup.push_back(v.toObject());
         for (const auto& v : c["hold"].toArray()) allHold.push_back(v.toObject());
     }
-    const auto worstFirst = [&](std::vector<QJsonObject>& all) {
-        std::stable_sort(all.begin(), all.end(), [](const QJsonObject& a, const QJsonObject& b) { return a["slack_ns"].toDouble() < b["slack_ns"].toDouble(); });
-        QJsonArray list;
-        for (size_t k = 0; k < all.size() && (int)k < paths; ++k) list.append(all[k]);
-        return list;
-    };
     QJsonArray clockList;
     for (const auto& [name, clock] : clocks) clockList.append(clock);
     writeJson(r.signoff / "timing.json", {{"state", "done"}, {"parasitics", results[0]["parasitics"]}, {"corners", perCorner}, {"wns_ns", wns}, {"tns_ns", tns}, {"clocks", clockList},
-                                          {"setup", worstFirst(allSetup)}, {"hold", worstFirst(allHold)}, {"met", met}, {"analysis", analysis}});
+                                          {"setup", worstFirst(allSetup, (size_t)paths)}, {"hold", worstFirst(allHold, (size_t)paths)}, {"met", met}, {"analysis", analysis}});
 }
 
 // What a power analysis takes its activity from: a gate-level test's recording, else OpenSTA's own estimate
@@ -539,6 +680,8 @@ void addSignoffCommands(Registry& r) {
                                                                                            "a corner not named keeps what was extracted"}}},
                                     {"ocv", QJsonObject{{"type", "object"}, {"description", "on-chip variation: per corner, what early and late path delays are multiplied by, as {\"slow\": {\"early\": 0.95, \"late\": 1.05}}; "
                                                                                             "the clock path both share is counted once"}}},
+                                    {"crosstalk", param("boolean", "count what neighbouring wires do: arrivals later (earlier for hold) by the neighbours that can switch against (with) each net at the same time; and, as a screen on the high side, the bump on each quiet net (crosstalk.noise). Needs the extracted parasitics")},
+                                    {"noise_limit", param("number", "with crosstalk: the largest bump allowed on a quiet net, as a part of the supply (default 0.5)")},
                                     {"modes", QJsonObject{{"type", "array"}, {"description", "the modes, as [{\"name\": \"func\"}, {\"name\": \"scan\", \"sdc\": \"/abs/scan.sdc\"}]; sdc left out is the run's own constraints"},
                                                           {"items", object({{"name", param("string", "the mode's name: letters, digits, _")}}, {{"sdc", param("string", "its constraints: an absolute path")}})}}},
                                     {"wait", param("boolean", "wait for it (default true)")}}),
@@ -594,16 +737,21 @@ void addSignoffCommands(Registry& r) {
                }
                if (a.contains("modes") && modes.empty()) throw std::invalid_argument("modes names at least one");
                if (modes.empty()) modes.emplace_back("func", fs::path());
+               const bool crosstalk = a["crosstalk"].toBool();
+               const double noiseLimit = a["noise_limit"].toDouble(0.5);
+               if (a.contains("noise_limit") && !crosstalk) throw std::invalid_argument("noise_limit goes with crosstalk");
+               if (!(noiseLimit > 0 && noiseLimit < 1)) throw std::invalid_argument("noise_limit is a part of the supply, between 0 and 1");
+               if (crosstalk && !fs::exists(run.results / "6_final.spef")) throw std::runtime_error("the run has no extracted parasitics to find crosstalk in");
                std::vector<View> views;
                for (const auto& [mode, sdc] : modes)
                    for (const auto& corner : corners) {
                        const QJsonObject f = rc[q(corner)].toObject();
                        const QJsonObject v = ocv[q(corner)].toObject();
-                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1), v["early"].toDouble(1), v["late"].toDouble(1)});
+                       views.push_back({mode, corner, sdc, f["r"].toDouble(1), f["c"].toDouble(1), v["early"].toDouble(1), v["late"].toDouble(1), crosstalk, noiseLimit});
                    }
                if (!rc.isEmpty() && !fs::exists(run.results / "6_final.spef")) throw std::runtime_error("the run has no extracted parasitics to derate");
                QJsonObject analysis{{"paths", paths}};
-               for (const char* k : {"corners", "rc", "ocv", "modes"})
+               for (const char* k : {"corners", "rc", "ocv", "modes", "crosstalk", "noise_limit"})
                    if (a.contains(k)) analysis[k] = a[k];
                fs::create_directories(run.signoff);
                writeJson(run.signoff / "timing.json", {{"state", "running"}, {"analysis", analysis}});

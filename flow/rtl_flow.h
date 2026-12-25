@@ -77,7 +77,7 @@ struct Block { std::string cell, results; };
 // What a finished run placed besides standard cells, from the list the flow left in its results
 struct Macros {
     std::vector<Block> blocks;
-    std::vector<std::string> liberty;  // each macro's, at the corner asked for ("": the flow's own); one given with a single Liberty has it at every corner
+    std::vector<std::string> liberty;  // each macro's, at the corner asked for ("": the flow's own); its file for that corner where there is one
 };
 Macros macrosOf(const Platform& p, const std::string& results, const std::string& corner = {});
 

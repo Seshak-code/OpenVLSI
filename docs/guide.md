@@ -144,6 +144,7 @@ From a run's tab:
   - `modes`: other constraints for the same chip, as `[{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]`. Every mode runs at every corner, and each path names its mode.
   - `rc`: what to multiply the extracted resistance and capacitance by at a corner, as `{"slow": {"r": 1.15, "c": 1.1}}`. The open PDKs extract one RC corner, so this is how the wires get corners; the factors are yours to choose.
   - `ocv`: on-chip variation, as `{"slow": {"early": 0.95, "late": 1.05}}`: how much faster and slower than nominal the two paths of a check may be.
+  - `crosstalk`: counts what neighbouring wires do. A wire is slower while its neighbours switch the other way, and quicker while they switch with it; only neighbours that can switch at the same time count. The summary says what they cost each corner. It also counts the quiet nets they may bump past `noise_limit` of the supply: a screen that reads high (by half, against the transistors), so a net it names is one to look at, not a failure, and it leaves the verdict alone.
   - **Analyze** runs the last setup again.
 - **Check Equivalence** (`formal_equivalence`) proves that the routed netlist does what the RTL says, for every input. Registers are matched by name; a state machine that synthesis encoded
   anew is followed from reset; a memory must see the same inputs on both sides. When something differs, the tab names the outputs and registers. An RV32I core takes about two seconds.

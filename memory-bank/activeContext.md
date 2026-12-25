@@ -16,6 +16,8 @@
   - Matched pairs: `constraint_add` (Shift+M), drawn A B B A by `layout_generate` (`layout_pcell_pair`); m3_gate 92/92.
   - LVS holds the top's pins to the schematic's by name (`flow::pinsByName`): the decks compare shape alone, so a pair with its inputs traded had matched.
   - Hierarchy: `flow_run {block}` and `{blocks}`; a run's `6_macros.txt` (`flow::macrosOf`) says what else its timing, proof and gate-level test must read. m5_gate `--blocks` 8/8.
+  - `timing_analyze`: `crosstalk` (`flow/crosstalk`, checked on transistors by `tools/crosstalk_check.py` in m5_gate); reads a macro's Liberty at each corner;
+    each corner's slack is its worst path's (it was the first OpenSTA listed: the reset group's); half-cycle paths in the minimum period (OpenSTA leaves them out).
 - **Learned:**
   - openvlsi-mcp attaches to an app open on that workspace: an old app answers with old code.
   - Yosys: `equiv_simple` is hopeless on a CPU; cut matched registers (`expose -shared -dff -evert-dff`) and sweep in ABC. `connect -set` drops the net's readers without `-nounset`.
@@ -24,6 +26,7 @@
   - A flip-flop's leakage falls like 1/t: 100 ns reads double; it settles by 10 us.
   - ngspice steps `.sp` and `.noise` by exact decades but refits `.ac`'s: compare by frequency, not by index. Its noise figure's reference is the
     circuit's temperature (ours is 290 K, the definition): they agree at 16.85 C.
+  - OpenSTA: `get_property ... arrival_*` crashes before a timing update; `drive_resistance` is in the library's unit (kohm). A cell holding still has 0.32-0.5 of it.
   - ORFS's IHP config sets FILL_CONFIG after a design's: only make's `override` stands. A block must not fill the top metals its parent fills.
   - IHP's NW.d reports a row end on a supply rail beside a macro by 0.14 nm: seat the macro so the cut ends on ground rails.
 - **Not run with real mouse events yet:** the new tabs and buttons (offscreen tests only).

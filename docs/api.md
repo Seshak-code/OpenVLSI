@@ -2569,7 +2569,9 @@ Static timing of a run's routed design through OpenSTA, in every mode at every c
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
 | `corners` | array |  | corner names, as slow, typ, fast (default all the platform has) |
+| `crosstalk` | boolean |  | count what neighbouring wires do: arrivals later (earlier for hold) by the neighbours that can switch against (with) each net at the same time; and, as a screen on the high side, the bump on each quiet net (crosstalk.noise). Needs the extracted parasitics |
 | `modes` | array |  | the modes, as [{"name": "func"}, {"name": "scan", "sdc": "/abs/scan.sdc"}]; sdc left out is the run's own constraints |
+| `noise_limit` | number |  | with crosstalk: the largest bump allowed on a quiet net, as a part of the supply (default 0.5) |
 | `ocv` | object |  | on-chip variation: per corner, what early and late path delays are multiplied by, as {"slow": {"early": 0.95, "late": 1.05}}; the clock path both share is counted once |
 | `paths` | integer |  | how many paths per group (default 20) |
 | `rc` | object |  | per corner, what to multiply the extracted resistance and capacitance by, as {"slow": {"r": 1.15, "c": 1.1}}; a corner not named keeps what was extracted |

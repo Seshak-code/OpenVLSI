@@ -165,6 +165,15 @@ void SignoffView::refresh() {
             line += QString(line.isEmpty() ? "" : "; ") + QString("%1: setup %2 ns, hold %3 ns%4%5").arg(o["corner"].toString(), number(o["setup_slack_ns"].toDouble()), number(o["hold_slack_ns"].toDouble()),
                         scaled ? QString(", R ×%1 C ×%2").arg(rc["r"].toDouble(1)).arg(rc["c"].toDouble(1)) + varied : varied, o["met"].toBool() ? "" : ", not met");
         }
+        QStringList neighbours;
+        for (const auto& c : report_["corners"].toArray()) {
+            const QJsonObject o = c.toObject(), x = o["crosstalk"].toObject(), noise = x["noise"].toObject();
+            if (x.isEmpty()) continue;
+            neighbours << QString("%1: they take %2 ns of setup and %3 ns of hold, and may bump %4 quiet net%5 past %6 % of the supply")
+                              .arg(o["corner"].toString(), number(x["setup_slack_without_ns"].toDouble() - o["setup_slack_ns"].toDouble()), number(x["hold_slack_without_ns"].toDouble() - o["hold_slack_ns"].toDouble()))
+                              .arg(noise["over"].toInt()).arg(noise["over"].toInt() == 1 ? "" : "s").arg(noise["limit"].toDouble() * 100);
+        }
+        if (!neighbours.isEmpty()) lines << "Neighbouring wires, " + neighbours.join("; ");
         for (int k = 0; k < modes.size(); ++k)
             if (modes.size() > 1) lines[k] = modes[k] + ". " + lines[k];
         summary_->setText(QString(met ? (modes.size() > 1 ? "Timing met in every mode at every corner. " : "Timing met at every corner. ") : "Timing not met. ") +
