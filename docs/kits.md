@@ -36,9 +36,14 @@ size or a whole schematic.
 | `pin_datatype`, `label_datatype` | where a metal's pins and labels go (default 2 and 25) |
 | `any_angle` | `true` where shapes are curved or slanted: the generated check does not ask for corners on the grid |
 | `layers` | `name`, `gds` (`"8/0"`), `color`, `about`; in the order of the palette |
+| `permittivity` | of the insulator between the wires, relative to vacuum (3.9 of silicon dioxide): what a wire holds is solved from it and the wires' places, next |
 | `metals` | from the bottom up: `layer`, `min_width_um`, `min_space_um`, `min_area_um2`; `wide_over_um` and `wide_space_um` together: a shape wider than the first keeps the second |
-| `vias` | from the bottom up, each from a metal to the next: `layer`, `from`, `to`, `cut_um`, `space_um`, `array_space_um` (in arrays over 3 by 3), and how far each metal goes beyond the cut: `from_enclosure_um` all round, `from_endcap_um` at two ends; `to_...` for the upper |
+| `vias` | from the bottom up, each from a metal to the next: `layer`, `from`, `to`, `cut_um`, `space_um`, `array_space_um` (in arrays over 3 by 3), and how far each metal goes beyond the cut: `from_enclosure_um` all round, `from_endcap_um` at two ends; `to_...` for the upper; `ohm`, of one cut |
 | `rules` | rules of the process's own, below |
+
+**What wires hold and lose** (`verify_extract`). A metal may say `height_um` (its underside, above the substrate) and `thickness_um`, together, and `ohm_sq`, a square's resistance. From those and the
+`permittivity` its capacitance is solved for: to ground, to a wire beside it, to one over it. Or give what was measured: `area_ff_um2` and `edge_ff_um`, to ground. What the kit leaves out is taken from its
+`digital.tech_lef`, if it has one.
 
 A rule is `{"name": "G.x", "check": "extension", "layer": "Gate", "other": "Tube", "um": 0.4, "about": "a gate goes beyond its tubes"}`:
 
@@ -66,7 +71,7 @@ Each has a `name` (the cell a schematic places), and how to `make` it:
 
 `planar` holds the distances the first two go by: the layers `active`, `gate`, `contact`, `well`; `contact_um` and `contact_space_um`; how far each lies from or beyond the next
 (`active_over_contact_um`, `contact_to_gate_um`, `gate_beyond_active_um`, `gate_over_contact_um`, `gate_contact_to_active_um`, `gate_to_active_um`, `gate_space_um`, `active_space_um`); the first metal over
-a contact, at a strip's ends (`metal_over_contact_um`) and sides (`metal_beside_contact_um`); `gate_contact_covers`. `ties` says how the `substrate` and the `well` are tied, in guard rings too;
+a contact, at a strip's ends (`metal_over_contact_um`) and sides (`metal_beside_contact_um`); `gate_contact_covers`; `contact_ohm`, one contact's resistance. `ties` says how the `substrate` and the `well` are tied, in guard rings too;
 `placement`, how far apart a generated layout puts things. SG13G2 and SkyWater 130 are both drawn from nothing but these numbers: read their kits beside each other to see what differs.
 
 Every device may also have:
@@ -76,9 +81,12 @@ Every device may also have:
 | `pins` | its symbol's (default: `D`, `G`, `S`, `B` of a transistor, `PLUS`, `MINUS` of a resistor or capacitor); a script's device names its own |
 | `params` | what a schematic sets, with their defaults, as text: `{"tubes": "4", "l": "2u"}` |
 | `lvs` | how the process's LVS deck has it, a line of its netlist: `"M[@name] [|D] [|G] [|S] [|B] nfet_01v8 w=[@w:um] l=[@l:um]"`. `[|D]` is the net on a pin, `[@w]` a parameter, `[@w:um]` one as a plain number of microns. Not needed without a deck |
+| `extracted` | what an extraction adds to that line of what the LVS deck measured, by the deck's own names: `"as=[@as]p ad=[@ad]p"`. With `:um` or `:um2` where the deck was given plain microns, as SkyWater's is. Not without a deck |
 | `netlist` | how a simulation has it: `{"prefix": "X", "template": "[|D] [|G] [|S] cnfet tubes=[@tubes]"}` |
 
-`models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's.
+`models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's. A model in **Verilog-A**, as those of new devices are published, is named the
+same way (`{"file": "models/cntfet.va"}`): `kit_install` compiles it by OpenVAF, with what it includes from its own folder. Its module's name is then a model type, for a `.model` card in another of the files:
+`.model cnt cntfet vth=0.3`, and the device's line is `{"prefix": "N", "template": "[|D] [|G] [|S] cnt tubes=[@tubes]"}`.
 
 **A device of your own shape.** Name a script, and it can be a nanotube transistor, a ring resonator or a coil:
 
@@ -107,7 +115,15 @@ What Verilog to layout needs, on OpenROAD-flow-scripts: `time_unit`, `supply_v`,
 `cell_gds`, `cell_verilog`, `layer_properties`, `flow_config`, `clock_gate`, `scan_clock_gate`, `blocks`. A file is looked for in the kit's own folder, then in the flow's platform of the kit's name; `~/`
 is your home folder. `kit_get ihp-sg13g2` shows one filled in.
 
+A kit that `extends` one of the flow's own platforms uses that platform's files, and takes Verilog to layout as it does. One with a platform folder of its own (a `config.mk`, as OpenROAD-flow-scripts describes)
+keeps it in the kit.
+
+## What an extraction does not know
+
+One insulator is taken to fill everything between the wires. Where a process puts another beside one metal the solved values are off there: on SkyWater 130, against OpenROAD's own table at the least spacing,
+met1 to met4 are within 4 %, li1 is 32 % low and met5 19 %. With no LVS deck, what is inside a device (its contacts, its diffusion) is its model's to have; its metal is counted as wiring.
+
 ## What is not in a kit yet
 
-Extraction of a hand-drawn cell's wiring, the PDK's own cells as libraries (`pdk_install_cells`), pad rings, seal rings and fill are still SG13G2's own code: on another process those commands
+The PDK's own cells as libraries (`pdk_install_cells`), pad rings, seal rings and fill are still SG13G2's own code: on another process those commands
 refuse, and say so. `pdk_install` is SG13G2's, ASAP7's and ASAP5's, whose models it prepares; `kit_install` is any kit's.

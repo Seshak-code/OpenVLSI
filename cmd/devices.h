@@ -32,7 +32,8 @@ struct SchematicDevice {
     int rows = 1;
     bool upper() const { return drawn.spec->p; }
     bool transistor() const { return drawn.spec->make == "transistor"; }
-    std::map<std::string, std::string> terminalNets() const;  // of the cell as drawn: DA and DB of a pair, D1, D2, ... of a mirror
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> terminalPins() const;  // of the cell as drawn, each with whose pins it is: DA and DB of a pair, D1, D2, ... of a mirror
+    std::map<std::string, std::string> terminalNets() const;
 };
 struct SchematicDevices {
     std::vector<SchematicDevice> devices;

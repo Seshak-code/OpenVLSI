@@ -16,5 +16,6 @@ VerilogA readVerilogA(const std::string& source);  // the first module; throws w
 std::string findOpenVaf();  // $OPENVAF, openvaf-r or openvaf on the PATH, then ~/eda/bin; "" when there is none
 // source compiled into dir (made if need be) and the .osdi's path; once for each text. Throws with the compiler's messages
 std::string compileVerilogA(const std::string& source, const std::string& dir);
+std::string compileVerilogAFile(const std::string& file, const std::string& dir);  // the same of a file, what it includes looked for beside it: a published model is many files, whose ports need not read here
 
 }  // namespace sim
