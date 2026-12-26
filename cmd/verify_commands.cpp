@@ -824,7 +824,7 @@ if "gates" in process:
     active = drawn(*process["gates"]["active"])
     every_gate = (active & drawn(*process["gates"]["gate"])).merged()
     channels = [(g, g.bbox()) for g in every_gate.each()]
-    beside_gates = (active - every_gate).merged()
+    diffusions = {}  # LVS's own, by its layer: what it takes for a source or a drain, a tie that touches one left out
 def abstracts(d):
     return [(d.device_abstract, pya.DCplxTrans())] + [(r.device_abstract, r.trans) for r in d.each_combined_abstract()]
 def shapes_on(d, i):  # what the device's fingers, as LVS has them, have on a layer
@@ -861,7 +861,10 @@ def fingers(d):  # [(gate, across: the current runs along x, [(terminal, diffusi
         on = [[k for k in ("S", "D") if is_on(on_active, at, net[k])] for at in ends]
         if all(on) and (on[0] != on[1] or len(on[0]) == 2):
             named = (on[0][0], on[1][0]) if on[0] != on[1] else ("S", "D")
-            sides = [(k, next(p for p in beside_gates.interacting(pya.Region(pya.Box(at.x - 1, at.y - 1, at.x + 1, at.y + 1))).each())) for k, at in zip(named, ends)]
+            for i in on_active:
+                if i not in diffusions:
+                    diffusions[i] = pya.Region(top.begin_shapes_rec(i)).merged()
+            sides = [(k, next(p for i in on_active for p in diffusions[i].interacting(pya.Region(pya.Box(at.x - 1, at.y - 1, at.x + 1, at.y + 1))).each())) for k, at in zip(named, ends)]
             seen.append((g, across, sides, not (pya.Region(g) & seed).is_empty()))
     length = lambda f: f[0].bbox().width() if f[1] else f[0].bbox().height()
     width = lambda f: f[0].bbox().height() if f[1] else f[0].bbox().width()
@@ -1253,8 +1256,11 @@ def stress(d):
             lo, hi = (s, hi) if sum(1 / (s + length / 2 + i * (sd + length)) for i in range(n)) > wanted else (lo, s)
         out[name] = round(lo, 4)
     return out
-# LVS adds its fingers' areas up without looking which side of each is the source: right together, and shared out here by the net each diffusion is on
+# LVS adds its fingers' areas up without looking which side of each is the source: right together, and shared out here by the net each diffusion is on. One
+# finger's are right as they are
 def shares(d, params):
+    if len(fingers(d)) < 2:
+        return {}
     held = {"S": [0, 0], "D": [0, 0]}
     for g, across, sides in fingers(d):
         for k, p in sides:
