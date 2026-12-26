@@ -6,8 +6,9 @@
 1. A kit made and filled in value by value: what kit_check says on the way, and what a kit built in refuses.
 2. Every kind of design rule: a shape that just keeps it and one that just breaks it, side by side under the check made from the kit.
 3. A block drawn by hand, three of it generated into a cell and routed: joined, and clean under those rules.
-4. A kit that extends SG13G2 with one rule changed.
-5. A device no recipe knows, drawn by the kit's own script: an inverter of nanotube transistors, generated from its schematic, routed and clean.
+4. A kit that extends SG13G2 with one rule changed; and with no LVS deck: one layout extracted with IHP's deck and without, the same wiring.
+5. A device no recipe knows, drawn by the kit's own script: an inverter of nanotube transistors, generated from its schematic, routed and clean; compared, its wires
+   extracted from the heights the kit gives them (against formulas), and simulated with the kit's own models.
 6. SkyWater 130, whose kit is numbers alone: transistors, ties, rings, matched pairs, mirrors and capacitors, and six cells from its own netlists, routed, clean under
    SkyWater's deck (with OpenROAD-flow-scripts' sky130hd; without it, this step is left out and said so).
 KLayout does the checking; without it the gate is skipped (exit code 77).
@@ -148,6 +149,7 @@ def main():
     check((work / "kits/sg13-ours/kit.json").exists() and len(json.loads((work / "kits/sg13-ours/kit.json").read_text())["layout"]["metals"]) == 1, "it is the workspace's, and holds only what differs")
     whole, base = m("kit_get", kit="sg13-ours"), m("kit_get", kit="ihp-sg13g2")
     differ = [x["layer"] for x, y in zip(whole["layout"]["metals"], base["layout"]["metals"]) if x != y]
+    check(r["ok"] or not Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none").exists(), f"it finds the files of the kit it extends {r['problems'][:1]}")
     check(differ == ["Metal2"] and whole["layout"]["layers"] == base["layout"]["layers"] and whole["digital"] == base["digital"], "all else is SG13G2's")
     check("sg13-ours" in m("layout_tech_get") and "sg13g2" in m("layout_tech_get"), "both are there to attach")
     (work / "kits/sg13-ours/kit.json").write_text('{"extends": "ihp-sg13g2",\n "layout": {,}}')
@@ -183,7 +185,11 @@ def main():
     check(d.get("clean") is True, f"and clean {'' if d.get('clean') else [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
 
     faults(m, "x", "cntinv", "LVS made for a process with no deck", {"tubes": "4"})
+    extracted(m, work, put)
 
+    flow = Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none")
+    if (flow / "platforms/ihp-sg13g2/lef").exists():
+        both_ways(m, work)
     print("[6] SkyWater 130, by its kit's numbers alone")
     platform = Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none") / "platforms/sky130hd"
     if (platform / "drc/sky130hd.lydrc").exists():
@@ -213,6 +219,91 @@ bar = [2, round(across + 1.4, 2), round(2 + l, 2), round(across + 2.4, 2)]
 shapes += [{"layer": "Gate", "rect": gate}] + [{"layer": "Metal1", "rect": r} for r in (left, right, bar)]
 print(json.dumps({"shapes": shapes, "terminals": {"S": [{"metal": "Metal1", "rect": left}], "D": [{"metal": "Metal1", "rect": right}], "G": [{"metal": "Metal1", "rect": bar}]}}))
 '''
+
+
+MODELS = """* nanotube transistors, as square-law ones
+.model cntn nmos level=1 vto=0.3 kp=60u
+.model cntp pmos level=1 vto=-0.3 kp=60u
+.subckt cnfet_n d g s tubes=4 l=2
+m1 d g s s cntn w={tubes*1u} l={l*1u}
+c1 g s {tubes*l*0.2f}
+.ends
+.subckt cnfet_p d g s tubes=4 l=2
+m1 d g s s cntp w={tubes*1u} l={l*1u}
+c1 g s {tubes*l*0.2f}
+.ends
+"""
+
+
+def extracted(m, work, put):
+    """The wiring of cells of the made-up process, from its cross-section alone, against formulas; and simulated"""
+    inv = dict(library="x", cell="cntinv")
+    run = m("verify_lvs", **inv)["run"]
+    refused = m.refused("verify_extract", run=run)
+    check("height_um" in refused and "Metal1, Metal2, Metal3" in refused, f"with nothing said of its wires, an extraction says what it needs: {refused}")
+    stack = {"Metal1": (0.5, 0.3, 0.1), "Metal2": (1.3, 0.4, 0.08), "Metal3": (2.5, 0.6, 0.05)}
+    er = 3.9
+    put(er, "layout", "permittivity")
+    for name, (h, t, ohm) in stack.items():
+        for key, value in (("height_um", h), ("thickness_um", t), ("ohm_sq", ohm)):
+            put(value, "layout", "metals", name, key)
+    for name in ("Via1", "Via2"):
+        r = put(5, "layout", "vias", name, "ohm")
+    wrong = put(0.7, "layout", "metals", "Metal2", "height_um")
+    check(r["ok"] and not wrong["ok"] and "Metal1 below it reaches to 0.8" in wrong["problems"][0], f"its wires' heights, a metal inside another refused: {wrong['problems']}")
+    put(1.3, "layout", "metals", "Metal2", "height_um")
+    (work / "mine/nano1/models").mkdir(exist_ok=True)
+    (work / "mine/nano1/models/cnt.lib").write_text(MODELS)
+    r = m("kit_set", kit="nano1", path=["devices", "models"], value=[{"file": "models/cnt.lib"}])
+    m("kit_install", kit="nano1")
+
+    ext = m("verify_extract", run=run)
+    lines = [x for x in ext["netlist"].splitlines() if "cnfet" in x]
+    check(r["ok"] and ext["devices"] == 2 and lines == ["Xn y a vss cnfet_n tubes=3 l=2", "Xp y a vdd cnfet_p tubes=6 l=2"], f"extracted: its two devices, as the kit has a simulation read them: {lines}")
+    # Sakurai and Tamaru's formula for a wire over a plane (1983; good to 6 %), for the least width
+    e, width, off = er * 8.8541878e-3, {"Metal1": 0.5, "Metal2": 0.6, "Metal3": 1.0}, []
+    for n in ext["nets"]:
+        for name, had in n["layers"].items():
+            (h, t, _), w = stack[name], width[name]
+            hand = had["area_um2"] * e / h + had["perimeter_um"] * e * (1.15 * w / h + 2.80 * (t / h) ** 0.222 - w / h) / 2
+            off.append(had["c_ff"] / hand - 1)
+    check(off and max(map(abs, off)) < 0.08, f"each net's capacitance is that of Sakurai and Tamaru's formula for its area and edge, within {100 * max(map(abs, off)):.1f} %")
+
+    # 60 um of the least wire, from a transistor's drain to its pin
+    (work / "one.sp").write_text(".subckt one d g s\nx1 d g s cnfet_n tubes=3\n.ends\n")
+    m("netlist_import", file=str(work / "one.sp"), library="x")
+    one = dict(library="x", cell="one")
+    m("layout_generate", **one)
+    m("layout_route", **one, nets=["g", "s"])
+    shapes = m("layout_objects_get", **one)["shapes"]
+    x, y = next(s for s in shapes if s["kind"] == "text" and s["text"] == "d")["points"][0]
+    over = lambda s: min(q[0] for q in s["points"]) <= x <= max(q[0] for q in s["points"]) and min(q[1] for q in s["points"]) <= y <= max(q[1] for q in s["points"])  # noqa: E731
+    m("layout_objects_delete", **one, shapes=[s["id"] for s in shapes if over(s)])
+    rect(m, "x", "one", "Metal1", 5.5, 2, 66, 2.5)  # the drain's pad ends at 6
+    m("layout_pin_add", **one, name="d", metal="Metal1", box=[6590, 200, 6600, 250])
+    lvs = m("verify_lvs", **one)
+    got = m("verify_extract", run=lvs["run"], to="rc", resistance=True, coupling=True) if lvs.get("matched") else {"netlist": ""}
+    wire = [x.split() for x in got["netlist"].splitlines() if x.startswith("Rpar") and x.split()[1].split(":")[0] == "d"]
+    ohms, hand = sum(float(x[3]) for x in wire), 59.95 / 0.5 * 0.1
+    check(lvs.get("matched") is True and len(wire) > 0 and abs(ohms / hand - 1) < 0.02, f"60 um of the least wire between a drain and its pin: {ohms:.3f} ohm, {hand:.3f} by hand")
+
+    # The inverter, in a test bench: its schematic, then its layout
+    seen = {}
+    m("verify_extract", run=run)
+    full = m("verify_extract", run=run, to="rcc", resistance=True, coupling=True)
+    tb = dict(library="x", cell="tb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    m3_gate.place(m, "x", "tb", "X1", "x", "cntinv", 0, 0, {"a": "a", "y": "y", "vdd": "vdd", "vss": "gnd!"})
+    m3_gate.place(m, "x", "tb", "VDD", "analogLib", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1"})
+    m3_gate.place(m, "x", "tb", "VIN", "analogLib", "vpulse", -2500, 0, {"PLUS": "a", "MINUS": "gnd!"}, {"v1": "0", "v2": "1", "td": "1n", "tr": "50p", "tf": "50p", "pw": "10n", "per": "20n"})
+    for view, first in (("schematic", None), ("laidout", "extracted"), ("laidout_rcc", "rcc")):
+        if first:
+            m("config_set", **tb, view=view, top="x/tb/schematic", viewList=[first, "schematic", "spice"])
+        r = m("simulate", **tb, view=view, cards=[".tran 10p 20n"])
+        seen[view] = m("wave_eval", run=r["run"], expression="delay(VT(a), 0.5, VT(y), 0.5)") * 1e12
+    check(full["resistors"] > 4 and full["coupling_ff"] > 0 and 0 < seen["schematic"] < seen["laidout"] and seen["schematic"] < seen["laidout_rcc"],
+          f"simulated with the kit's own models: {seen['schematic']:.0f} ps from its schematic, {seen['laidout']:.0f} with its layout's capacitance, {seen['laidout_rcc']:.0f} with its resistance and coupling too")
 
 
 def faults(m, library, cell, what, resized):
@@ -303,11 +394,50 @@ def skywater(m, work, platform):
         beside(cell)
     check(all(joined), f"{len(cells)} of its cells, from its own netlists, laid out and routed on li1 and up")
     check(all(m("verify_lvs", library="sky", cell=cell).get("matched") for cell in cells), "each is its schematic by SkyWater's LVS deck")
+    ext = m("verify_extract", run=m("verify_lvs", library="sky", cell="a21oi_1")["run"], resistance=True, coupling=True)
+    mos = [x for x in ext["netlist"].splitlines() if "fet_01v8" in x]
+    check(ext["devices"] == 6 and len(mos) == 6 and all(re.search(r" w=(0\.65|1) l=0\.15 .*as=0\.\d+ ad=0\.\d+ ps=[0-9.]+ pd=", x) for x in mos) and ext["resistors"] > 30 and 0.5 < ext["coupling_ff"] < 20,
+          f"a21oi_1 extracted on SkyWater: six transistors with their diffusions, {ext['resistors']} resistors, {ext['total_ff']:.2f} fF to ground and {ext['coupling_ff']:.2f} between nets, as {mos[0] if mos else mos}")
     faults(m, "sky", "a21oi_1", "SkyWater's LVS deck", {"w": "0.8u"})
     faults(m, "sky", "inv_1", "SkyWater's LVS deck", {"m": "2"})
     d = m("verify_drc", library="sky", cell="all")
     check(d.get("clean") is True, f"those, and {len(made)} devices of every kind and two guard rings: clean under SkyWater's deck "
           f"{'' if d.get('clean') else d.get('error') or [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
+
+
+def both_ways(m, work):
+    """One layout on SG13G2, extracted from IHP's LVS and from the one made for a kit with no deck: the same wiring"""
+    m("kit_create", kit="sg13-bare", extends="ihp-sg13g2")
+    m("kit_set", kit="sg13-bare", path=["layout", "process"], value="sg13bare")
+    r = m("kit_set", kit="sg13-bare", path=["checks", "lvs", "deck"], value="")
+    for name, line in {"sg13_lv_nmos": "[|D] [|G] [|S] [|B]", "sg13_lv_pmos": "[|D] [|G] [|S] [|B]", "rhigh": "[|PLUS] [|MINUS]", "cap_cmim": "[|PLUS] [|MINUS]"}.items():
+        r = m("kit_set", kit="sg13-bare", path=["devices", "cells", name, "netlist"], value={"prefix": "X", "template": f"{line} {name} w=[@w] l=[@l]"})
+    check(r["ok"], f"SG13G2 as a kit with no LVS deck {r['problems']}")
+    m("kit_install", kit="sg13-bare")
+    mos = [("m1", "x", "inn", "tail", "vss", "n", "4u", 4), ("m2", "y", "inp", "tail", "vss", "n", "4u", 4), ("m3", "x", "x", "vdd", "vdd", "p", "8u", 4), ("m4", "y", "x", "vdd", "vdd", "p", "8u", 4),
+           ("m5", "tail", "ib", "vss", "vss", "n", "8u", 4), ("m6", "ib", "ib", "vss", "vss", "n", "4u", 2)]
+    (work / "two.sp").write_text(".subckt amp inp inn ib y vdd vss\n" + "".join(f"{n} {d} {g} {s} {b} sg13_lv_{k}mos w={w} l=0.5u ng={ng}\n" for n, d, g, s, b, k, w, ng in mos) +
+                                 "xc y tail cap_cmim w=6u l=6u\nxr vdd ib rhigh w=0.5u l=8u\n.ends\n.subckt twice a b ib y vdd vss\nx1 a b ib z vdd vss amp\nx2 z b ib y vdd vss amp\n.ends\n")
+    got = {}
+    for tech in ("sg13g2", "sg13bare"):
+        lib(m, "in_" + tech)
+        m("layout_tech_set", library="in_" + tech, tech=tech)
+        m("netlist_import", file=str(work / "two.sp"), library="in_" + tech)
+        m("constraint_add", library="in_" + tech, cell="amp", view="schematic", type="matched_pair", instances=["m1", "m2"])
+        m("constraint_add", library="in_" + tech, cell="amp", view="schematic", type="current_mirror", instances=["m6", "m5"])
+        for cell in ("amp", "twice"):
+            at = dict(library="in_" + tech, cell=cell)
+            m("layout_generate", **at)
+            clean = m("layout_route", **at)["clean"]
+            lvs = m("verify_lvs", **at)
+            got[tech, cell] = (clean, m("verify_extract", run=lvs["run"], to="cc", coupling=True), m("verify_extract", run=lvs["run"], to="rc", resistance=True)) if lvs.get("matched") else (clean, lvs, lvs)
+    for cell in ("amp", "twice"):
+        (clean, cc, rc), (bare_clean, bare_cc, bare_rc) = got["sg13g2", cell], got["sg13bare", cell]
+        per = lambda x: {n["name"]: round(n["c_ff"], 9) for n in x.get("nets", [])}  # noqa: E731
+        pairs = lambda x: {frozenset((c["a"], c["b"])): round(c["c_ff"], 9) for c in x.get("couplings", [])}  # noqa: E731
+        check(clean and bare_clean and len(per(cc)) > 5 and per(cc) == per(bare_cc) and per(rc) == per(bare_rc) and len(pairs(cc)) > 5 and pairs(cc) == pairs(bare_cc),
+              f"{cell}, {'its matched pair, mirror, resistor and capacitor' if cell == 'amp' else 'two of it'}: {rc.get('total_ff', 0):.2f} fF of wiring to ground, or {cc.get('coupling_ff', 0):.2f} of it between nets, the same "
+              f"from IHP's LVS deck and from none, net by net {cc.get('error', '')} {bare_cc.get('error', '')}")
 
 
 def lib(m, name):

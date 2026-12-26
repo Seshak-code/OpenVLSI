@@ -76,6 +76,7 @@ Platform platformFrom(const kit::Kit& k, std::vector<std::string>* problems);  /
 // A corner's Liberty files; "" is the flow's own. An unknown corner throws, naming the ones there are.
 const std::vector<std::string>& libertyFor(const Platform& p, const std::string& corner);
 std::string knownPlatforms();                           // their names, comma separated
+std::string platformDir(const Platform& p, const std::string& flowDir);  // the flow's own folder of it (a config.mk): a kit's, or that of the kit it extends
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file);
 // The DRC deck to run: the platform's, or a copy in dir with its drcEdits made (throws when one no longer matches)
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir);

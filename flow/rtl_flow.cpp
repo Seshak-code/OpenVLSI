@@ -196,12 +196,20 @@ std::string knownPlatforms() {
     return names;
 }
 
+std::string platformDir(const Platform& p, const std::string& flowDir) {
+    for (const auto& folder : p.kitFolders) {
+        if (folder.rfind(':', 0) != 0 && fs::exists(fs::path(folder) / "config.mk")) return folder;
+        if (const fs::path flows = fs::path(flowDir) / "platforms" / fs::path(folder).filename(); !flowDir.empty() && fs::exists(flows)) return flows.string();
+    }
+    return (fs::path(flowDir) / "platforms" / p.name).string();
+}
+
 std::string platformFile(const Platform& p, const std::string& flowDir, const std::string& file) {
     if (file.rfind("~/", 0) == 0) return std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + file.substr(1);
     if (file.rfind('/', 0) == 0) return file;
     for (const auto& folder : p.kitFolders)  // the kit's own; one built in names ORFS's
         if (const fs::path own = fs::path(folder) / file; folder.rfind(':', 0) != 0 && fs::exists(own)) return own.string();
-    return (fs::path(flowDir) / "platforms" / p.name / file).string();
+    return (fs::path(platformDir(p, flowDir)) / file).string();
 }
 
 static std::string nominalCorner(const Platform& p) {
@@ -529,7 +537,7 @@ std::string RtlFlowTools::simMissing(const std::string& platform) const {
 std::string rtlFlowConfigError(const RtlFlowConfig& cfg, const RtlFlowTools& tools) {
     // They reach make: a name of capitals, a value with nothing make or a shell would read further (a path's slashes are fine). What this app sets itself stays its own.
     static const std::regex settingName("^[A-Z][A-Z0-9_]*$"), settingValue("^[A-Za-z0-9_./+ -]*$");
-    static const std::set<std::string> reserved = {"DESIGN_NAME", "DESIGN_NICKNAME", "PLATFORM", "VERILOG_FILES", "SDC_FILE", "WORK_HOME", "FLOW_HOME", "CORE_UTILIZATION"};
+    static const std::set<std::string> reserved = {"DESIGN_NAME", "DESIGN_NICKNAME", "PLATFORM", "PLATFORM_DIR", "VERILOG_FILES", "SDC_FILE", "WORK_HOME", "FLOW_HOME", "CORE_UTILIZATION"};
     for (const auto& [key, value] : cfg.settings) {
         if (!std::regex_match(key, settingName)) return "the flow setting '" + key + "' is not an ORFS variable's name";
         if (reserved.count(key)) return "the flow setting " + key + " is set by flow_run's own parameters";
@@ -907,9 +915,19 @@ RtlFlowResult runRtlToGds(const RtlFlowConfig& cfg, const RtlFlowTools& tools, F
                "set_input_delay " << 0.2 * period << " -clock core_clock $non_clock_inputs\n"
                "set_output_delay " << 0.2 * period << " -clock core_clock [all_outputs]\n";
     sdcFile.close();
+    // ORFS finds some of a platform's files by its name (its layer map): a kit that extends one of ORFS's runs under that name, its results under both
+    const std::string folder = flow::platformDir(pdk, tools.flowDir);
+    std::string platform = cfg.platform;
+    if (std::error_code ec; fs::equivalent(fs::path(folder).parent_path(), fs::path(tools.flowDir) / "platforms", ec)) platform = fs::path(folder).filename().string();
+    if (platform != cfg.platform)
+        for (const char* part : {"logs", "objects", "reports", "results"}) {
+            const fs::path at = work / part;
+            fs::create_directories(at / platform);
+            if (!fs::exists(at / cfg.platform)) fs::create_directory_symlink(platform, at / cfg.platform);
+        }
     std::ofstream mkFile(mk);
     mkFile << "export DESIGN_NICKNAME = " << cfg.design << "\nexport DESIGN_NAME = " << cfg.top
-           << "\nexport PLATFORM = " << cfg.platform << "\nexport VERILOG_FILES =" << verilog
+           << "\nexport PLATFORM = " << platform << "\nexport PLATFORM_DIR = " << folder << "\nexport VERILOG_FILES =" << verilog
            << "\nexport SDC_FILE = " << sdc.string();
     // A floorplan of its own (DIE_AREA and CORE_AREA: a block sized to its macros) replaces the utilization: ORFS takes one or the other
     if (!cfg.settings.count("DIE_AREA") && !cfg.settings.count("CORE_AREA") && !(cfg.dieWidth > 0)) mkFile << "\nexport CORE_UTILIZATION = " << cfg.coreUtilization;
@@ -1342,7 +1360,7 @@ static bool prepareGateSources(const flow::Platform& platform, const RtlFlowTool
     // The platform's models of the macros it places, their delayed pins too
     const std::string text = slurp(work / "netlist.v");
     std::error_code ec;
-    for (const auto& e : fs::directory_iterator(fs::path(tools.flowDir) / "platforms" / pdk->name / "verilog", ec)) {
+    for (const auto& e : fs::directory_iterator(fs::path(flow::platformDir(*pdk, tools.flowDir)) / "verilog", ec)) {
         const std::string cell = e.path().stem().string();
         if (e.path().extension() != ".v" || text.find("\n " + cell + " ") == std::string::npos) continue;
         std::ofstream(work / (cell + ".v")) << aliasDelayed(slurp(e.path()));

@@ -5,6 +5,7 @@
 #include "layout/flatten.h"
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@ struct TechMetal {
     LayerKey layer;
     int64_t minWidth, minSpace, minArea;  // database units, and their square
     int64_t wideOver = 0, wideSpace = 0;  // a shape wider than the first keeps the second from others (0: no such rule)
+    double height = 0, thickness = 0;     // um: its underside above the substrate, and its own (0: the kit does not say, nor below)
+    double ohms = 0, area = 0, edge = 0;  // a square's; fF to ground per um2, and per um of edge
 };
 
 struct TechVia {
@@ -28,6 +31,7 @@ struct TechVia {
     int64_t enclosureLower, endcapLower;  // the lower metal's minimum enclosure, and on the two sides that are its endcap
     int64_t enclosureUpper, endcapUpper;
     int64_t arraySpace = 0;               // the space one way in an array of more than 3 by 3 cuts (0: space)
+    double ohms = 0;                      // one cut's
 };
 
 // A design rule of the kit's own, beside those of its metals and vias: what layout/drc checks where a process has no deck
@@ -52,6 +56,7 @@ struct DeviceRules {                      // of a planar transistor and the like
     std::vector<Cover> gateContactCovers;  // over a gate's contacts
     int64_t ringGap;                      // from a guard ring to what is in it
     int64_t apart, rowsApart, tieEvery, blocksApart, pinW, pinH;  // how layout_generate places
+    double contactOhms = 0;               // one contact's
 };
 
 struct DeviceSpec {
@@ -75,6 +80,7 @@ struct DeviceSpec {
     std::vector<std::pair<std::string, std::string>> params;  // with their defaults
     std::string lvs;                      // for the LVS deck; "" the deck does not know it
     std::string prefix, netlist;          // for a simulation (sim/netlist.h)
+    std::string extracted;                // what an extraction adds to that line: [@as] is what the LVS deck measured as AS, [@as:um2] as LvsForm's microns, squared
 };
 
 struct Tie { LayerKey active; std::vector<Cover> covers; int64_t height, ringFromCover; bool cornerContacts; };  // of a body; ringFromCover: a ring's active from a cover of the same layer in it; cornerContacts: a ring may have them there
@@ -84,6 +90,7 @@ struct Tech {
     double metersPerDbu;
     int64_t grid;                         // the manufacturing grid
     int pinDatatype, textDatatype;        // a metal's pin rectangles and labels
+    double permittivity = 0;              // relative, of what is between the wires; 0: not said
     std::vector<TechLayer> layers;        // the palette, in drawing order
     std::vector<TechMetal> metals;        // bottom up
     std::vector<TechVia> vias;            // vias[k] joins metals[k] and metals[k + 1]
@@ -103,6 +110,15 @@ const DeviceSpec& transistorOf(const Tech& t, const std::string& type);  // by i
 bool anyTransistor(const std::string& name);                            // of any process there is
 // A device's line for an LVS deck, from DeviceSpec::lvs. value: a parameter as the schematic has it; net: a pin's; both throw for one there is not
 std::string lvsLine(const DeviceSpec& d, const std::string& name, const std::function<std::string(const std::string&)>& value, const std::function<std::string(const std::string&)>& net);
+// How a device's lvs line names it and what it says of it: the deck's own class, its terminals in that order, and which of the deck's parameters is which of ours
+struct LvsForm {
+    struct Param { std::string ours; bool microns; };  // microns: given as a plain number of them, which KLayout reads as metres, and holds a million times as large
+    std::string type;
+    std::vector<std::string> pins;
+    std::map<std::string, Param> params;               // "w" -> ours
+    std::map<std::string, std::string> fixed;          // "b" -> "0"
+};
+LvsForm lvsForm(const DeviceSpec& d);
 Tech techOf(const kit::Kit& k, std::vector<std::string>* problems);  // a kit's layout part, and all that is wrong with it
 
 // "Metal1" (its drawing layer), "Metal1.pin", or numbers "8/0". Nothing when the name is not one.

@@ -1,6 +1,14 @@
 # Active Context
 
-**Last session: Claude Code (dev), 2026-12-25 — LVS on any process, on `rebuild/kit-lvs` (on top of #74: open its PR once that is merged)**
+**Last session: Claude Code (dev), 2026-12-25 — extraction on any process, on `rebuild/kit-extract` (on top of #75: open its PR once that is merged)**
+
+- **Done:** `verify_extract` by the kit: a metal's `height_um`, `thickness_um`, `ohm_sq` (or `area_ff_um2`, `edge_ff_um`), `layout.permittivity`, a via's `ohm`, `planar.contact_ohm`, a device's `extracted`; without a deck
+  each net's metal is traced in the drawing from the terminals LVS paired (`terminals.json` of the run). A kit that extends a flow platform finds its files and runs the flow (`flow::platformDir`).
+- **Checks:** `kit_gate` (63), IHP's 79 cells and two older workspaces extracted by the old program and the new: the same but for KLayout's own scatter in counting squares; 132 SkyWater cells, three ways.
+- **Known:** one insulator between wires (SkyWater's li1 32 % low beside a neighbour, met5 19 %, by OpenRCX's table).
+- **Next:** Verilog-A models in a kit; SkyWater's SPICE models (ask first: a download); then cells, pads, seal ring, fill, a kit editor in the window.
+
+**Before that: Claude Code (dev), 2026-12-25 — LVS on any process, on `rebuild/kit-lvs` (on top of #74: open its PR once that is merged)**
 
 - **Done:** devices' `lvs`, `pins`, `params`, `netlist` and `models` in a kit; `kit_install`; `verify_lvs` on a process with no deck (`layout::boxesDeck`: generated devices as boxes on their terminals);
   `checks.lvs.edits` (SkyWater's substrate); p-devices of two bodies get two wells (one had shorted them). `schematicDevices` (`cmd/devices`) is what layout_generate and LVS both take a schematic for.

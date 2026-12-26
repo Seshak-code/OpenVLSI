@@ -163,22 +163,30 @@ DrawnDevice drawDevice(const layout::Tech& t, const layout::DeviceSpec& d, const
     return out;
 }
 
-std::map<std::string, std::string> SchematicDevice::terminalNets() const {
-    std::map<std::string, std::string> out;
-    const auto need = [&](const std::map<std::string, std::string>& of, const std::string& term, const std::string& who) {
-        const auto n = of.find(term);
-        if (n == of.end()) throw std::invalid_argument(who + " has no net on " + term);
-        return n->second;
-    };
+std::map<std::string, std::vector<std::pair<std::string, std::string>>> SchematicDevice::terminalPins() const {
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> out;
     if (!transistor()) {  // by the terminals it was drawn with (a resistor's body, the substrate under it, has none in the layout)
-        for (const auto& [term, where] : drawn.g.terminals) out[term] = need(nets, term, name);
+        for (const auto& [term, where] : drawn.g.terminals) out[term] = {{name, term}};
         return out;
     }
     const bool pair = !partners.empty() && mirror.empty();
     for (const std::string term : {"D", "G", "S"}) {
         const bool each = !partners.empty() && (term == "D" || (term == "G" && pair));  // a terminal of each one's: DA and DB, D1, D2, ...
-        out[each ? term + (pair ? "A" : "1") : term] = need(nets, term, name);
-        for (size_t k = 0; each && k < partners.size(); ++k) out[term + (pair ? "B" : std::to_string(k + 2))] = need(partners[k].second, term, partners[k].first);
+        out[each ? term + (pair ? "A" : "1") : term].push_back({name, term});
+        for (size_t k = 0; k < partners.size(); ++k) out[each ? term + (pair ? "B" : std::to_string(k + 2)) : term].push_back({partners[k].first, term});
+    }
+    return out;
+}
+
+std::map<std::string, std::string> SchematicDevice::terminalNets() const {
+    std::map<std::string, std::string> out;
+    for (const auto& [terminal, pins] : terminalPins()) {
+        const auto& [who, pin] = pins.front();
+        const std::map<std::string, std::string>* own = &nets;
+        for (const auto& p : partners) if (p.first == who) own = &p.second;
+        const auto n = own->find(pin);
+        if (n == own->end()) throw std::invalid_argument(who + " has no net on " + pin);
+        out[terminal] = n->second;
     }
     return out;
 }

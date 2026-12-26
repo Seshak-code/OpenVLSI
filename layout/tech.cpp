@@ -62,7 +62,7 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
     if (d.has("planar")) {
         const kit::Reader p = d.object("planar");
         p.known({"active", "gate", "contact", "well", "contact_um", "contact_space_um", "active_space_um", "active_over_contact_um", "contact_to_gate_um", "gate_beyond_active_um", "gate_over_contact_um",
-                 "gate_contact_to_active_um", "gate_to_active_um", "gate_space_um", "gate_area_um2", "metal_over_contact_um", "metal_beside_contact_um", "gate_contact_covers"});
+                 "gate_contact_to_active_um", "gate_to_active_um", "gate_space_um", "gate_area_um2", "metal_over_contact_um", "metal_beside_contact_um", "gate_contact_covers", "contact_ohm"});
         DeviceRules r{};
         r.active = layer(p, "active"), r.gate = layer(p, "gate"), r.contact = layer(p, "contact");
         if (p.has("well")) r.well = layer(p, "well");
@@ -72,6 +72,7 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
         r.gateArea = p.number("gate_area_um2", 0, 0) / unit / unit;
         r.metalOverContact = needed(p, "metal_over_contact_um"), r.metalBesideContact = given(p, "metal_beside_contact_um", r.metalOverContact);
         r.gateContactCovers = covers(p, "gate_contact_covers");
+        r.contactOhms = p.number("contact_ohm", 0, 0);
         if (p.has("contact_um") && r.contactSize <= 0) p.problem("contact_um", "is 0");
         if (t.metals.size() < 2 || t.vias.empty()) p.problem("needs two metals and the via between them (layout.metals, layout.vias): a transistor of several fingers joins its drains on the second");
         else if (r.contactSize + 2 * r.metalBesideContact < t.metals[0].minWidth) p.problem("metal_beside_contact_um", "leaves " + t.metals[0].name + " over a contact narrower than its min_width_um");
@@ -107,14 +108,14 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
         one.minW = given(c, "min_w_um", 0), one.minL = given(c, "min_l_um", 0);
         if (one.make != "script" && one.make != "capacitor" && !t.planar && !one.make.empty()) c.problem("make", "is " + one.make + ", which is drawn by devices.planar, and that is missing");
         if (one.make == "transistor") {
-            c.known({"name", "make", "about", "polarity", "min_w_um", "min_l_um", "covers", "pins", "params", "lvs", "netlist"});
+            c.known({"name", "make", "about", "polarity", "min_w_um", "min_l_um", "covers", "pins", "params", "lvs", "netlist", "extracted"});
             one.covers = covers(c, "covers");
         } else if (one.make == "resistor") {
-            c.known({"name", "make", "about", "min_w_um", "min_l_um", "strip", "body", "contact_gap_um", "covers", "pins", "params", "lvs", "netlist"});
+            c.known({"name", "make", "about", "min_w_um", "min_l_um", "strip", "body", "contact_gap_um", "covers", "pins", "params", "lvs", "netlist", "extracted"});
             one.strip = c.has("strip") ? layer(c, "strip") : t.planar ? t.planar->gate : LayerKey{};
             one.body = covers(c, "body"), one.covers = covers(c, "covers"), one.contactGap = needed(c, "contact_gap_um");
         } else if (one.make == "capacitor") {
-            c.known({"name", "make", "about", "min_w_um", "min_l_um", "plate", "cut", "top", "bottom", "max_area_um2", "cut_um", "cut_space_um", "plate_over_cut_um", "bottom_over_plate_um", "pins", "params", "lvs", "netlist"});
+            c.known({"name", "make", "about", "min_w_um", "min_l_um", "plate", "cut", "top", "bottom", "max_area_um2", "cut_um", "cut_space_um", "plate_over_cut_um", "bottom_over_plate_um", "pins", "params", "lvs", "netlist", "extracted"});
             one.plate = layer(c, "plate"), one.cut = layer(c, "cut");
             for (const auto& [key, at] : {std::pair{"top", &one.top}, {"bottom", &one.bottom}}) {
                 const std::string metal = c.requiredText(key);
@@ -124,7 +125,7 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
             one.cutSize = needed(c, "cut_um"), one.cutSpace = needed(c, "cut_space_um"), one.plateOverCut = needed(c, "plate_over_cut_um"), one.bottomOverPlate = needed(c, "bottom_over_plate_um");
             one.minW = std::max(one.minW, one.cutSize + 2 * one.plateOverCut), one.minL = std::max(one.minL, one.cutSize + 2 * one.plateOverCut);
         } else if (one.make == "script") {
-            c.known({"name", "make", "about", "polarity", "script", "pins", "params", "lvs", "netlist"});
+            c.known({"name", "make", "about", "polarity", "script", "pins", "params", "lvs", "netlist", "extracted"});
             one.script = c.requiredText("script");
             if (!one.script.empty() && kit::path(k, one.script).empty()) c.problem("script", "is " + one.script + ", which the kit does not have");
         } else if (!one.make.empty()) {
@@ -163,16 +164,32 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
                 else if (what != plain && what != plain + ":um") c.problem(key, "has " + m->str() + ": after a parameter's colon comes um, or nothing");
             }
         }
+        one.extracted = c.text("extracted");
+        if (!one.extracted.empty() && one.lvs.empty()) c.problem("extracted", "adds what the LVS deck measured, and the deck does not know the device (lvs)");
         t.devices.push_back(one);
     }
 }
 }  // namespace
 
+LvsForm lvsForm(const DeviceSpec& d) {
+    static const std::regex pin(R"(\[\|([^\]]*)\])"), given(R"(([A-Za-z_]\w*)=\[@(\w+)(:um)?\])"), fixed(R"(([A-Za-z_]\w*)=([^\[]\S*))");
+    LvsForm out;
+    std::istringstream words(d.lvs);
+    for (std::string w; words >> w;) {
+        std::smatch m;
+        if (std::regex_match(w, m, pin)) out.pins.push_back(m[1]);
+        else if (std::regex_match(w, m, given)) out.params[m[1]] = {m[2], m[3].matched};
+        else if (std::regex_match(w, m, fixed)) out.fixed[m[1]] = m[2];
+        else if (w.find('[') == std::string::npos) out.type = w;
+    }
+    return out;
+}
+
 Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
     Tech t;
     t.kit = k.name;
     const kit::Reader r = kit::Reader(k.json, "", problems).object("layout");
-    r.known({"process", "unit_um", "grid_um", "pin_datatype", "label_datatype", "any_angle", "layers", "metals", "vias", "rules"});
+    r.known({"process", "unit_um", "grid_um", "pin_datatype", "label_datatype", "any_angle", "permittivity", "layers", "metals", "vias", "rules"});
     t.name = r.text("process", k.name);
     const double unit = r.number("unit_um", 0.001, 1e-9);
     t.metersPerDbu = unit * 1e-6;
@@ -189,6 +206,7 @@ Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
     t.pinDatatype = int(r.number("pin_datatype", 2, 0));
     t.textDatatype = int(r.number("label_datatype", 25, 0));
     t.anyAngle = r.flag("any_angle");
+    t.permittivity = r.number("permittivity", 0, 1);
 
     static const char* const kColors[] = {"#39bfff", "#ccccd9", "#d80000", "#93e837", "#dcd146", "#ffb060", "#c080ff", "#60d0a0"};
     std::set<std::string> names;
@@ -215,19 +233,25 @@ Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
         return static_cast<const TechLayer*>(nullptr);
     };
     for (const auto& m : r.rows("metals")) {
-        m.known({"layer", "min_width_um", "min_space_um", "min_area_um2", "wide_over_um", "wide_space_um"});
+        m.known({"layer", "min_width_um", "min_space_um", "min_area_um2", "wide_over_um", "wide_space_um", "height_um", "thickness_um", "ohm_sq", "area_ff_um2", "edge_ff_um"});
         const TechLayer* l = drawn(m, "layer");
         TechMetal one{l ? l->name : "", l ? LayerKey{l->layer, l->datatype} : LayerKey{}, units(m, "min_width_um", m.required("min_width_um", 1e-9), true), units(m, "min_space_um", m.required("min_space_um", 1e-9), true),
                       int64_t(std::llround(m.number("min_area_um2", 0, 0) / unit / unit))};
         if (m.has("wide_over_um") != m.has("wide_space_um")) m.problem("has one of wide_over_um and wide_space_um: they are one rule");
         one.wideOver = units(m, "wide_over_um", m.number("wide_over_um", 0, 0), true), one.wideSpace = units(m, "wide_space_um", m.number("wide_space_um", 0, 0), true);
+        if (m.has("height_um") != m.has("thickness_um")) m.problem("has one of height_um and thickness_um: together they are where the wire is");
+        one.height = m.number("height_um", 0, 1e-6), one.thickness = m.number("thickness_um", 0, 1e-6);
+        one.ohms = m.number("ohm_sq", 0, 0), one.area = m.number("area_ff_um2", 0, 0), one.edge = m.number("edge_ff_um", 0, 0);
+        if (one.height > 0)
+            for (const auto& below : t.metals)
+                if (below.height > 0 && one.height <= below.height + below.thickness) m.problem("height_um", "is " + number(one.height) + " um, and " + below.name + " below it reaches to " + number(below.height + below.thickness));
         t.metals.push_back(one);
     }
     for (const auto& m : t.metals)  // their pins and labels, where the table does not name them
         for (const auto& [suffix, datatype] : {std::pair{".pin", t.pinDatatype}, {".text", t.textDatatype}})
             if (!m.name.empty() && !names.count(m.name + suffix)) t.layers.push_back({m.name + suffix, m.layer.first, datatype, std::find_if(t.layers.begin(), t.layers.end(), [&](const TechLayer& l) { return l.name == m.name; })->color, ""});
     for (const auto& v : r.rows("vias")) {
-        v.known({"layer", "from", "to", "cut_um", "space_um", "array_space_um", "from_enclosure_um", "from_endcap_um", "to_enclosure_um", "to_endcap_um"});
+        v.known({"layer", "from", "to", "cut_um", "space_um", "array_space_um", "from_enclosure_um", "from_endcap_um", "to_enclosure_um", "to_endcap_um", "ohm"});
         const TechLayer* l = drawn(v, "layer");
         TechVia one{};
         one.name = l ? l->name : "", one.cutLayer = l ? LayerKey{l->layer, l->datatype} : LayerKey{};
@@ -238,7 +262,7 @@ Tech techOf(const kit::Kit& k, std::vector<std::string>* problems) {
         const auto beyond = [&](const char* key, double otherwise) { return units(v, key, v.number(key, otherwise, 0), true); };
         one.enclosureLower = beyond("from_enclosure_um", 0), one.enclosureUpper = beyond("to_enclosure_um", 0);
         one.endcapLower = beyond("from_endcap_um", double(one.enclosureLower) * unit), one.endcapUpper = beyond("to_endcap_um", double(one.enclosureUpper) * unit);
-        one.arraySpace = beyond("array_space_um", 0);
+        one.arraySpace = beyond("array_space_um", 0), one.ohms = v.number("ohm", 0, 0);
         const int k = int(t.vias.size());
         if (one.lower >= 0 && one.upper >= 0 && (one.lower != k || one.upper != k + 1)) v.problem("joins " + v.text("from") + " to " + v.text("to") + ": the vias are listed from the lowest up, each from a metal to the next one of layout.metals");
         t.vias.push_back(one);

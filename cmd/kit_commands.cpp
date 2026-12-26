@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <filesystem>
 #include <regex>
 #include <set>
@@ -45,6 +46,8 @@ QJsonObject checked(const kit::Kit& k) {
             const layout::Tech t = layout::techOf(k, &problems);
             if (t.devices.empty()) without("devices", "no transistor, resistor or capacitor is drawn for you: cells are drawn by hand, or by a script of your own");
             if (t.metals.empty()) without("layout.metals", "nothing can be wired: no vias, pins or routing");
+            if (p.techLef.empty() && std::any_of(t.metals.begin(), t.metals.end(), [&](const auto& m) { return !(m.area > 0 || m.edge > 0 || (m.height > 0 && t.permittivity > 0)); }))
+                without("layout.metals.height_um", "with no height_um, thickness_um and layout.permittivity a layout's wiring cannot be extracted (verify_extract): a simulation has its devices alone");
             for (const auto& other : kit::all())
                 if (other->name != k.name && other->error.empty() && other->json.contains("layout") && other->json.value("layout").toObject().value("process").toString(q(other->name)) == q(t.name))
                     problems.push_back("layout.process is " + t.name + ", which the kit " + other->name + " has too: a library could not tell them apart");
