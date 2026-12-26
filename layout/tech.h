@@ -98,7 +98,8 @@ struct Tech {
     std::optional<DeviceRules> planar;    // nothing: no transistor, resistor or tie can be drawn from rules
     std::optional<Tie> tie[2];            // of the substrate (p), of the well (n)
     std::vector<DeviceSpec> devices;
-    std::vector<std::pair<std::string, std::string>> models;  // what a simulation of them reads: a file of the kit's, and the section of it, "" none
+    std::vector<std::pair<std::string, std::string>> models;  // what a simulation of them reads: a file of the kit's, or in a folder named when it is installed ($MODELS/, $OSDI/), and the section of it, "" none
+    std::string modelsFrom;  // who publishes what $MODELS holds, "" when the kit has all of it
     std::string kit;                      // whose it is
     bool anyAngle = false;                // shapes may be curved or slanted, off the grid between their corners
 };

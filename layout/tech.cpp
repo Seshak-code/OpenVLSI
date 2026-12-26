@@ -29,11 +29,17 @@ namespace {
 // The kit's devices part, read against its layers and metals
 void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
     const kit::Reader d = kit::Reader(k.json, "", problems).object("devices");
-    d.known({"planar", "ties", "cells", "placement", "models"});
+    d.known({"planar", "ties", "cells", "placement", "models", "models_from"});
+    t.modelsFrom = d.text("models_from");
     for (const auto& m : d.rows("models")) {
         m.known({"file", "section"});
         t.models.push_back({m.requiredText("file"), m.text("section")});
-        if (!t.models.back().first.empty() && kit::path(k, t.models.back().first).empty()) m.problem("file", "is " + t.models.back().first + ", which the kit does not have");
+        const std::string& file = t.models.back().first;
+        if (file.rfind("$", 0) == 0) {
+            if (file.rfind("$MODELS/", 0) != 0 && file.rfind("$OSDI/", 0) != 0) m.problem("file", "is " + file + ": the folders named when a kit is installed are $MODELS and $OSDI");
+        } else if (!file.empty() && kit::path(k, file).empty() && kit::text(k, file).empty()) {
+            m.problem("file", "is " + file + ", which the kit does not have");
+        }
     }
     const double unit = t.metersPerDbu * 1e6;
     const auto whole = [&](const kit::Reader& at, const char* key, double um) -> int64_t {

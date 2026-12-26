@@ -81,12 +81,17 @@ Every device may also have:
 | `pins` | its symbol's (default: `D`, `G`, `S`, `B` of a transistor, `PLUS`, `MINUS` of a resistor or capacitor); a script's device names its own |
 | `params` | what a schematic sets, with their defaults, as text: `{"tubes": "4", "l": "2u"}` |
 | `lvs` | how the process's LVS deck has it, a line of its netlist: `"M[@name] [|D] [|G] [|S] [|B] nfet_01v8 w=[@w:um] l=[@l:um]"`. `[|D]` is the net on a pin, `[@w]` a parameter, `[@w:um]` one as a plain number of microns. Not needed without a deck |
-| `extracted` | what an extraction adds to that line of what the LVS deck measured, by the deck's own names: `"as=[@as]p ad=[@ad]p"`. With `:um` or `:um2` where the deck was given plain microns, as SkyWater's is. Not without a deck |
+| `extracted` | what an extraction adds to that line of what the LVS deck measured, by the deck's own names: `"as=[@as]p ad=[@ad]p"`. With `:um` or `:um2` where the deck was given plain microns, as SkyWater's is. `[@sa]`, `[@sb]` and `[@sd]` are measured whatever the deck: microns from a transistor's gates to the ends of its active, and between two gates, which strain the channel (17 % of a SkyWater p-device's current). What it adds takes the place of the same name in `netlist`. Not without a deck |
 | `netlist` | how a simulation has it: `{"prefix": "X", "template": "[|D] [|G] [|S] cnfet tubes=[@tubes]"}` |
 
 `models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's. A model in **Verilog-A**, as those of new devices are published, is named the
 same way (`{"file": "models/cntfet.va"}`): `kit_install` compiles it by OpenVAF, with what it includes from its own folder. Its module's name is then a model type, for a `.model` card in another of the files:
 `.model cnt cntfet vth=0.3`, and the device's line is `{"prefix": "N", "template": "[|D] [|G] [|S] cnt tubes=[@tubes]"}`.
+
+**Models someone else publishes** need not be copied into a kit. A model's `file` may start with `$MODELS/`, the folder of the foundry's files, or `$OSDI/`, that of compiled models, and a file of the kit's may
+name both in its `.include` and `.lib` lines. `kit_install` asks for the two folders (`models`, `osdi`), says which file is missing from them, and remembers them. `models_from` says who publishes them; without
+them a kit's devices can still be drawn and compared. SkyWater's kit is the example: `kits/sky130hd/models/sky130.lib` has the corners `tt`, `ff`, `ss`, `sf`, `fs`, and `ll` and `hh` for the capacitor's least
+and most, which a corner of an ADE setup picks by the file `kit_install` returns. Get its models from github.com/google/skywater-pdk-libs-sky130_fd_pr.
 
 **A device of your own shape.** Name a script, and it can be a nanotube transistor, a ring resonator or a coil:
 

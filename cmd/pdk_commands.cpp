@@ -252,16 +252,50 @@ QString install(Context& c, const std::string& name, const std::vector<Cell>& ce
 }
 
 // A kit's devices as cells to place: a symbol by what each one is, its parameters, its line in a netlist
-std::vector<Cell> kitCells(const kit::Kit& k, const layout::Tech& t, const fs::path& compiled) {
+// given: the folders of $MODELS and $OSDI. base: the workspace's folder, for what is made from a kit's models: those in Verilog-A compiled, and a file
+// of the kit's that names those folders, with their names in it
+std::vector<Cell> kitCells(const kit::Kit& k, const layout::Tech& t, const std::map<std::string, std::string>& given, const fs::path& base) {
+    const auto filled = [&](std::string text) {
+        for (const auto& [name, param] : {std::pair{"$MODELS", "models"}, {"$OSDI", "osdi"}}) {
+            for (size_t n = text.find(name); n != std::string::npos; n = text.find(name, n)) {
+                const std::string& folder = given.at(param);
+                if (folder.empty())
+                    throw std::invalid_argument("the kit " + k.name + "'s models are not all in it: give " + param + ", the folder of " +
+                                                (std::string(param) == "osdi" ? "the compiled models (.osdi files)" : t.modelsFrom.empty() ? "the process's model files" : "the model files of " + t.modelsFrom));
+                text.replace(n, std::string(name).size(), folder);
+                n += folder.size();
+            }
+        }
+        return text;
+    };
+    const auto there = [&](const std::string& file) {
+        if (!fs::is_regular_file(file)) throw std::invalid_argument("the kit " + k.name + "'s models need " + file + ", which is not there");
+        return file;
+    };
     QJsonArray models;
     for (const auto& [file, section] : t.models) {
-        const std::string at = kit::path(k, file);
+        std::string at = file[0] == '$' ? there(filled(file)) : kit::path(k, file);
         QJsonObject m;
-        try {
-            m["file"] = QString::fromStdString(fs::path(file).extension() == ".va" ? sim::compileVerilogAFile(at, compiled.string()) : at);
-        } catch (const std::exception& e) {
-            throw std::invalid_argument("the kit " + k.name + "'s model " + file + " does not compile: " + e.what());
+        if (fs::path(file).extension() == ".va") {
+            try {
+                at = sim::compileVerilogAFile(at, (base / "veriloga" / ("kit_" + k.name)).string());
+            } catch (const std::exception& e) {
+                throw std::invalid_argument("the kit " + k.name + "'s model " + file + " does not compile: " + e.what());
+            }
+        } else if (const std::string text = file[0] == '$' ? "" : kit::text(k, file); at.empty() || text.find("$MODELS") != std::string::npos || text.find("$OSDI") != std::string::npos) {
+            const std::string whole = filled(text);
+            // every file it reads of those folders, before a simulation finds one missing
+            static const std::regex read(R"re((?:^|\n)[ \t]*\.(?:include|inc|lib)[ \t]+["']([^"'\n]+)["'])re", std::regex::icase);
+            for (std::sregex_iterator i(whole.begin(), whole.end(), read), end; i != end; ++i)
+                if (fs::path((*i)[1].str()).is_absolute()) there((*i)[1]);
+            const fs::path made = base / "models" / ("kit_" + k.name) / fs::path(file).filename();
+            fs::create_directories(made.parent_path());
+            std::ofstream out(made, std::ios::binary);
+            out << whole;
+            if (!out.flush()) throw std::runtime_error("cannot write " + made.string());
+            at = made.string();
         }
+        m["file"] = QString::fromStdString(at);
         if (!section.empty()) m["section"] = QString::fromStdString(section);
         models.append(m);
     }
@@ -1523,7 +1557,9 @@ void addPdkCommands(Registry& r) {
            }});
     r.add({"kit_install", "Brings a process kit's devices into the workspace as cells to place in a schematic: each with a symbol by what it is, its parameters and its line in a netlist (docs/kits.md). Again after "
                           "the kit changed, it brings them up to date and adds what is new; a symbol you changed stays. analogLib (ideal sources and passives) comes with the first.",
-           object({{"kit", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "the kit's name (kit_list)"}}}}, {{"library", param("string", "the library to make (default: the process's name)")}}),
+           object({{"kit", QJsonObject{{"type", "string"}, {"x-choices", true}, {"description", "the kit's name (kit_list)"}}}}, {{"library", param("string", "the library to make (default: the process's name)")},
+                   {"models", param("string", "for a kit whose models others publish (kit_check says so): the folder they are in. Kept with the library, for the next time")},
+                   {"osdi", param("string", "for a kit that needs compiled models it does not have: the folder of the .osdi files (default: TREESPICE_OSDI_PATH's). Kept too")}}),
            [](Context& c, const QJsonObject& a) {
                const std::string name = a["kit"].toString().toStdString();
                const kit::KitPtr k = kit::find(name);
@@ -1531,9 +1567,8 @@ void addPdkCommands(Registry& r) {
                std::vector<std::string> problems;
                if (k->error.empty()) layout::techOf(*k, &problems);
                if (!k->error.empty() || !problems.empty()) throw std::invalid_argument("the kit " + name + " has a problem: " + (k->error.empty() ? problems.front() : k->error) + " (kit_check)");
-               const layout::Tech t = layout::techOf(*k, &problems);
+               layout::Tech t = layout::techOf(*k, &problems);
                if (t.devices.empty()) throw std::invalid_argument("the kit " + name + " names no devices (devices.cells)");
-               const std::vector<Cell> cells = kitCells(*k, t, fs::absolute(fs::path(c.workspace.file())).parent_path() / "veriloga" / ("kit_" + name));  // before anything is made: a model may not compile
                const std::string library = a.contains("library") ? a["library"].toString().toStdString() : t.name;
                const auto json = [](const QJsonValue& v) {
                    const QByteArray text = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
@@ -1543,11 +1578,28 @@ void addPdkCommands(Registry& r) {
                const bool there = std::find(libs.begin(), libs.end(), library) != libs.end();
                if (there && c.workspace.library(library).libraryProp("kit").value_or("") != json(QString::fromStdString(name)))
                    throw std::invalid_argument("the library " + library + " is there already, and is not the kit " + name + "'s: give library another name");
+               std::map<std::string, std::string> given;
+               for (const char* key : {"models", "osdi"}) {
+                   std::string& folder = given[key];
+                   if (a.contains(key)) {
+                       folder = fs::absolute(a[key].toString().toStdString()).lexically_normal().string();
+                       if (!fs::is_directory(folder)) throw std::invalid_argument(std::string(key) + ": there is no folder " + folder);
+                   } else if (there) {
+                       folder = QJsonDocument::fromJson("[" + QByteArray::fromStdString(c.workspace.library(library).libraryProp(std::string("kit_") + key).value_or("\"\"")) + "]").array().at(0).toString().toStdString();
+                   }
+               }
+               if (const char* env = std::getenv("TREESPICE_OSDI_PATH"); env && given["osdi"].empty()) given["osdi"] = std::string(env).substr(0, std::string(env).find(':'));
+               // none of the folders it asks for: its devices can still be drawn and compared
+               const bool bare = given["models"].empty() && std::any_of(t.models.begin(), t.models.end(), [&](const auto& m) { return m.first.rfind("$MODELS", 0) == 0 || kit::text(*k, m.first).find("$MODELS") != std::string::npos; });
+               if (bare) t.models.clear();
+               const std::vector<Cell> cells = kitCells(*k, t, given, fs::absolute(fs::path(c.workspace.file())).parent_path());  // before the library is touched: a model may not compile, or be missing
                QJsonArray made = withAnalogLib(c), added, silent;
                oadb::Library& l = there ? c.workspace.library(library) : c.workspace.createLibrary(library, (fs::path(c.workspace.file()).parent_path() / (library + ".oalib")).string());
                const auto had = l.cells();
                l.change("install the kit " + name, [&] {
                    l.setLibraryProp("kit", json(QString::fromStdString(name)));
+                   for (const auto& [key, folder] : given)
+                       if (!folder.empty()) l.setLibraryProp("kit_" + key, json(QString::fromStdString(folder)));
                    for (const Cell& cell : cells) {
                        if (std::find(had.begin(), had.end(), cell.name) == had.end()) {
                            l.createCell(cell.name);
@@ -1569,7 +1621,9 @@ void addPdkCommands(Registry& r) {
                if (!there) made.append(QString::fromStdString(library));
                QJsonObject out{{"library", QString::fromStdString(library)}, {"libraries_made", made}, {"added", added}};
                if (!silent.isEmpty()) out["without_netlist"] = silent;  // to draw and compare, not to simulate
-               if (t.models.empty()) out["note"] = "the kit names no models (devices.models): its devices can be drawn and compared, not simulated";
+               if (!t.models.empty()) out["models"] = cells.front().models;  // what a corner replaces the section of
+               if (bare) out["note"] = QString::fromStdString("without its models its devices can be drawn and compared, not simulated: give models, the folder of " + (t.modelsFrom.empty() ? "the process's model files" : "the model files of " + t.modelsFrom));
+               else if (t.models.empty()) out["note"] = "the kit names no models (devices.models): its devices can be drawn and compared, not simulated";
                return QJsonValue(out);
            }});
     r.add({"pdk_install", "Creates the libraries analogLib (ideal sources and passives) and a PDK's device library (sg13g2 for "

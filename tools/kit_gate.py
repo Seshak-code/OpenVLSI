@@ -11,6 +11,7 @@
    extracted from the heights the kit gives them (against formulas), and simulated with the kit's own models.
 6. SkyWater 130, whose kit is numbers alone: transistors, ties, rings, matched pairs, mirrors and capacitors, and six cells from its own netlists, routed, clean under
    SkyWater's deck (with OpenROAD-flow-scripts' sky130hd; without it, this step is left out and said so).
+   With SkyWater's published models (datasets/pdk/sky130_fd_pr, datasets/osdi/bsim4.osdi): its cells' delays against its own Liberty, and every corner.
 KLayout does the checking; without it the gate is skipped (exit code 77).
 """
 import argparse
@@ -448,11 +449,98 @@ def skywater(m, work, platform):
     mos = [x for x in ext["netlist"].splitlines() if "fet_01v8" in x]
     check(ext["devices"] == 6 and len(mos) == 6 and all(re.search(r" w=(0\.65|1) l=0\.15 .*as=0\.\d+ ad=0\.\d+ ps=[0-9.]+ pd=", x) for x in mos) and ext["resistors"] > 30 and 0.5 < ext["coupling_ff"] < 20,
           f"a21oi_1 extracted on SkyWater: six transistors with their diffusions, {ext['resistors']} resistors, {ext['total_ff']:.2f} fF to ground and {ext['coupling_ff']:.2f} between nets, as {mos[0] if mos else mos}")
+    sky_timing(m, work, platform)
     faults(m, "sky", "a21oi_1", "SkyWater's LVS deck", {"w": "0.8u"})
     faults(m, "sky", "inv_1", "SkyWater's LVS deck", {"m": "2"})
     d = m("verify_drc", library="sky", cell="all")
     check(d.get("clean") is True, f"those, and {len(made)} devices of every kind and two guard rings: clean under SkyWater's deck "
           f"{'' if d.get('clean') else d.get('error') or [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")
+
+
+def sky_timing(m, work, platform):
+    """SkyWater's published transistor models, in the kit's library: its cells' delays, from their schematics and their layouts, against its own Liberty"""
+    root = Path(__file__).resolve().parent.parent / "datasets"
+    models, osdi = root / "pdk/sky130_fd_pr", root / "osdi"
+    if not (models / "cells/nfet_01v8_lvt").exists() or not (osdi / "bsim4.osdi").exists():
+        print("  (left out: SkyWater's models are not in datasets/pdk/sky130_fd_pr, or bsim4.osdi not in datasets/osdi)")
+        return
+    bare = m("kit_install", kit="sky130hd")
+    refused = m.refused("kit_install", kit="sky130hd", models=str(work), osdi=str(osdi))
+    check("github.com/google/skywater" in bare["note"] and "lod.spice, which is not there" in refused, f"without its models, where to get them; and the wrong folder said to be so: {refused}")
+    made = m("kit_install", kit="sky130hd", models=str(models), osdi=str(osdi))
+    again = m("kit_install", kit="sky130hd")
+    lib_file = made["models"][1]["file"]
+    check(made["models"] == again["models"] and "note" not in again and Path(lib_file).is_relative_to(work), f"with them, remembered the next time: {[Path(x['file']).name for x in again['models']]}")
+    text = (platform / "lib/sky130_fd_sc_hd__tt_025C_1v80.lib").read_text()
+    numbers = lambda t: [float(x) for x in re.findall(r"[-+0-9.eE]+", t)]  # noqa: E731
+
+    def liberty(cell, pin, what, slew, load):  # the table's value at two of its indices
+        block = text[text.index(f'cell ("sky130_fd_sc_hd__{cell}")'):].split("\n    cell (")[0]
+        arc = next(a for a in block.split("timing ()")[1:] if re.search(rf'related_pin : "{pin}"', a))
+        i1, i2, values = re.search(rf'{what} \([^)]*\) {{\s*index_1\("([^"]*)"\);\s*index_2\("([^"]*)"\);\s*values\((.*?)\);', arc, re.S).groups()
+        i1, i2, values = numbers(i1), numbers(i2), numbers(values)
+        return i1[slew], i2[load], values[slew * len(i2) + load]
+
+    worst, seen = {"schematic": 0, "laidout": 0}, []
+    for cell, others in (("inv_1", {}), ("nand2_1", {"B": "vdd"})):
+        slew, load, _ = liberty(cell, "A", "cell_rise", 2, 3)
+        run = m("verify_lvs", library="sky", cell=cell)["run"]
+        m("verify_extract", run=run)
+        tb = dict(library="sky", cell=f"tb_{cell}")
+        m("cell_create", **tb)
+        m("view_create", **tb, view="schematic", type="schematic")
+        m3_gate.place(m, "sky", tb["cell"], "VDD", "analogLib", "vdc", -1500, 0, {"PLUS": "vdd", "MINUS": "gnd!"}, {"vdc": "1.8"})
+        edge = f"{slew / 0.6:.6g}n"  # 20 to 80 % of a straight one
+        for k, (a, y, v1, v2) in enumerate((("up", "falls", "0", "1.8"), ("down", "rises", "1.8", "0"))):  # one copy for each edge
+            m3_gate.place(m, "sky", tb["cell"], f"X{k}", "sky", cell, 0, 3000 * k, {"A": a, "Y": y, "VPWR": "vdd", "VPB": "vdd", "VGND": "gnd!", "VNB": "gnd!", **others})
+            m3_gate.place(m, "sky", tb["cell"], f"VIN{k}", "analogLib", "vpulse", -2500, 3000 * k, {"PLUS": a, "MINUS": "gnd!"}, {"v1": v1, "v2": v2, "td": "0.5n", "tr": edge, "tf": edge, "pw": "5n", "per": "20n"})
+            m3_gate.place(m, "sky", tb["cell"], f"CL{k}", "analogLib", "cap", 2500, 3000 * k, {"PLUS": y, "MINUS": "gnd!"}, {"c": f"{load}p"})
+        for view, first in (("schematic", None), ("laidout", "extracted")):
+            if first:
+                m("config_set", **tb, view=view, top=f"sky/{tb['cell']}/schematic", viewList=[first, "schematic", "spice"])
+            got = m("simulate", **tb, view=view, cards=[".tran 1p 3n", ".temp 25"])["run"]
+            for what, a, y in (("cell_fall", "up", "falls"), ("cell_rise", "down", "rises")):
+                ps, theirs = m("wave_eval", run=got, expression=f"delay(VT({a}), 0.9, VT({y}), 0.9)") * 1e12, liberty(cell, "A", what, 2, 3)[2] * 1e3
+                worst[view] = max(worst[view], abs(ps / theirs - 1))
+                seen.append(f"{cell} {what[5:]} {view} {ps:.1f} (Liberty {theirs:.1f})")
+    check(worst["laidout"] < 0.08 and worst["schematic"] < 0.15, f"delays in ps against SkyWater's Liberty, 25 C, 1.8 V: {'; '.join(seen)}")
+
+    # what a schematic takes for granted of a transistor, its diffusions and how near their ends are, is what is drawn for it
+    (work / "fingers.sp").write_text(".subckt fingers d3 d4 g s b\nx3 d3 g s b sky130_fd_pr__nfet_01v8 w=3u l=0.15u ng=3\nx4 d4 g s b sky130_fd_pr__nfet_01v8_lvt w=4u l=0.5u ng=4\n.ends\n")
+    m("netlist_import", file=str(work / "fingers.sp"), library="sky")
+    m("layout_generate", library="sky", cell="fingers")
+    m("layout_route", library="sky", cell="fingers")
+    lvs = m("verify_lvs", library="sky", cell="fingers")
+    lines = [m("verify_extract", run=lvs["run"])["netlist"] if lvs.get("matched") else "", m("netlist", library="sky", cell="fingers", view="schematic")]
+    val = lambda t: eval(t.strip("{}"))  # noqa: E731  (the kit's own arithmetic)
+    sizes = [{re.search(r"nf=(\d)", x)[1]: {k: val(v) for k, v in re.findall(r" ([a-z]+)=(\{[^}]*\}|\S+)", x)} for x in t.splitlines() if "fet_01v8" in x} for t in lines]
+    off = [(n, k, v, sizes[1][n][k]) for n in sizes[0] for k, v in sizes[0][n].items() if abs(v / sizes[1][n][k] - 1) > 0.03]
+    check(set(sizes[0]) == set(sizes[1]) == {"3", "4"} and len(sizes[0]["3"]) >= 11 and not off, f"three and four fingers, as a schematic has them and as drawn: {sizes[0].get('4')} {off}")
+
+    # every device at every section of the kit's library, a capacitor of 10 x 10 um among them
+    names = re.findall(r"(?m)^\.lib (\w+)$", Path(lib_file).read_text())[1:]
+    tb = dict(library="sky", cell="tb_corners")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    place = lambda *a: m3_gate.place(m, "sky", "tb_corners", *a)  # noqa: E731
+    for k, (dev, v) in enumerate((("nfet_01v8", "1.8"), ("nfet_01v8_lvt", "1.8"), ("pfet_01v8", "-1.8"), ("pfet_01v8_hvt", "-1.8"))):
+        place(f"X{k}", "sky130", f"sky130_fd_pr__{dev}", 3000 * k, 0, {"D": f"d{k}", "G": f"d{k}", "S": "gnd!", "B": "gnd!"}, {"w": "2u", "l": "0.15u", "ng": "2"})
+        place(f"V{k}", "analogLib", "vdc", 3000 * k, 1500, {"PLUS": f"d{k}", "MINUS": "gnd!"}, {"vdc": v})
+    place("X9", "sky130", "sky130_fd_pr__cap_mim_m3_1", 0, 3000, {"PLUS": "c", "MINUS": "gnd!"}, {"w": "10u", "l": "10u"})
+    place("V9", "analogLib", "vpulse", 1500, 3000, {"PLUS": "c", "MINUS": "gnd!"}, {"v1": "0", "v2": "1", "td": "0.1n", "tr": "1n", "tf": "1n", "pw": "5n", "per": "20n"})
+    at = dict(library="sky", cell="tb_corners", view="maestro")
+    m("view_create", **at, type="maestro")
+    m("ade_setup_set", **at, setup={"tests": [{"name": "t", "design": "sky/tb_corners/schematic", "analyses": [{"type": "tran", "step": "10p", "stop": "1n"}]}], "temperature": "25",
+                                    "corners": [{"name": n, "models": [{"file": lib_file, "section": n}]} for n in names[1:]],
+                                    "outputs": [{"name": f"i{k}", "test": "t", "expression": f"1e6*value(IT(V{k}), 0)"} for k in range(4)] + [{"name": "c", "test": "t", "expression": "1e6*value(IT(V9), 0.6n)"}]})
+    amps, ff = {}, {}
+    for p in m("ade_run", **at)["points"]:
+        got = {n: abs(o["value"]) for n, o in p["outputs"].items()}
+        name = names[0] if p["corner"] not in names else p["corner"]
+        amps[name], ff[name] = [got[f"i{k}"] for k in range(4)], got["c"]
+    check(names == ["tt", "ff", "ss", "sf", "fs", "ll", "hh"] and all(amps["ss"][k] < amps["tt"][k] < amps["ff"][k] for k in range(4)) and amps["sf"][0] > amps["fs"][0] and amps["sf"][2] < amps["fs"][2] and amps["ll"] == amps["tt"]
+          and abs(ff["tt"] - 207.6) < 1 and abs(ff["ll"] - 179) < 1 and abs(ff["hh"] - 237.1) < 1,
+          f"its sections: uA of each device, on: {', '.join(f'{n} ' + '/'.join(f'{x:.0f}' for x in v) for n, v in amps.items())}; the capacitor {ff['ll']:.1f}, {ff['tt']:.1f}, {ff['hh']:.1f} fF")
 
 
 def both_ways(m, work):

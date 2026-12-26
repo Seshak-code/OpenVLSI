@@ -389,7 +389,7 @@ The owner's map of the suite, domain by domain: what is here, what is not, and t
 | PDKs | IHP SG13G2 (cells, IO, SRAM), ASAP7, ASAP5, SkyWater 130 (sky130hd) | Foundry PDKs (licensed; encrypted models cannot be read) |
 
 **Order** (what a designer meets first, and what TreeSPICE makes ours):
-1. SkyWater 130 through testing (its SPICE models need the owner's download).
+1. SkyWater 130 through testing (its transistors simulate, from the models SkyWater publishes; its cells as a library come next).
 2. Tcl and Python consoles (done 2026-11-21); menu items added by a script (`menu_item_set`, done 2026-12-24).
 3. Liberate on TreeSPICE: a cell's Liberty from its netlist, checked against the PDK's own (gates 2026-11-21; power, layout and flip-flops 2026-12-24).
 4. Formal and equivalence, on the Yosys and ABC already here: no download (done 2026-12-24).
@@ -413,7 +413,8 @@ Foundries' closed PDKs are out of scope. One pull request a piece:
    4. Done: extraction on any process: wires from the heights and insulator the kit gives (or its LEF), devices as its LVS deck measured them or, with no deck, as drawn. One SG13G2 layout extracted with
       IHP's deck and without gives the same wiring, net by net; a nanotube inverter is simulated from its layout. A kit that extends a platform of the flow runs the flow.
       Verilog-A models in a kit, compiled as it is installed (PSP103 whole, in 4 s).
-      Next: models for SkyWater (a download to ask for); one insulator is assumed between wires, which leaves SkyWater's li1 32 % low beside a neighbour.
+      One insulator is assumed between wires, which leaves SkyWater's li1 32 % low beside a neighbour.
+      Models the foundry publishes stay where they are (`kit_install {models, osdi}`): SkyWater's transistors at five corners, its inverter and NAND laid out here within 6 % of its own Liberty.
    5. Cells, pads, seal ring, fill; an editor for a kit in the window.
 2. Learning inside the app: example projects, lessons, explanations where they are needed.
 3. "Ship it": a checklist to a shuttle run.

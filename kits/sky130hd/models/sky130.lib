@@ -1,0 +1,95 @@
+* SkyWater 130's 1.8 V transistors and metal capacitor at its corners, from the files SkyWater publishes (google/skywater-pdk-libs-sky130_fd_pr).
+* $MODELS is the folder they are in: kit_install fills it in. SkyWater's own library, models/sky130.lib.spice, has every other device too, and
+* includes the same files for these.
+* Sections: tt, ff, ss, sf, fs (n first, then p), as SkyWater names them, the capacitor typical in each, as SkyWater has it; ll and hh: typical
+* transistors, the capacitor at its least and its most.
+* Sizes are in microns, areas in square microns (scale); a transistor's model is the one for its width a finger (wnflag), as its equations take it.
+
+.lib common
+.option scale=1.0u wnflag=1
+.param
++ sky130_fd_pr__nfet_01v8__dlc_rotweak = 0
++ sky130_fd_pr__nfet_01v8_lvt__dlc_rotweak = 0
++ sky130_fd_pr__pfet_01v8__dlc_rotweak = 0
++ sky130_fd_pr__pfet_01v8_hvt__dlc_rotweak = 0
+.include "$MODELS/models/parameters/lod.spice"
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__mismatch.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__mismatch.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__mismatch.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__mismatch.corner.spice"
+* A plate over met3: by area and by its edge (models/r+c). One of m plates
+.subckt sky130_fd_pr__cap_mim_m3_1 c0 c1 w=1 l=1 m=1
+c1 c0 c1 {m*(camimc*w*l+cpmimc*2*(w+l))}
+.ends
+.endl
+
+.lib tt
+.lib "sky130.lib" common
+.param camimc=2.00e-15 cpmimc=0.19e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__tt.corner.spice"
+.include "$MODELS/models/corners/tt/nonfet.spice"
+.endl
+
+.lib ff
+.lib "sky130.lib" common
+.param camimc=2.00e-15 cpmimc=0.19e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__ff.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__ff.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__ff.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__ff.corner.spice"
+.include "$MODELS/models/corners/ff/nonfet.spice"
+.endl
+
+.lib ss
+.lib "sky130.lib" common
+.param camimc=2.00e-15 cpmimc=0.19e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__ss.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__ss.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__ss.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__ss.corner.spice"
+.include "$MODELS/models/corners/ss/nonfet.spice"
+.endl
+
+.lib sf
+.lib "sky130.lib" common
+.param camimc=2.00e-15 cpmimc=0.19e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__sf.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__sf.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__sf.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__sf.corner.spice"
+.include "$MODELS/models/corners/sf/nonfet.spice"
+.endl
+
+.lib fs
+.lib "sky130.lib" common
+.param camimc=2.00e-15 cpmimc=0.19e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__fs.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__fs.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__fs.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__fs.corner.spice"
+.include "$MODELS/models/corners/fs/nonfet.spice"
+.endl
+
+.lib ll
+.lib "sky130.lib" common
+.param camimc=1.778e-15 cpmimc=0.03e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__tt.corner.spice"
+.include "$MODELS/models/corners/tt/nonfet.spice"
+.endl
+
+.lib hh
+.lib "sky130.lib" common
+.param camimc=2.231e-15 cpmimc=0.35e-15
+.include "$MODELS/cells/nfet_01v8/sky130_fd_pr__nfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/nfet_01v8_lvt/sky130_fd_pr__nfet_01v8_lvt__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8/sky130_fd_pr__pfet_01v8__tt.corner.spice"
+.include "$MODELS/cells/pfet_01v8_hvt/sky130_fd_pr__pfet_01v8_hvt__tt.corner.spice"
+.include "$MODELS/models/corners/tt/nonfet.spice"
+.endl
+

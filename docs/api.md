@@ -2695,6 +2695,8 @@ Brings a process kit's devices into the workspace as cells to place in a schemat
 |---|---|---|---|
 | `kit` | string | yes | the kit's name (kit_list) |
 | `library` | string |  | the library to make (default: the process's name) |
+| `models` | string |  | for a kit whose models others publish (kit_check says so): the folder they are in. Kept with the library, for the next time |
+| `osdi` | string |  | for a kit that needs compiled models it does not have: the folder of the .osdi files (default: TREESPICE_OSDI_PATH's). Kept too |
 
 ### `kit_list`
 
