@@ -409,8 +409,9 @@ Foundries' closed PDKs are out of scope. One pull request a piece:
       process, `kit_*` commands. `tools/kit_gate.py` (a ctest) takes a process that exists nowhere from nothing to a routed, checked layout.
    2. Done: devices from the kit (`devices`): transistors, pairs, mirrors, resistors, capacitors, ties and rings by its numbers, anything else by its own script (`cmd/devices`). SkyWater 130 is the
       proof: its kit gained numbers, the program nothing, and its deck finds the result clean.
-   3. Next: LVS's and extraction's reading of devices; the device library (symbols, SPICE templates, models, Verilog-A).
-   4. Cells, pads, seal ring, fill; an editor for a kit in the window.
+   3. Done: LVS on any process: by its deck, told by the kit how to write each device, or without one by a comparison made here; `kit_install`, the devices as symbols. 132 of SkyWater's cells match.
+   4. Next: extraction from the kit; models for SkyWater (a download to ask for); Verilog-A models in a kit.
+   5. Cells, pads, seal ring, fill; an editor for a kit in the window.
 2. Learning inside the app: example projects, lessons, explanations where they are needed.
 3. "Ship it": a checklist to a shuttle run.
 4. A material that is not silicon, end to end, as the proof.

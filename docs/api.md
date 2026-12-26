@@ -2687,6 +2687,15 @@ A process kit whole, as its kit.json with what it extends merged in: its layers,
 | `kit` | string | yes | the kit's name (kit_list) |
 | `own` | boolean |  | its own file alone, without what it extends |
 
+### `kit_install`
+
+Brings a process kit's devices into the workspace as cells to place in a schematic: each with a symbol by what it is, its parameters and its line in a netlist (docs/kits.md). Again after the kit changed, it brings them up to date and adds what is new; a symbol you changed stays. analogLib (ideal sources and passives) comes with the first.
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `kit` | string | yes | the kit's name (kit_list) |
+| `library` | string |  | the library to make (default: the process's name) |
+
 ### `kit_list`
 
 The process kits there are: for each its name, title, what it is, where it comes from (built in, yours, or this workspace's), its folder, whether it is sound (kit_check) and what it can be used for: layout, drc, lvs, digital.

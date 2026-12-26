@@ -54,6 +54,7 @@ struct Platform {
     std::vector<SpiceCorner> spiceCorners;  // test_spice's corners; none: the device library's typical models at supplyVolts
     // text replaced in a copy of the DRC deck, for switches it sets in its text rather than reading from -rd
     std::vector<std::pair<std::string, std::string>> drcEdits;
+    std::vector<std::pair<std::string, std::string>> lvsEdits;  // the LVS deck's, as the DRC deck's: text to replace, and with what
     // Hierarchy: a run built as a block keeps its wires at or below blockTop and its power grid and fill off the chip's own top metals (chipMetals),
     // so that another run can cross it with its grid. blockTop "": no recipe for this platform yet
     std::string blockTop, blockGrid;          // ORFS's MAX_ROUTING_LAYER, and the block's power grid (Tcl)
@@ -80,7 +81,9 @@ std::string platformFile(const Platform& p, const std::string& flowDir, const st
 std::string drcDeck(const Platform& p, const std::string& flowDir, const std::string& dir);
 // An LVS deck's text with the top cell's pins held to the schematic's by name, before it compares. The PDKs' decks compare shape alone, so a
 // differential pair with its two inputs traded matches them. A label on two separate layout nets is left to the deck. Throws when the deck has no compare.
+std::string lvsDeckText(const Platform& p, const std::string& file);  // its LVS deck with those made; throws when one no longer matches
 std::string pinsByName(std::string deck);
+std::vector<std::string> loosePins(const std::string& log);  // what such a deck said of pins on metal that reaches nothing: they do not match, whatever the deck concludes
 std::vector<std::string> missingFiles(const Platform& p, const std::string& flowDir);  // what a flow run needs and is not there
 
 // A finished run built as a block, as another run places it: its top module and its results directory, which holds its outline

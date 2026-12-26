@@ -287,6 +287,9 @@ int main() {
         const LVSResult differ = readLvsReport(g.string());
         check(differ.success && !differ.matched && differ.mismatchCount == 4 && differ.netCountLayout == 1 && differ.netCountSchematic == 1 && differ.deviceCountLayout == 1 && differ.deviceCountSchematic == 2,
               "LVS: a mismatch and a net with no counterpart are not a match");
+        std::ofstream(g) << "Z(\n L(\n  M(E B('Circuits top and TOP could not be compared'))\n )\n X(a A 1\n  Z(\n   P(1 0 1)\n  )\n )\n X(top TOP S B('Circuits top and TOP could not be compared because the following subcircuits failed to compare:\\n  B: A')\n  Z(\n  )\n )\n)\n";
+        check(readLvsReport(g.string()).success && !readLvsReport(g.string()).matched, "LVS: a circuit KLayout gave up on, with its reason beside its status, is not a match");
+        check(flow::loosePins("x\nLOOSE PIN: VNB\r\nLOOSE PIN: a<3>\nno LOOSE PIN: here\n") == std::vector<std::string>{"VNB", "a<3>"}, "LVS: the pins its deck found on metal that reaches nothing");
     }
 
     // ── list; a record whose process is gone; a record that cannot be read ──

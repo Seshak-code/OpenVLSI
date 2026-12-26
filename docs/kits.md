@@ -11,7 +11,8 @@ and ASAP7 come with the app as kits, and yours is no different from them: silico
   there is added; `null` takes one out. The app reads a kit again as soon as it changes.
 - **Check it: File > Check Process Kit…** (`kit_check`): every problem at once, each with its place (`layout.metals[2].min_width_um is missing`), and what the kit does *without*, with what that means.
   A kit with a problem is not used until it is mended.
-- **Use it:** in the Library Manager, right click a library, Attach Process… (`layout_tech_set`).
+- **Use it:** in the Library Manager, right click a library, Attach Process… (`layout_tech_set`). **File > Install Kit Devices…** (`kit_install`) brings its devices in as cells to place in a schematic,
+  each with a symbol; do it again after you change them.
 
 A kit is looked for beside the workspace (`kits/<name>/`), then in your own folder (`~/OpenVLSI/kits`, or `OPENVLSI_KITS`), then among those built in; the first with a name wins. To give a kit to
 someone, give them the folder. A kit can hold scripts (its decks, its power grid) that KLayout and OpenROAD run on your computer: use kits only from people you trust.
@@ -68,6 +69,17 @@ Each has a `name` (the cell a schematic places), and how to `make` it:
 a contact, at a strip's ends (`metal_over_contact_um`) and sides (`metal_beside_contact_um`); `gate_contact_covers`. `ties` says how the `substrate` and the `well` are tied, in guard rings too;
 `placement`, how far apart a generated layout puts things. SG13G2 and SkyWater 130 are both drawn from nothing but these numbers: read their kits beside each other to see what differs.
 
+Every device may also have:
+
+| Field | What it is |
+|---|---|
+| `pins` | its symbol's (default: `D`, `G`, `S`, `B` of a transistor, `PLUS`, `MINUS` of a resistor or capacitor); a script's device names its own |
+| `params` | what a schematic sets, with their defaults, as text: `{"tubes": "4", "l": "2u"}` |
+| `lvs` | how the process's LVS deck has it, a line of its netlist: `"M[@name] [|D] [|G] [|S] [|B] nfet_01v8 w=[@w:um] l=[@l:um]"`. `[|D]` is the net on a pin, `[@w]` a parameter, `[@w:um]` one as a plain number of microns. Not needed without a deck |
+| `netlist` | how a simulation has it: `{"prefix": "X", "template": "[|D] [|G] [|S] cnfet tubes=[@tubes]"}` |
+
+`models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's.
+
 **A device of your own shape.** Name a script, and it can be a nanotube transistor, a ring resonator or a coil:
 
 `{"name": "cnfet", "make": "script", "script": "cnfet.py", "polarity": "n"}`
@@ -87,7 +99,7 @@ this file, for its rules). It prints one:
 | Field | What it is |
 |---|---|
 | `drc` | `deck`: a KLayout DRC script of the foundry's (run with `-rd in_gds=` and `-rd report_file=`), with `defines` and `edits`. **Without one, OpenVLSI makes the check** from the metals, the vias and the `rules` above. With one, the deck alone decides: a kit that extends another keeps its deck, so a rule you change there guides the drawing and the router but not the check (`"deck": ""` has OpenVLSI make it) |
-| `lvs` | `deck`: a KLayout LVS script; `cell_netlists`, `flatten`. Without one, `none_because` says why |
+| `lvs` | `deck`: a KLayout LVS script, with `edits`; `cell_netlists`, `flatten`. **Without one, OpenVLSI compares a hand-drawn cell itself**: each generated device is known by its terminals, and the metal that joins them is compared with the schematic. That sees a wire missing, a short, a wrong size, a device too many; not what is drawn inside a device, nor its body and tie (the run says so) |
 
 ### `digital`
 
@@ -97,6 +109,5 @@ is your home folder. `kit_get ihp-sg13g2` shows one filled in.
 
 ## What is not in a kit yet
 
-The device library that simulates (symbols, netlist lines, models), LVS's reading of a hand-drawn cell's devices, extraction, pad rings and fill are still SG13G2's own code: on another process
-those commands refuse, and say so. Until then, make a device's symbol cell yourself: its pins, its `params` and its `spice` line (`cell_prop_set`), as `tools/kit_gate.py` does for SkyWater. This is the
-next piece of work.
+Extraction of a hand-drawn cell's wiring, the PDK's own cells as libraries (`pdk_install_cells`), pad rings, seal rings and fill are still SG13G2's own code: on another process those commands
+refuse, and say so. `pdk_install` is SG13G2's, ASAP7's and ASAP5's, whose models it prepares; `kit_install` is any kit's.

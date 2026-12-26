@@ -3,6 +3,7 @@
 #include <functional>
 
 #include "sch/schematic.h"
+#include "sim/calc.h"
 #include "sim/veriloga.h"
 
 #include <QJsonArray>
@@ -138,6 +139,13 @@ struct Netlister {
                 out += v;
             } else if (has) {
                 std::string text = field.substr(colon + 1);
+                if (text == "um") {  // a length as a plain number of microns, for models that take one
+                    std::ostringstream number;
+                    number.precision(9);
+                    number << siNumber(v) * 1e6;
+                    out += number.str();
+                    continue;
+                }
                 for (size_t at; (at = text.find('%')) != std::string::npos;) text.replace(at, 1, v);
                 out += text;
             }

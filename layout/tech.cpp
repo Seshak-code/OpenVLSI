@@ -19,6 +19,7 @@ namespace layout {
 namespace {
 std::string number(double v) {
     std::ostringstream o;
+    o.precision(9);
     o << v;
     return o.str();
 }
@@ -28,7 +29,12 @@ namespace {
 // The kit's devices part, read against its layers and metals
 void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
     const kit::Reader d = kit::Reader(k.json, "", problems).object("devices");
-    d.known({"planar", "ties", "cells", "placement"});
+    d.known({"planar", "ties", "cells", "placement", "models"});
+    for (const auto& m : d.rows("models")) {
+        m.known({"file", "section"});
+        t.models.push_back({m.requiredText("file"), m.text("section")});
+        if (!t.models.back().first.empty() && kit::path(k, t.models.back().first).empty()) m.problem("file", "is " + t.models.back().first + ", which the kit does not have");
+    }
     const double unit = t.metersPerDbu * 1e6;
     const auto whole = [&](const kit::Reader& at, const char* key, double um) -> int64_t {
         const int64_t v = std::llround(um / unit);
@@ -101,14 +107,14 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
         one.minW = given(c, "min_w_um", 0), one.minL = given(c, "min_l_um", 0);
         if (one.make != "script" && one.make != "capacitor" && !t.planar && !one.make.empty()) c.problem("make", "is " + one.make + ", which is drawn by devices.planar, and that is missing");
         if (one.make == "transistor") {
-            c.known({"name", "make", "about", "polarity", "min_w_um", "min_l_um", "covers"});
+            c.known({"name", "make", "about", "polarity", "min_w_um", "min_l_um", "covers", "pins", "params", "lvs", "netlist"});
             one.covers = covers(c, "covers");
         } else if (one.make == "resistor") {
-            c.known({"name", "make", "about", "min_w_um", "min_l_um", "strip", "body", "contact_gap_um", "covers"});
+            c.known({"name", "make", "about", "min_w_um", "min_l_um", "strip", "body", "contact_gap_um", "covers", "pins", "params", "lvs", "netlist"});
             one.strip = c.has("strip") ? layer(c, "strip") : t.planar ? t.planar->gate : LayerKey{};
             one.body = covers(c, "body"), one.covers = covers(c, "covers"), one.contactGap = needed(c, "contact_gap_um");
         } else if (one.make == "capacitor") {
-            c.known({"name", "make", "about", "min_w_um", "min_l_um", "plate", "cut", "top", "bottom", "max_area_um2", "cut_um", "cut_space_um", "plate_over_cut_um", "bottom_over_plate_um"});
+            c.known({"name", "make", "about", "min_w_um", "min_l_um", "plate", "cut", "top", "bottom", "max_area_um2", "cut_um", "cut_space_um", "plate_over_cut_um", "bottom_over_plate_um", "pins", "params", "lvs", "netlist"});
             one.plate = layer(c, "plate"), one.cut = layer(c, "cut");
             for (const auto& [key, at] : {std::pair{"top", &one.top}, {"bottom", &one.bottom}}) {
                 const std::string metal = c.requiredText(key);
@@ -118,11 +124,44 @@ void devicesOf(const kit::Kit& k, Tech& t, std::vector<std::string>* problems) {
             one.cutSize = needed(c, "cut_um"), one.cutSpace = needed(c, "cut_space_um"), one.plateOverCut = needed(c, "plate_over_cut_um"), one.bottomOverPlate = needed(c, "bottom_over_plate_um");
             one.minW = std::max(one.minW, one.cutSize + 2 * one.plateOverCut), one.minL = std::max(one.minL, one.cutSize + 2 * one.plateOverCut);
         } else if (one.make == "script") {
-            c.known({"name", "make", "about", "polarity", "script"});
+            c.known({"name", "make", "about", "polarity", "script", "pins", "params", "lvs", "netlist"});
             one.script = c.requiredText("script");
             if (!one.script.empty() && kit::path(k, one.script).empty()) c.problem("script", "is " + one.script + ", which the kit does not have");
         } else if (!one.make.empty()) {
             c.problem("make", "is " + one.make + " (known: transistor, resistor, capacitor, script)");
+        }
+        one.pins = c.texts("pins");
+        if (one.pins.empty()) {
+            if (one.make == "transistor") one.pins = {"D", "G", "S", "B"};
+            else if (one.make == "resistor" || one.make == "capacitor") one.pins = {"PLUS", "MINUS"};
+        }
+        const QJsonObject given = c.object("params").json();
+        const auto um = [&](int64_t v) { return number(double(v) * unit) + "u"; };
+        if (one.make == "transistor") one.params = {{"w", um(std::max(one.minW, int64_t(std::llround(1 / unit))))}, {"l", um(one.minL)}, {"ng", "1"}, {"m", "1"}};
+        else if (one.make != "script") one.params = {{"w", um(one.minW)}, {"l", um(one.minL)}, {"m", "1"}};
+        for (auto it = given.begin(); it != given.end(); ++it) {
+            const std::string key = it.key().toStdString(), value = it.value().toVariant().toString().toStdString();
+            const auto at = std::find_if(one.params.begin(), one.params.end(), [&](const auto& p) { return p.first == key; });
+            if (at == one.params.end()) one.params.push_back({key, value});
+            else at->second = value;
+        }
+        one.lvs = c.text("lvs");
+        if (c.has("netlist")) {
+            const kit::Reader n = c.object("netlist");
+            n.known({"prefix", "template"});
+            one.prefix = n.requiredText("prefix"), one.netlist = n.requiredText("template");
+        }
+        // a line's names are the device's own
+        static const std::regex hole(R"(\[([|@])([^\]]*)\])");
+        for (const char* key : {"lvs", "netlist"}) {
+            const std::string line = *key == 'l' ? one.lvs : one.netlist;
+            for (std::sregex_iterator m(line.begin(), line.end(), hole), end; m != end; ++m) {
+                const std::string sign = (*m)[1], what = (*m)[2], plain = what.substr(0, what.find(':'));
+                const bool there = sign == "|" ? std::count(one.pins.begin(), one.pins.end(), what) > 0
+                                               : plain == "name" || std::any_of(one.params.begin(), one.params.end(), [&](const auto& p) { return p.first == plain; });
+                if (!there) c.problem(key, "has " + m->str() + ", and the device has no such " + (sign == "|" ? "pin" : "parameter"));
+                else if (what != plain && what != plain + ":um") c.problem(key, "has " + m->str() + ": after a parameter's colon comes um, or nothing");
+            }
         }
         t.devices.push_back(one);
     }
@@ -258,6 +297,33 @@ const Tech* findTech(const std::string& name) {
     const auto all = known();
     const auto at = all.find(name);
     return at == all.end() ? nullptr : at->second;
+}
+
+std::string lvsLine(const DeviceSpec& d, const std::string& name, const std::function<std::string(const std::string&)>& value, const std::function<std::string(const std::string&)>& net) {
+    static const std::regex hole(R"(\[([|@])([^\]:]*)(:um)?\])");
+    std::string out;
+    std::sregex_iterator m(d.lvs.begin(), d.lvs.end(), hole), end;
+    size_t from = 0;
+    for (; m != end; ++m) {
+        out += d.lvs.substr(from, size_t(m->position()) - from);
+        from = size_t(m->position() + m->length());
+        const std::string what = (*m)[2];
+        if ((*m)[1] == "|") {
+            out += net(what);
+        } else if (what == "name") {
+            out += name;
+        } else if (const std::string v = value(what); !(*m)[3].matched) {
+            out += v;
+        } else {
+            char* rest = nullptr;
+            const double n = std::strtod(v.c_str(), &rest);
+            const std::string unit(rest);
+            const std::map<std::string, double> scale = {{"", 1e6}, {"u", 1}, {"um", 1}, {"n", 1e-3}, {"nm", 1e-3}, {"m", 1e3}};
+            if (rest == v.c_str() || !scale.count(unit)) throw std::invalid_argument(name + "'s " + what + " '" + v + "' is no length");
+            out += number(n * scale.at(unit));
+        }
+    }
+    return out + d.lvs.substr(from);
 }
 
 const DeviceSpec* deviceNamed(const Tech& t, const std::string& name) {

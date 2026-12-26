@@ -10,7 +10,9 @@
 #include <QStandardPaths>
 
 #include <cmath>
+#include <algorithm>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 namespace cmd {
@@ -157,6 +159,97 @@ DrawnDevice drawDevice(const layout::Tech& t, const layout::DeviceSpec& d, const
     } else {
         out.g = d.make == "resistor" ? layout::resCell(t, d, out.w, out.l) : layout::capCell(t, d, out.w, out.l);
         out.master = twoEndedMaster(t, d, out.w, out.l);
+    }
+    return out;
+}
+
+std::map<std::string, std::string> SchematicDevice::terminalNets() const {
+    std::map<std::string, std::string> out;
+    const auto need = [&](const std::map<std::string, std::string>& of, const std::string& term, const std::string& who) {
+        const auto n = of.find(term);
+        if (n == of.end()) throw std::invalid_argument(who + " has no net on " + term);
+        return n->second;
+    };
+    if (!transistor()) {  // by the terminals it was drawn with (a resistor's body, the substrate under it, has none in the layout)
+        for (const auto& [term, where] : drawn.g.terminals) out[term] = need(nets, term, name);
+        return out;
+    }
+    const bool pair = !partners.empty() && mirror.empty();
+    for (const std::string term : {"D", "G", "S"}) {
+        const bool each = !partners.empty() && (term == "D" || (term == "G" && pair));  // a terminal of each one's: DA and DB, D1, D2, ...
+        out[each ? term + (pair ? "A" : "1") : term] = need(nets, term, name);
+        for (size_t k = 0; each && k < partners.size(); ++k) out[term + (pair ? "B" : std::to_string(k + 2))] = need(partners[k].second, term, partners[k].first);
+    }
+    return out;
+}
+
+SchematicDevices schematicDevices(oadb::Workspace& ws, const layout::Tech& t, const std::string& library, const std::string& cell, const std::string& view, const sch::Connectivity& con) {
+    using Device = SchematicDevice;
+    oadb::Library& l = ws.library(library);
+    SchematicDevices out;
+    std::vector<Device>& devices = out.devices;
+    for (const auto& i : sch::instances(l, cell, view)) {
+        const layout::DeviceSpec* spec = layout::deviceNamed(t, i.cell);
+        if (!spec) {
+            if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc" || i.cell == "port") continue;  // the testbench's: no mask
+            if (!con.instanceNets.count(i.name)) throw std::invalid_argument(i.name + " has no connections");
+            out.others.push_back(i);
+            continue;
+        }
+        oadb::Library& master = ws.library(i.lib);
+        const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(master.cellProp(i.cell, "params").value_or("{}"))).object();
+        const auto value = [&](const std::string& p) {
+            const auto it = i.params.find(p);
+            return it != i.params.end() ? it->second : defaults.value(q(p)).toVariant().toString().toStdString();
+        };
+        if (!value("m").empty() && value("m") != "1") throw std::invalid_argument(i.name + " has m=" + value("m") + ": draw it as fingers (ng), or several instances");
+        std::set<std::string> params;
+        for (const auto& k : defaults.keys()) params.insert(k.toStdString());
+        for (const auto& [k, v] : i.params) params.insert(k);
+        const auto nets = con.instanceNets.find(i.name);
+        if (nets == con.instanceNets.end()) throw std::invalid_argument(i.name + " has no connections");
+        out.devices.push_back({i.name, drawDevice(t, *spec, value, {params.begin(), params.end()}, i.name), nets->second});
+    }
+    // A matched pair's transistors are one cell, and a mirror's, where the first of them was
+    for (const auto& v : QJsonDocument::fromJson(QByteArray::fromStdString(l.prop(cell, view, "constraints").value_or("[]"))).array()) {
+        const QJsonArray names = v.toObject()["instances"].toArray();
+        if (v.toObject()["type"] == "symmetry") {
+            const Device* two[2] = {};
+            for (int k = 0; k < 2; ++k)
+                for (const Device& d : devices) if (q(d.name) == names[k].toString()) two[k] = &d;
+            if (!two[0] || !two[1]) throw std::invalid_argument("the schematic has no " + names[two[0] ? 1 : 0].toString().toStdString() + ", which a constraint makes symmetric (constraint_delete)");
+            if (two[0]->drawn.spec != two[1]->drawn.spec || two[0]->drawn.master != two[1]->drawn.master)
+                throw std::invalid_argument(two[0]->name + " and " + two[1]->name + " are symmetric but differ in kind or size");
+            out.symmetric.push_back({two[0]->name, two[1]->name});
+            continue;
+        }
+        const bool mirror = v.toObject()["type"] == "current_mirror";
+        const std::string what = mirror ? "a current mirror" : "a matched pair";
+        std::vector<Device> all;
+        std::string together;
+        for (const auto& n : names) {
+            const auto at = std::find_if(devices.begin(), devices.end(), [&](const Device& d) { return q(d.name) == n.toString(); });
+            if (at == devices.end()) throw std::invalid_argument("the schematic has no " + n.toString().toStdString() + ", which a constraint makes part of " + what + " (constraint_delete)");
+            all.push_back(*at);
+            together += (together.empty() ? "" : n == names.last() ? " and " : ", ") + at->name;
+        }
+        Device& one = all.front();
+        for (const Device& d : all) {
+            const DrawnDevice &x = d.drawn, &y = one.drawn;
+            if (!d.transistor()) throw std::invalid_argument(d.name + " is a " + x.spec->name + ": " + what + " is of transistors");
+            const bool alike = x.spec == y.spec && x.l == y.l && (mirror ? x.w / x.ng == y.w / y.ng && x.w % x.ng == 0 : x.w == y.w && x.ng == y.ng);
+            if (!alike) throw std::invalid_argument(together + " are " + what + " but differ in " + (mirror ? "length or finger width" : "size"));
+            for (const char* shared : {"S", "B", "G"})
+                if ((mirror || *shared != 'G') && one.nets[shared] != d.nets.at(shared))
+                    throw std::invalid_argument(together + " are " + what + " but do not share their " + (*shared == 'S' ? "source" : *shared == 'B' ? "body" : "gate"));
+            if (mirror) one.mirror.push_back(x.ng);
+            if (&d != &one) one.partners.push_back({d.name, d.nets});
+        }
+        DrawnDevice& o = one.drawn;
+        o.g = mirror ? layout::mosMirrorCell(t, *o.spec, o.w / o.ng, o.l, one.mirror) : layout::mosPairCell(t, *o.spec, o.w, o.l, o.ng, one.rows = v.toObject()["rows"].toInt(1));
+        o.master = mirror ? mirrorMaster(t, *o.spec, o.w / o.ng, o.l, one.mirror) : (one.rows == 2 ? "quad_" : "pair_") + mosMaster(t, *o.spec, o.w, o.l, o.ng);
+        for (auto& d : devices) if (d.name == one.name) d = one;
+        devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device& d) { return std::any_of(one.partners.begin(), one.partners.end(), [&](const auto& p) { return p.first == d.name; }); }), devices.end());
     }
     return out;
 }

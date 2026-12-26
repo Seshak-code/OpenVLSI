@@ -4,6 +4,7 @@
 #include "kit/kit.h"
 #include "layout/flatten.h"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -69,6 +70,11 @@ struct DeviceSpec {
     double maxArea = 0;                   // 0: no limit
     int64_t cutSize = 0, cutSpace = 0, plateOverCut = 0, bottomOverPlate = 0;
     std::string script;                   // a kit's own generator: a file of the kit's (docs/kits.md)
+    // as a schematic has it, and its line in a netlist: [@name], [|pin], [@parameter], [@parameter:um] for a length as a plain number of microns
+    std::vector<std::string> pins;
+    std::vector<std::pair<std::string, std::string>> params;  // with their defaults
+    std::string lvs;                      // for the LVS deck; "" the deck does not know it
+    std::string prefix, netlist;          // for a simulation (sim/netlist.h)
 };
 
 struct Tie { LayerKey active; std::vector<Cover> covers; int64_t height, ringFromCover; bool cornerContacts; };  // of a body; ringFromCover: a ring's active from a cover of the same layer in it; cornerContacts: a ring may have them there
@@ -85,6 +91,7 @@ struct Tech {
     std::optional<DeviceRules> planar;    // nothing: no transistor, resistor or tie can be drawn from rules
     std::optional<Tie> tie[2];            // of the substrate (p), of the well (n)
     std::vector<DeviceSpec> devices;
+    std::vector<std::pair<std::string, std::string>> models;  // what a simulation of them reads: a file of the kit's, and the section of it, "" none
     std::string kit;                      // whose it is
     bool anyAngle = false;                // shapes may be curved or slanted, off the grid between their corners
 };
@@ -94,6 +101,8 @@ std::vector<std::string> techNames();
 const DeviceSpec* deviceNamed(const Tech& t, const std::string& name);  // nullptr: the process has none
 const DeviceSpec& transistorOf(const Tech& t, const std::string& type);  // by its name, or nmos / pmos for the process's first of that kind; throws, naming those there are
 bool anyTransistor(const std::string& name);                            // of any process there is
+// A device's line for an LVS deck, from DeviceSpec::lvs. value: a parameter as the schematic has it; net: a pin's; both throw for one there is not
+std::string lvsLine(const DeviceSpec& d, const std::string& name, const std::function<std::string(const std::string&)>& value, const std::function<std::string(const std::string&)>& net);
 Tech techOf(const kit::Kit& k, std::vector<std::string>* problems);  // a kit's layout part, and all that is wrong with it
 
 // "Metal1" (its drawing layer), "Metal1.pin", or numbers "8/0". Nothing when the name is not one.

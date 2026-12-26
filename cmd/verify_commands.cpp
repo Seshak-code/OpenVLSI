@@ -1,5 +1,6 @@
 // The Verify stage: Pegasus's role. DRC and LVS of a layout view through its process's own KLayout decks, and what they found, in
 // a form the layout viewer can walk. Runs are directories (verification/<library>_<cell>/<kind>.N: run.json, deck.log, reports).
+#include "cmd/devices.h"
 #include "cmd/registry.h"
 #include "flow/rtl_flow.h"
 #include "flow/subprocess.h"
@@ -206,10 +207,25 @@ std::vector<std::tuple<std::string, std::string, std::string>> subcktBlocks(cons
     return out;
 }
 
-// The schematic as LVS's reference, its hierarchy as .SUBCKTs (each cell once, after the cells it places): transistors,
-// poly resistors and MIM capacitors on the deck's model names; a cell with a "cdl" property as that netlist; any other cell
-// through its schematic view. Fails closed on anything else with a mask.
-std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view) {
+// The process a schematic is of: the one its library is attached to, else, of those there are, one whose devices it places
+const layout::Tech& techFor(oadb::Workspace& ws, const std::string& lib, const std::string& cell, const std::string& view) {
+    if (const auto tech = ws.library(lib).libraryProp("tech")) {
+        const std::string name = QJsonDocument::fromJson(QByteArray::fromStdString("[" + *tech + "]")).array()[0].toString().toStdString();
+        if (const layout::Tech* t = layout::findTech(name)) return *t;
+        throw std::invalid_argument("library " + lib + " is attached to the process " + name + ", and no kit has it (kit_list)");
+    }
+    for (const auto& i : sch::instances(ws.library(lib), cell, view))
+        for (const auto& name : layout::techNames())
+            if (layout::deviceNamed(*layout::findTech(name), i.cell)) return *layout::findTech(name);
+    for (const auto& name : layout::techNames()) return *layout::findTech(name);  // it places cells alone: none of its devices are asked about
+    throw std::invalid_argument("there is no process kit (kit_list)");
+}
+
+// The schematic as LVS's reference, its hierarchy as .SUBCKTs (each cell once, after the cells it places): each device as the process's kit writes it for its
+// deck; a cell with a "cdl" property as that netlist; any other cell through its schematic view. Fails closed on anything else with a mask.
+// boxes: for a process with no deck, each device as an empty .SUBCKT of the cell it is drawn as, on that cell's terminals; their names are put there.
+struct Boxes { std::map<std::string, std::vector<std::string>> cells; std::set<std::string> transistors; };
+std::string schematicCdl(oadb::Workspace& ws, const layout::Tech& tech, const std::string& lib, const std::string& cell, const std::string& view, Boxes* boxes = nullptr) {
     std::ostringstream out;
     std::map<std::string, std::string> defined;  // .SUBCKT name -> lib/cell/view it came from
     std::map<std::string, std::string> included;  // a .SUBCKT from a cell's own netlist -> its words: a cell's CDL and a block's may both hold it
@@ -249,8 +265,7 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
         };
         std::ostringstream body;
         for (const auto& i : sch::instances(l, dc, dv)) {
-            const bool resistor = i.cell == "rsil" || i.cell == "rppd" || i.cell == "rhigh", capacitor = i.cell == "cap_cmim";
-            const bool mos = i.cell == "sg13_lv_nmos" || i.cell == "sg13_lv_pmos";
+            const layout::DeviceSpec* spec = layout::deviceNamed(tech, i.cell);
             if (i.cell == "vdc" || i.cell == "vsin" || i.cell == "vpulse" || i.cell == "gnd" || i.cell == "idc") continue;  // the testbench's: no mask
             const auto nets = con.instanceNets.find(i.name);
             if (nets == con.instanceNets.end()) throw std::invalid_argument(key + ": " + i.name + " has no connections");
@@ -259,7 +274,8 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
                 if (it == nets->second.end()) throw std::invalid_argument(key + ": " + i.name + " has no net on " + t);
                 return net(it->second);
             };
-            if (!mos && !resistor && !capacitor) {
+            if (spec && boxes) continue;  // below, as they are drawn
+            if (!spec) {
                 // A cell: its own netlist, or its schematic, as a subcircuit
                 oadb::Library& ml = ws.library(i.lib);
                 std::vector<std::string> ports;
@@ -281,20 +297,24 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
                 continue;
             }
             const QJsonObject defaults = QJsonDocument::fromJson(QByteArray::fromStdString(ws.library(i.lib).cellProp(i.cell, "params").value_or("{}"))).object();
-            const auto value = [&](const char* p) {
+            const auto value = [&](const std::string& p) {
                 const auto it = i.params.find(p);
-                return plainValue(it != i.params.end() ? it->second : defaults[p].toVariant().toString().toStdString(), i.name + "'s " + p);
+                return plainValue(it != i.params.end() ? it->second : defaults.value(q(p)).toVariant().toString().toStdString(), i.name + "'s " + p);
             };
-            if (capacitor) {
-                body << "C" << i.name << " " << term("PLUS") << " " << term("MINUS") << " cap_cmim w=" << value("w") << " l=" << value("l") << " m=1\n";
-            } else if (resistor) {
-                // Two ends, as the deck extracts it: its body under it is no terminal there. One straight strip: no bends.
-                body << "R" << i.name << " " << term("PLUS") << " " << term("MINUS") << " " << i.cell << " w=" << value("w") << " l=" << value("l") << " m=" << value("m") << " b=0 ps=0\n";
-            } else {
-                body << "M" << i.name << " " << term("D") << " " << term("G") << " " << term("S") << " " << term("B") << " " << i.cell << " w=" << value("w") << " l=" << value("l")
-                     << " ng=" << value("ng") << " m=" << value("m") << "\n";
-            }
+            if (spec->lvs.empty()) throw std::invalid_argument(key + ": the kit " + tech.kit + " does not say how its LVS deck has a " + i.cell + " (devices.cells, lvs)");
+            if (const std::string m = i.params.count("m") || defaults.contains("m") ? value("m") : "1"; m != "1" && spec->lvs.find("[@m]") == std::string::npos)  // the deck would take it for one
+                throw std::invalid_argument(key + ": " + i.name + " has m=" + m + ", and the kit " + tech.kit + "'s lvs line for a " + i.cell + " says nothing of m: LVS could not see it. Add m=[@m] to the line, or place that many");
+            body << layout::lvsLine(*spec, i.name, value, term) << "\n";
         }
+        if (boxes)
+            for (const auto& d : schematicDevices(ws, tech, dl, dc, dv, con).devices) {
+                body << "X" << d.name;
+                std::vector<std::string> terminals;
+                for (const auto& [terminal, n] : d.terminalNets()) body << " " << net(n), terminals.push_back(terminal);
+                body << " " << d.drawn.master << "\n";
+                boxes->cells[d.drawn.master] = terminals;
+                if (d.transistor() && d.partners.empty()) boxes->transistors.insert(d.drawn.master);
+            }
         out << ".SUBCKT " << dc;
         for (const auto& p : sch::pins(l, dc, dv)) out << " " << net(p.name);
         out << "\n" << body.str() << ".ENDS\n";
@@ -302,6 +322,12 @@ std::string schematicCdl(oadb::Workspace& ws, const std::string& lib, const std:
         stack.pop_back();
     };
     define(lib, cell, view, true);
+    if (boxes)
+        for (const auto& [name, terminals] : boxes->cells) {
+            out << ".SUBCKT " << name;
+            for (const auto& t : terminals) out << " " << t;
+            out << "\n.ENDS\n";
+        }
     // A bus bit (req_msg[3]): IHP's netlist reader deletes [ ] $ \ / from every element line, and not from .SUBCKT lines, so
     // a port would never meet its own net. The same characters go from the .SUBCKT lines here: ports and nets agree, and LVS
     // pairs them with the layout's pins through the nets they join.
@@ -1258,6 +1284,39 @@ QJsonObject lvsMarkers(const QJsonObject& xref) {
 }
 
 // Ruby for an LVS deck: the black boxes' abstracts made one pin per name, without the substrate (BLACK: their names, quoted), and blanked
+// A label naming each terminal in the cells of generated devices, on its own metal: how the deck made by layout::boxesDeck knows them
+// Devices the layout has and the schematic does not are added to boxes, so that they are seen too; ties and guard rings, which no schematic has, are not
+void labelTerminals(const fs::path& gds, const layout::Tech& t, oadb::Workspace& ws, Boxes& boxes) {
+    layout::GdsLibrary lib = layout::readGds(gds.string());
+    std::map<std::string, QJsonObject> where;
+    std::set<std::string> placed;
+    for (const auto& cell : lib.cells) placed.insert(cell.name);
+    for (const auto& name : ws.libraries())
+        for (const auto& cell : ws.library(name).cells()) {
+            if (!placed.count(cell)) continue;
+            const auto terminals = ws.library(name).prop(cell, "layout", "terminals");
+            if (!terminals) continue;
+            const QJsonObject on = QJsonDocument::fromJson(QByteArray::fromStdString(*terminals)).object();
+            if (on.isEmpty() || on.keys() == QStringList{"B"}) continue;
+            where[cell] = on;
+            if (!boxes.cells.count(cell)) for (const auto& k : on.keys()) boxes.cells[cell].push_back(k.toStdString());
+        }
+    for (auto& cell : lib.cells) {
+        const auto at = where.find(cell.name);
+        if (at == where.end()) continue;
+        cell.shapes.erase(std::remove_if(cell.shapes.begin(), cell.shapes.end(), [](const oadb::LayoutShape& x) { return x.kind == "text"; }), cell.shapes.end());
+        for (auto it = at->second.begin(); it != at->second.end(); ++it)
+            for (const auto& v : it.value().toArray()) {
+                const QJsonArray r = v.toArray();
+                oadb::LayoutShape text;
+                text.layer = t.metals.at(size_t(r[0].toInt())).layer.first, text.datatype = t.textDatatype, text.kind = "text", text.text = it.key().toStdString();
+                text.points = {{int64_t(r[1].toDouble() + r[3].toDouble()) / 2, int64_t(r[2].toDouble() + r[4].toDouble()) / 2}};
+                cell.shapes.push_back(text);
+            }
+    }
+    layout::writeGds(gds.string(), lib);
+}
+
 constexpr const char* kBlackBoxes = R"(
 black = [BLACK]
 black.each do |name|
@@ -1433,16 +1492,19 @@ void addVerifyCommands(Registry& r) {
            [](Context& c, const QJsonObject& a) {
                oadb::Library& l = c.workspace.library(s(a, "library"));
                const flow::Platform& pdk = platformOf(l);
-               if (pdk.lvsDeck.empty()) throw std::invalid_argument(pdk.noLvs);
+               const layout::Tech* tech = layout::findTech(pdk.tech);
+               if (!tech) throw std::invalid_argument("the kit " + pdk.name + " has no layout part");
+               const bool made = pdk.lvsDeck.empty();  // no deck: compared by its devices' own terminals
                const RtlFlowTools tools = RtlFlowTools::detect();
-               if (tools.klayout.empty() || tools.flowDir.empty()) throw std::runtime_error("KLayout and the platform's decks are needed: " + tools.missing());
+               if (tools.klayout.empty() || (!made && tools.flowDir.empty() && !fs::exists(flow::platformFile(pdk, "", pdk.lvsDeck)))) throw std::runtime_error("KLayout and the platform's decks are needed: " + tools.missing());
                const std::string schematicView = a.contains("schematic") ? s(a, "schematic") : "schematic";
                bool hasSchematic = false;
                for (const auto& v : l.views(s(a, "cell"))) hasSchematic = hasSchematic || v.name == schematicView;
                const auto own = l.cellProp(s(a, "cell"), "cdl");
                // A cell with a netlist of its own and no schematic (a hard macro, a PDK cell) is checked against that netlist
+               Boxes boxes;
                const std::string cdl = !hasSchematic && own && !a.contains("schematic") ? QJsonDocument::fromJson(QByteArray::fromStdString("[" + *own + "]")).array()[0].toString().toStdString()
-                                                                                        : schematicCdl(c.workspace, s(a, "library"), s(a, "cell"), schematicView);
+                                                                                        : schematicCdl(c.workspace, *tech, s(a, "library"), s(a, "cell"), schematicView, made ? &boxes : nullptr);
                std::string run;
                const fs::path dir = newRun(c, s(a, "library"), s(a, "cell"), "lvs", &run);
                // A cell marked a black box that the schematic places (the PDK's IO cells and SRAM macros: IHP's deck does not extract their ESD
@@ -1455,10 +1517,21 @@ void addVerifyCommands(Registry& r) {
                exportGds(c.workspace, s(a, "library"), s(a, "cell"), viewOf(a), (dir / "layout.gds").string(), blackBoxes, true);
                std::ofstream(dir / "schematic.cdl") << cdl;
                // The deck's includes are relative to where it lies; a copy here keeps them findable
-               const fs::path deckFile = flow::platformFile(pdk, tools.flowDir, pdk.lvsDeck);
-               {
-                   std::ifstream in(deckFile);
-                   std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+               const fs::path deckFile = made ? std::string() : flow::platformFile(pdk, tools.flowDir, pdk.lvsDeck);
+               const std::string deck = (dir / (deckFile.extension() == ".lylvs" ? "deck.lylvs" : "deck.lvs")).string();
+               if (made) {
+                   const auto known = boxes.cells;
+                   labelTerminals(dir / "layout.gds", *tech, c.workspace, boxes);
+                   std::ofstream more(dir / "schematic.cdl", std::ios::app);
+                   for (const auto& [name, terminals] : boxes.cells) {
+                       if (known.count(name)) continue;
+                       more << ".SUBCKT " << name;
+                       for (const auto& t : terminals) more << " " << t;
+                       more << "\n.ENDS\n";
+                   }
+                   std::ofstream(deck) << flow::pinsByName(layout::boxesDeck(*tech, boxes.cells, boxes.transistors));
+               } else {
+                   std::string text = flow::lvsDeckText(pdk, deckFile.string());
                    const std::string include = "# %include rule_decks/";
                    for (size_t at = 0; (at = text.find(include, at)) != std::string::npos;) {
                        const std::string to = "# %include " + (deckFile.parent_path() / "rule_decks").string() + "/";
@@ -1498,14 +1571,15 @@ void addVerifyCommands(Registry& r) {
                                                                         "[netlist, schematic].each { |nl| nl.make_top_level_pins; nl.combine_devices; nl.each_circuit { |cc| cc.purge_nets_keep_pins }\n"
                                     "  loop { gone = nl.each_circuit.select { |cc| !cc.has_refs? && cc.name.downcase != $topcell.to_s.downcase }; break if gone.empty?; gone.each { |cc| nl.purge_circuit(cc) } } } if SIMPLIFY\n");
                    }
-                   std::ofstream(dir / "deck.lvs") << flow::pinsByName(text);
+                   std::ofstream(deck) << flow::pinsByName(text);
                }
                QJsonObject rec{{"run", q(run)}, {"kind", "lvs"}, {"library", a["library"]}, {"cell", a["cell"]}, {"view", q(viewOf(a))},
                                {"schematic", !hasSchematic && own && !a.contains("schematic") ? QJsonValue("cdl") : QJsonValue(q(schematicView))}, {"state", "running"}, {"pid", QCoreApplication::applicationPid()}, {"started", now()}};
+               if (made) rec["compared"] = "the wiring between generated devices, each known by its cell's terminals: the kit has no LVS deck, so shapes inside a device, its body and its tie are not compared";
                writeRecord(dir, rec);
-               const std::vector<std::string> args{"-b", "-rd", "input=" + (dir / "layout.gds").string(), "-rd", "schematic=" + (dir / "schematic.cdl").string(), "-rd", "topcell=" + s(a, "cell"),
-                                                   "-rd", "report=" + (dir / "report.lvsdb").string(), "-rd", "target_netlist=" + (dir / "extracted.cir").string(), "-rd", "run_mode=deep",
-                                                   "-r", (dir / "deck.lvs").string()};
+               const std::vector<std::string> args{"-b", "-rd", "input=" + (dir / "layout.gds").string(), "-rd", "schematic=" + (dir / "schematic.cdl").string(), "-rd", "topcell=" + s(a, "cell"), "-rd", "in_gds=" + (dir / "layout.gds").string(),
+                                                   "-rd", "cdl_file=" + (dir / "schematic.cdl").string(), "-rd", "top_cell=" + s(a, "cell"), "-rd", "report_file=" + (dir / "report.lvsdb").string(), "-rd", "report=" + (dir / "report.lvsdb").string(), "-rd", "target_netlist=" + (dir / "extracted.cir").string(), "-rd", "run_mode=deep",
+                                                   "-r", deck};
                const auto execute = [dir, rec, args, tools](const std::atomic<bool>* cancel) {
                    QJsonObject done = rec;
                    std::string why;
@@ -1521,8 +1595,12 @@ void addVerifyCommands(Registry& r) {
                        if (!lvs.success) {
                            done["error"] = lvs.errors.empty() ? QString("its report could not be read") : q(lvs.errors.front());
                        } else {
-                           done["matched"] = lvs.matched;
-                           done["clean"] = lvs.matched;
+                           // A pin labelled on metal that reaches nothing: decks drop such nets before they compare, and match without it
+                           QJsonArray loose;
+                           for (const auto& pin : flow::loosePins(log)) loose.append(q(pin));
+                           if (!loose.isEmpty()) done["loose_pins"] = loose;
+                           done["matched"] = lvs.matched && loose.isEmpty();
+                           done["clean"] = lvs.matched && loose.isEmpty();
                            done["mismatches"] = lvs.mismatchCount;
                            done["devices_layout"] = lvs.deviceCountLayout;
                            done["devices_schematic"] = lvs.deviceCountSchematic;
@@ -1625,7 +1703,7 @@ void addVerifyCommands(Registry& r) {
                QTemporaryDir tmp;
                if (!tmp.isValid()) throw std::runtime_error("no temporary directory");
                const fs::path cdl = fs::path(tmp.path().toStdString()) / "schematic.cdl";
-               std::ofstream(cdl) << schematicCdl(c.workspace, s(a, "library"), s(a, "cell"), a.contains("schematic") ? s(a, "schematic") : "schematic");
+               std::ofstream(cdl) << schematicCdl(c.workspace, techFor(c.workspace, s(a, "library"), s(a, "cell"), a.contains("schematic") ? s(a, "schematic") : "schematic"), s(a, "library"), s(a, "cell"), a.contains("schematic") ? s(a, "schematic") : "schematic");
                return QJsonValue(ercCheck({}, cdl, a));
            },
            true});
