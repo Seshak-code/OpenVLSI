@@ -1,5 +1,16 @@
 # Active Context
 
+**Last session: Claude Code (dev), 2026-12-25 — devices from the kit, on `rebuild/kit-devices` (after #73, merged)**
+
+- **Done:** a kit's `devices` (docs/kits.md): the recipes of `layout/pcell` know no process any more; `make: script` runs the kit's own Python (`cmd/devices`); `layout_devices`, `layout_device`, Create > Device…
+  (Shift+D). Metals and cuts are full layers (SkyWater's are on datatypes 20 and 44). `layout_generate` places by the kit's `placement`. sky130hd has a layout and devices.
+- **Checked:** 4,052 generator calls and 79 routed cells of SG13G2 the same, shape for shape, as before; 132 of SkyWater's own cells (those of 40 transistors or fewer, none narrower than 0.42 um) laid out,
+  routed and clean under its deck. `tools/kit_gate.py` steps 5 and 6.
+- **Learned:** SkyWater's CDL writes sizes both as `1.0` and `1000000u`. It wants no contacts at a guard ring's corners, and a two-row pair needs the gate spacing asked for: SG13G2 had it by luck.
+- **Next:** what LVS, extraction and the device library know of devices, from the kit (docs/rebuild.md, "Any process, and anyone", 1.3).
+
+---
+
 **Last session: Claude Code (dev), 2026-12-25 — process kits as files, on `rebuild/process-kits` (after #72, merged)**
 
 - **Owner (2026-12-25):** anyone learns, builds and ships open chips here; a small company brings its own process, any material, everything open to change. Order: docs/rebuild.md, "Any process, and anyone".

@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
                                              "netlist", "veriloga_get", "simulate", "results_get", "wave_eval", "ade_setup_get", "ade_run", "ade_stop",
                                              "ade_history_list", "ade_history_get", "ade_run_plan", "ade_high_sigma", "ade_high_sigma_result",
                                              "ade_summary", "ade_compare", "layout_export_gds", "layout_layers", "layout_info",
-                                             "layout_tech_get", "layout_objects_get", "layout_connectivity", "kit_list", "kit_get", "kit_check", "kit_create", "kit_set",
+                                             "layout_tech_get", "layout_objects_get", "layout_connectivity", "layout_devices", "kit_list", "kit_get", "kit_check", "kit_create", "kit_set",
                                              "verifier_setup_get", "verifier_check", "flow_tools", "flow_platforms", "flow_run", "flow_status",
                                              "flow_stop", "flow_list", "flow_report", "test_run", "test_firmware", "test_status", "test_stop",
                                              "test_list", "test_signals", "test_coverage", "flow_cell_alternatives", "flow_eco", "flow_floorplan", "test_value", "test_spice", "test_shmoo", "verify_drc", "verify_lvs", "verify_status", "verify_list", "verify_markers", "verify_lvs_report", "verify_erc", "netlist_verilog", "library_views", "config_get", "api_info", "api_list",

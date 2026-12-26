@@ -650,7 +650,15 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     act(create, "Pin…", QKeySequence("Ctrl+P"), [this] { askLabel(Tool::Pin); });
     create->addSeparator();
     act(create, "Instance…", QKeySequence("I"), [this] { askPlaceInstance(); });
-    act(create, "Transistor…", QKeySequence("Shift+I"), [this] { askDevice("layout_pcell_mos", {{"library", lib_}, {"type", "nmos"}, {"w", 1000}, {"l", 130}, {"ng", 1}}); });
+    // The shortest gate the process's kit allows, in database units
+    const auto shortest = [this] {
+        const double um = canvas_->micronsPerDbu;
+        for (const auto& d : session_.call("layout_devices", {{"library", lib_}}).value.toArray())
+            if (d.toObject()["make"] == "transistor") return std::round(d.toObject()["min_l_um"].toDouble() / um);
+        return std::round(0.13 / um);
+    };
+    act(create, "Device…", QKeySequence("Shift+D"), [this] { askDevice("layout_device", {{"library", lib_}}); });
+    act(create, "Transistor…", QKeySequence("Shift+I"), [this, shortest] { askDevice("layout_pcell_mos", {{"library", lib_}, {"type", "nmos"}, {"w", 1000}, {"l", shortest()}, {"ng", 1}}); });
     act(create, "Current Mirror…", QKeySequence(), [this] { askDevice("layout_pcell_mirror", {{"library", lib_}, {"type", "nmos"}, {"finger_w", 2000}, {"l", 500}, {"ng", QJsonArray{2, 4}}}); });
     act(create, "Matched Pair…", QKeySequence(), [this] { askDevice("layout_pcell_pair", {{"library", lib_}, {"type", "nmos"}, {"w", 4000}, {"l", 500}, {"ng", 4}}); });
     act(create, "Resistor…", QKeySequence("Shift+R"), [this] { askDevice("layout_pcell_res", {{"library", lib_}, {"type", "rsil"}, {"w", 500}, {"l", 2000}}); });
@@ -732,7 +740,7 @@ LayoutViewer::LayoutViewer(Session& session, const QString& lib, const QString& 
     bindActions(this, {{"Undo", "edit_undo"}, {"Redo", "edit_redo"}, {"Move", "layout_view_tool"}, {"Copy", "layout_view_tool"}, {"Stretch", "layout_view_tool"},
                        {"Delete", "layout_view_delete"}, {"Finish", "layout_view_finish"}, {"Cancel", "layout_view_cancel"}, {"Rectangle", "layout_view_tool"}, {"Path", "layout_view_tool"},
                        {"Polygon", "layout_view_tool"}, {"Via", "layout_view_tool"}, {"Label…", "layout_view_tool"}, {"Pin…", "layout_view_tool"}, {"Instance…", "layout_view_tool"},
-                       {"Transistor…", "layout_pcell_mos"}, {"Matched Pair…", "layout_pcell_pair"}, {"Current Mirror…", "layout_pcell_mirror"}, {"Resistor…", "layout_pcell_res"}, {"Capacitor…", "layout_pcell_cap"}, {"Guard Ring…", "layout_guard_ring"}, {"Chop…", "layout_chop"}, {"Pad Ring…", "layout_pad_ring"}, {"Seal Ring…", "layout_seal_ring"}, {"Fill…", "layout_fill"}, {"Pads and Supplies", "layout_route_chip"}, {"Flight Lines", "layout_view_flight_lines"}, {"Fit", "layout_view_fit"}, {"Show All Levels", "layout_view_levels"},
+                       {"Device…", "layout_device"}, {"Transistor…", "layout_pcell_mos"}, {"Matched Pair…", "layout_pcell_pair"}, {"Current Mirror…", "layout_pcell_mirror"}, {"Resistor…", "layout_pcell_res"}, {"Capacitor…", "layout_pcell_cap"}, {"Guard Ring…", "layout_guard_ring"}, {"Chop…", "layout_chop"}, {"Pad Ring…", "layout_pad_ring"}, {"Seal Ring…", "layout_seal_ring"}, {"Fill…", "layout_fill"}, {"Pads and Supplies", "layout_route_chip"}, {"Flight Lines", "layout_view_flight_lines"}, {"Fit", "layout_view_fit"}, {"Show All Levels", "layout_view_levels"},
                        {"Show Top Level Only", "layout_view_levels"}, {"Zoom In", "layout_view_zoom"}, {"Zoom Out", "layout_view_zoom"}, {"Ruler", "layout_view_ruler"},
                        {"Clear Rulers", "layout_view_rulers_clear"}, {"Show All", "layout_view_layers_all"}, {"Hide All", "layout_view_layers_all"},
                        {"Show in Schematic", "editor_select_net"}, {"All Nets", "layout_route"}, {"All Nets with…", "layout_route"}});

@@ -82,7 +82,7 @@ int exportGds(oadb::Workspace& ws, const std::string& libName, const std::string
             std::map<std::pair<int, int>, int> cut;  // (lower, upper) metal layer -> cut layer
             if (const auto t = l.libraryProp("tech"); t && layout::findTech(QJsonDocument::fromJson(QByteArray::fromStdString("[" + *t + "]")).array()[0].toString().toStdString())) {
                 const layout::Tech& tech = *layout::findTech(QJsonDocument::fromJson(QByteArray::fromStdString("[" + *t + "]")).array()[0].toString().toStdString());
-                for (const auto& v : tech.vias) cut[{tech.metals[v.lower].layer, tech.metals[v.upper].layer}] = v.cutLayer;
+                for (const auto& v : tech.vias) cut[{tech.metals[v.lower].layer.first, tech.metals[v.upper].layer.first}] = v.cutLayer.first;
                 const auto named = [&](const char* n) { for (const auto& ly : tech.layers) if (ly.name == n && ly.datatype == 0) return ly.layer; return -1; };
                 if (named("TopMetal1") >= 0 && named("TopVia2") >= 0 && named("TopMetal2") >= 0) cut[{named("TopMetal1"), named("TopMetal2")}] = named("TopVia2");
             }

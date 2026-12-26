@@ -18,7 +18,8 @@ someone, give them the folder. A kit can hold scripts (its decks, its power grid
 
 ## kit.json
 
-Lengths are in microns, areas in square microns. Only `layout` is needed to draw, route and check by hand; everything else adds something.
+Lengths are in microns, areas in square microns. Only `layout` is needed to draw, route and check by hand; everything else adds something: `devices` has transistors and their kind drawn for you, from a
+size or a whole schematic.
 
 | Field | What it is |
 |---|---|
@@ -50,6 +51,37 @@ A rule is `{"name": "G.x", "check": "extension", "layer": "Gate", "other": "Tube
 | `overlap` | where they overlap, by at least `um` |
 | `inside`, `forbidden` | the `layer` is all within `other`; or never on it |
 
+### `devices`
+
+`cells` lists the devices that are drawn for you: Create > Device… in the layout editor (`layout_device`, `layout_devices`), and every instance of that name when a layout is generated from a schematic.
+Each has a `name` (the cell a schematic places), and how to `make` it:
+
+| `make` | What it draws, and its fields |
+|---|---|
+| `transistor` | a planar one, of any number of fingers, and with it matched pairs and current mirrors. `polarity` (`n` or `p`), `min_w_um`, `min_l_um`, and `covers`: the layers over its active, as an implant and a well, each `{"layer", "um"}` beyond it, or `x_um` and `y_um` |
+| `resistor` | a straight strip of `strip` (default: the gate's layer) with contacts at both ends, `contact_gap_um` past the body; `body`: the layers that mark the body; `covers`: those over all of it |
+| `capacitor` | `plate` between two metals, `bottom` (wider by `bottom_over_plate_um`) and `top`, joined to the upper by `cut`s of `cut_um` |
+| `script` | anything else, by a Python file of the kit's: next section |
+
+`planar` holds the distances the first two go by: the layers `active`, `gate`, `contact`, `well`; `contact_um` and `contact_space_um`; how far each lies from or beyond the next
+(`active_over_contact_um`, `contact_to_gate_um`, `gate_beyond_active_um`, `gate_over_contact_um`, `gate_contact_to_active_um`, `gate_to_active_um`, `gate_space_um`, `active_space_um`); the first metal over
+a contact, at a strip's ends (`metal_over_contact_um`) and sides (`metal_beside_contact_um`); `gate_contact_covers`. `ties` says how the `substrate` and the `well` are tied, in guard rings too;
+`placement`, how far apart a generated layout puts things. SG13G2 and SkyWater 130 are both drawn from nothing but these numbers: read their kits beside each other to see what differs.
+
+**A device of your own shape.** Name a script, and it can be a nanotube transistor, a ring resonator or a coil:
+
+`{"name": "cnfet", "make": "script", "script": "cnfet.py", "polarity": "n"}`
+
+It is run with one argument, a JSON object: `device` (the name), `params` (as the schematic has them: `{"l": "2u"}`), `si` (those that are numbers, in metres and the like: `{"l": 2e-6}`) and `kit` (all of
+this file, for its rules). It prints one:
+
+```json
+{"shapes": [{"layer": "Tube", "rect": [0, 0, 6, 1]}, {"layer": "Gate", "polygon": [[2, -0.4], [4, -0.4], [4, 1.4], [2, 1.4]]}],
+ "terminals": {"S": [{"metal": "Metal1", "rect": [0, 0, 1.5, 1]}], "D": [{"metal": "Metal1", "rect": [4.5, 0, 6, 1]}]}}
+```
+
+`terminals` says where the router may reach each pin of the symbol. To refuse a size, end with a message (`sys.exit("one tube at least")`): it is what the user reads.
+
 ### `checks`
 
 | Field | What it is |
@@ -65,5 +97,6 @@ is your home folder. `kit_get ihp-sg13g2` shows one filled in.
 
 ## What is not in a kit yet
 
-The generators of transistors, resistors and capacitors, the device library that simulates, LVS's reading of devices, extraction, pad rings and fill are still SG13G2's own code: on another process
-those commands refuse, and say so. Cells there are drawn by hand (or by a script through the API), and placed and routed as blocks. This is the next piece of work.
+The device library that simulates (symbols, netlist lines, models), LVS's reading of a hand-drawn cell's devices, extraction, pad rings and fill are still SG13G2's own code: on another process
+those commands refuse, and say so. Until then, make a device's symbol cell yourself: its pins, its `params` and its `spice` line (`cell_prop_set`), as `tools/kit_gate.py` does for SkyWater. This is the
+next piece of work.

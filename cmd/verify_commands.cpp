@@ -1659,7 +1659,7 @@ void addVerifyCommands(Registry& r) {
                    const auto at = lef.find(m.name);
                    if (at == lef.end() || !(at->second.area > 0 || at->second.edge > 0)) continue;
                    if (resistance && !(at->second.ohms > 0)) throw std::runtime_error("the tech LEF gives no resistance for " + m.name);
-                   layers.append(QJsonObject{{"name", q(m.name)}, {"layer", m.layer}, {"datatype", 0}, {"area_ff_um2", at->second.area}, {"edge_ff_um", at->second.edge}, {"ohm_sq", at->second.ohms}});
+                   layers.append(QJsonObject{{"name", q(m.name)}, {"layer", m.layer.first}, {"datatype", m.layer.second}, {"area_ff_um2", at->second.area}, {"edge_ff_um", at->second.edge}, {"ohm_sq", at->second.ohms}});
                }
                if (layers.isEmpty()) throw std::runtime_error("the tech LEF gives no capacitance for any of the process's metals");
                QJsonObject process{{"metals", layers}, {"resistance", resistance}, {"coupling", coupling}, {"label_datatype", tech->textDatatype}, {"plate_layer", -1}};
@@ -1680,7 +1680,7 @@ void addVerifyCommands(Registry& r) {
                    QJsonArray cuts;
                    for (const auto& v : tech->vias) {
                        const double side = double(v.cut) * tech->metersPerDbu * 1e6;
-                       QJsonObject o = cut(v.name, v.cutLayer, side * side);
+                       QJsonObject o = cut(v.name, v.cutLayer.first, side * side);
                        o["lower"] = q(tech->metals[size_t(v.lower)].name), o["upper"] = q(tech->metals[size_t(v.upper)].name);
                        cuts.append(o);
                    }

@@ -1,7 +1,73 @@
 {
   "name": "sky130hd",
   "title": "SkyWater 130, high density cells",
-  "about": "SkyWater's open 130 nm process with its high density standard cells. Digital only so far: no layers for hand drawn layout yet.",
+  "about": "SkyWater's open 130 nm process with its high density standard cells. Verilog to layout, and transistors drawn from its rules by hand.",
+  "layout": {
+    "process": "sky130",
+    "unit_um": 0.001,
+    "grid_um": 0.005,
+    "pin_datatype": 16,
+    "label_datatype": 5,
+    "layers": [
+      {"name": "nwell", "gds": "64/20", "color": "#9a9a60", "about": "the well of p-devices"},
+      {"name": "diff", "gds": "65/20", "color": "#00b050", "about": "active of transistors"},
+      {"name": "tap", "gds": "65/44", "color": "#70c050", "about": "active of ties"},
+      {"name": "nsdm", "gds": "93/44", "color": "#90c0ff", "about": "n+ implant"},
+      {"name": "psdm", "gds": "94/20", "color": "#ffb0b0", "about": "p+ implant"},
+      {"name": "hvtp", "gds": "78/44", "color": "#c09060", "about": "high threshold p-devices"},
+      {"name": "lvtn", "gds": "125/44", "color": "#6090c0", "about": "low threshold"},
+      {"name": "poly", "gds": "66/20", "color": "#d83030", "about": "gates"},
+      {"name": "npc", "gds": "95/20", "color": "#808020", "about": "nitride cut round contacts to poly"},
+      {"name": "licon1", "gds": "66/44", "color": "#b0b0b0", "about": "contact"},
+      {"name": "li1", "gds": "67/20", "color": "#b060d0", "about": "local interconnect"},
+      {"name": "mcon", "gds": "67/44", "color": "#d0d0d0", "about": "joins li1 to met1"},
+      {"name": "met1", "gds": "68/20", "color": "#39bfff"},
+      {"name": "via", "gds": "68/44", "color": "#ccccff"},
+      {"name": "met2", "gds": "69/20", "color": "#e060c0"},
+      {"name": "via2", "gds": "69/44", "color": "#ffccff"},
+      {"name": "met3", "gds": "70/20", "color": "#30c0a0"},
+      {"name": "capm", "gds": "89/44", "color": "#c0c000", "about": "a capacitor's plate over met3"},
+      {"name": "via3", "gds": "70/44", "color": "#ccffee"},
+      {"name": "met4", "gds": "71/20", "color": "#dcd146"},
+      {"name": "via4", "gds": "71/44", "color": "#ffffcc"},
+      {"name": "met5", "gds": "72/20", "color": "#ffb060"}
+    ],
+    "metals": [
+      {"layer": "li1", "min_width_um": 0.17, "min_space_um": 0.17, "min_area_um2": 0.0561},
+      {"layer": "met1", "min_width_um": 0.14, "min_space_um": 0.14, "min_area_um2": 0.083, "wide_over_um": 3.0, "wide_space_um": 0.28},
+      {"layer": "met2", "min_width_um": 0.14, "min_space_um": 0.14, "min_area_um2": 0.0676, "wide_over_um": 3.0, "wide_space_um": 0.28},
+      {"layer": "met3", "min_width_um": 0.3, "min_space_um": 0.3, "min_area_um2": 0.24, "wide_over_um": 3.0, "wide_space_um": 0.4},
+      {"layer": "met4", "min_width_um": 0.3, "min_space_um": 0.3, "min_area_um2": 0.24, "wide_over_um": 3.0, "wide_space_um": 0.4},
+      {"layer": "met5", "min_width_um": 1.6, "min_space_um": 1.6, "min_area_um2": 4.0}
+    ],
+    "vias": [
+      {"layer": "mcon", "from": "li1", "to": "met1", "cut_um": 0.17, "space_um": 0.19, "from_enclosure_um": 0.0, "from_endcap_um": 0.0, "to_enclosure_um": 0.03, "to_endcap_um": 0.06},
+      {"layer": "via", "from": "met1", "to": "met2", "cut_um": 0.15, "space_um": 0.17, "from_enclosure_um": 0.055, "from_endcap_um": 0.085, "to_enclosure_um": 0.055, "to_endcap_um": 0.085},
+      {"layer": "via2", "from": "met2", "to": "met3", "cut_um": 0.2, "space_um": 0.2, "from_enclosure_um": 0.04, "from_endcap_um": 0.085, "to_enclosure_um": 0.065, "to_endcap_um": 0.065},
+      {"layer": "via3", "from": "met3", "to": "met4", "cut_um": 0.2, "space_um": 0.2, "from_enclosure_um": 0.06, "from_endcap_um": 0.09, "to_enclosure_um": 0.065, "to_endcap_um": 0.065},
+      {"layer": "via4", "from": "met4", "to": "met5", "cut_um": 0.8, "space_um": 0.8, "from_enclosure_um": 0.19, "from_endcap_um": 0.19, "to_enclosure_um": 0.31, "to_endcap_um": 0.31}
+    ]
+  },
+  "devices": {
+    "planar": {
+      "active": "diff", "gate": "poly", "contact": "licon1", "well": "nwell",
+      "contact_um": 0.17, "contact_space_um": 0.17, "active_space_um": 0.27, "active_over_contact_um": 0.06, "contact_to_gate_um": 0.055, "gate_beyond_active_um": 0.13,
+      "gate_over_contact_um": 0.08, "gate_contact_to_active_um": 0.19, "gate_to_active_um": 0.075, "gate_space_um": 0.21, "metal_over_contact_um": 0.08, "metal_beside_contact_um": 0.0,
+      "gate_contact_covers": [{"layer": "npc", "um": 0.1}]
+    },
+    "ties": {
+      "substrate": {"active": "tap", "height_um": 0.41, "covers": [{"layer": "psdm", "um": 0.125}], "ring_from_cover_um": 0.505, "ring_corner_contacts": false},
+      "well": {"active": "tap", "height_um": 0.41, "covers": [{"layer": "nsdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.275, "y_um": 0.215, "fills": true}], "ring_corner_contacts": false}
+    },
+    "cells": [
+      {"name": "sky130_fd_pr__nfet_01v8", "make": "transistor", "polarity": "n", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}]},
+      {"name": "sky130_fd_pr__pfet_01v8", "make": "transistor", "polarity": "p", "about": "1.8 V", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}]},
+      {"name": "sky130_fd_pr__nfet_01v8_lvt", "make": "transistor", "polarity": "n", "about": "1.8 V, low threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "nsdm", "um": 0.125}, {"layer": "lvtn", "x_um": 0.18, "y_um": 0.18}]},
+      {"name": "sky130_fd_pr__pfet_01v8_hvt", "make": "transistor", "polarity": "p", "about": "1.8 V, high threshold", "min_w_um": 0.42, "min_l_um": 0.15, "covers": [{"layer": "psdm", "um": 0.125}, {"layer": "nwell", "x_um": 0.18, "y_um": 0.21}, {"layer": "hvtp", "um": 0.18}]},
+      {"name": "sky130_fd_pr__cap_mim_m3_1", "make": "capacitor", "about": "metal, insulator, metal, over met3", "min_w_um": 2.0, "min_l_um": 2.0, "plate": "capm", "cut": "via3", "top": "met4", "bottom": "met3", "cut_um": 0.2, "cut_space_um": 0.2, "plate_over_cut_um": 0.14, "bottom_over_plate_um": 0.14}
+    ],
+    "placement": {"ring_gap_um": 0.4, "apart_um": 1.0, "rows_apart_um": 1.5, "tie_every_um": 12.0, "blocks_apart_um": 2.0, "pin_um": [0.17, 0.35]}
+  },
   "checks": {
     "drc": {
       "deck": "drc/sky130hd.lydrc",

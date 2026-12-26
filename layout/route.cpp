@@ -727,7 +727,7 @@ RouteResult route(oadb::Workspace& ws, const std::string& library, const Tech& t
         std::vector<Piece> pieces = kept[size_t(n)];
         pieces.insert(pieces.end(), guards[size_t(n)].begin(), guards[size_t(n)].end());
         pieces.insert(pieces.end(), r.wires[size_t(n)].begin(), r.wires[size_t(n)].end());
-        for (const Piece& p : pieces) one.shapes.push_back(rectShape({p.cut ? tech.vias[size_t(p.index)].cutLayer : tech.metals[size_t(p.index)].layer, 0}, p.r));
+        for (const Piece& p : pieces) one.shapes.push_back(rectShape(p.cut ? tech.vias[size_t(p.index)].cutLayer : tech.metals[size_t(p.index)].layer, p.r));
         out.nets.push_back(std::move(one));
     }
     // What the grid had no way for, a finer one may: the whole cell again, and the better of the two

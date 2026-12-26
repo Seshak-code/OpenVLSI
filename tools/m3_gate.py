@@ -142,7 +142,7 @@ def step_sweep(m, a, work):
     m("layout_export_gds", library="sweep", cell="top", file=gds)
     total, rules, report = run_drc(a.klayout, a.platform, gds, work, latch_up=False)  # ties are placement's, in the inverter below
     check(total == 0, f"{len(SWEEP)} transistor sizes, {len(RESISTORS)} poly resistors, 4 MIM capacitors, both ties, 3 guarded transistors, {len(PAIRS)} matched pairs, {len(QUADS)} in two rows and {len(MIRRORS)} current mirrors: {total} DRC errors" + (f" ({rules}; {report})" if total else ""))
-    check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd or rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
+    check("below the process" in m.refused("layout_pcell_res", library="sweep", type="rsil", w=400, l=1000) and "rsil, rppd, rhigh" in m.refused("layout_pcell_res", library="sweep", type="rpoly", w=500, l=1000),
           "a resistor narrower than 500 nm, or of no such kind, is refused")
     check("below the process" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=1000, l=100), "a gate below 130 nm is refused")
     check("narrower" in m.refused("layout_pcell_mos", library="sweep", type="nmos", w=200, l=130), "a finger narrower than its contact is refused")

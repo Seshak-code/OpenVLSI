@@ -1,5 +1,6 @@
 // The schematic and symbol editors' commands: what their tools do, callable from the GUI, scripts and MCP alike
 #include "cmd/registry.h"
+#include "layout/tech.h"
 #include "layout/pcell.h"
 #include "oadb/oadb.h"
 #include "sch/schematic.h"
@@ -249,7 +250,7 @@ void addSchematicCommands(Registry& r) {
                    const auto here = l.instances(s(a, "cell"), s(a, "view"));
                    const auto at = std::find_if(here.begin(), here.end(), [&](const oadb::Instance& i) { return q(i.name) == n.toString(); });
                    if (at == here.end()) throw std::invalid_argument("no instance " + n.toString().toStdString() + " in this schematic");
-                   if (!symmetry && at->cell != "sg13_lv_nmos" && at->cell != "sg13_lv_pmos") throw std::invalid_argument(at->name + " is a " + at->cell + ": " + what + " is of sg13_lv_nmos or sg13_lv_pmos");
+                   if (!symmetry && !layout::anyTransistor(at->cell)) throw std::invalid_argument(at->name + " is a " + at->cell + ": " + what + " is of transistors, as a process's kit names them (layout_devices)");
                    found.push_back(*at);
                }
                const auto value = [&](const oadb::Instance& i, const char* p) {

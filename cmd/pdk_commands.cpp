@@ -713,7 +713,7 @@ QJsonObject routeChip(Context& c, const std::string& lib, const std::string& cel
                 if (railMetal < 0) throw std::invalid_argument("no rail of the pad ring carries " + net);
                 const int64_t y = mid + 40000, xs = railX + 45000;
                 int mi = 0;
-                while (tech.metals[mi].layer != railMetal) ++mi;
+                while (tech.metals[mi].layer.first != railMetal) ++mi;
                 rect(metal(railMetal).c_str(), railX, y - 5000, xs + 2000, y + 5000);
                 for (int up = mi; up < (int)tech.metals.size() - 1; ++up) {
                     via(up, xs, y, 4, 8);

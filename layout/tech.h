@@ -14,14 +14,14 @@ struct TechLayer { std::string name; int layer, datatype; std::string color, abo
 
 struct TechMetal {
     std::string name;
-    int layer;
+    LayerKey layer;
     int64_t minWidth, minSpace, minArea;  // database units, and their square
     int64_t wideOver = 0, wideSpace = 0;  // a shape wider than the first keeps the second from others (0: no such rule)
 };
 
 struct TechVia {
     std::string name;
-    int cutLayer;
+    LayerKey cutLayer;
     int lower, upper;                     // indices into Tech::metals
     int64_t cut, space;                   // the cut's size and spacing
     int64_t enclosureLower, endcapLower;  // the lower metal's minimum enclosure, and on the two sides that are its endcap
@@ -37,6 +37,42 @@ struct TechRule {
     std::string about;
 };
 
+// ── What the device generators (layout/pcell.h) go by ──
+struct Cover { LayerKey layer; int64_t x, y; bool fills; };  // a layer over a device, so far beyond what it covers; fills: inside a guard ring too, as a well does
+
+struct DeviceRules {                      // of a planar transistor and the like: distances in database units
+    LayerKey active, gate, contact;
+    std::optional<LayerKey> well;         // drawn as one over the row of p-devices
+    int64_t contactSize, contactSpace;
+    int64_t activeSpace, activeOverContact, contactToGate, gateBeyondActive;
+    int64_t gateOverContact, gateContactToActive, gateToActive, gateSpace;  // gateToActive: field poly's
+    double gateArea;                      // the least of a piece of it
+    int64_t metalOverContact, metalBesideContact;  // the first metal beyond a contact at a strip's ends, and at its sides
+    std::vector<Cover> gateContactCovers;  // over a gate's contacts
+    int64_t ringGap;                      // from a guard ring to what is in it
+    int64_t apart, rowsApart, tieEvery, blocksApart, pinW, pinH;  // how layout_generate places
+};
+
+struct DeviceSpec {
+    std::string name, make;               // make: transistor, resistor, capacitor or script
+    std::string about;
+    bool p = false;                       // a p-device: in the upper row, in the well
+    std::vector<Cover> covers;            // of a transistor's active, a resistor's whole strip
+    int64_t minW = 0, minL = 0;
+    // a resistor: its strip's layer, what marks its body (x beyond its sides), and from there to its contacts
+    LayerKey strip{};
+    std::vector<Cover> body;
+    int64_t contactGap = 0;
+    // a capacitor: its plate, the metals above and below it, and the cuts between the plate and the upper
+    LayerKey plate{}, cut{};
+    int top = 0, bottom = 0;
+    double maxArea = 0;                   // 0: no limit
+    int64_t cutSize = 0, cutSpace = 0, plateOverCut = 0, bottomOverPlate = 0;
+    std::string script;                   // a kit's own generator: a file of the kit's (docs/kits.md)
+};
+
+struct Tie { LayerKey active; std::vector<Cover> covers; int64_t height, ringFromCover; bool cornerContacts; };  // of a body; ringFromCover: a ring's active from a cover of the same layer in it; cornerContacts: a ring may have them there
+
 struct Tech {
     std::string name;
     double metersPerDbu;
@@ -46,12 +82,18 @@ struct Tech {
     std::vector<TechMetal> metals;        // bottom up
     std::vector<TechVia> vias;            // vias[k] joins metals[k] and metals[k + 1]
     std::vector<TechRule> rules;
+    std::optional<DeviceRules> planar;    // nothing: no transistor, resistor or tie can be drawn from rules
+    std::optional<Tie> tie[2];            // of the substrate (p), of the well (n)
+    std::vector<DeviceSpec> devices;
     std::string kit;                      // whose it is
     bool anyAngle = false;                // shapes may be curved or slanted, off the grid between their corners
 };
 
 const Tech* findTech(const std::string& name);  // nullptr when there is no such process; stands for as long as the program runs, and a kit that changes gives another
 std::vector<std::string> techNames();
+const DeviceSpec* deviceNamed(const Tech& t, const std::string& name);  // nullptr: the process has none
+const DeviceSpec& transistorOf(const Tech& t, const std::string& type);  // by its name, or nmos / pmos for the process's first of that kind; throws, naming those there are
+bool anyTransistor(const std::string& name);                            // of any process there is
 Tech techOf(const kit::Kit& k, std::vector<std::string>* problems);  // a kit's layout part, and all that is wrong with it
 
 // "Metal1" (its drawing layer), "Metal1.pin", or numbers "8/0". Nothing when the name is not one.

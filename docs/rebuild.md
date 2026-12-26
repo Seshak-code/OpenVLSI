@@ -407,8 +407,9 @@ Foundries' closed PDKs are out of scope. One pull request a piece:
 1. **Process kits as files** ([kits.md](kits.md)). Nothing about a process lives in the program.
    1. Done: layers, metals, vias, design rules, checks and the digital flow (`kit/`, `kits/`), a check made from a kit's rules where it has no deck (`layout/drc`), the router's distances from the
       process, `kit_*` commands. `tools/kit_gate.py` (a ctest) takes a process that exists nowhere from nothing to a routed, checked layout.
-   2. Next: device generators and device names from the kit (SG13G2's are code: `layout/pcell.cpp`), and generators written by the user.
-   3. LVS's and extraction's reading of devices; the device library (symbols, SPICE templates, models, Verilog-A).
+   2. Done: devices from the kit (`devices`): transistors, pairs, mirrors, resistors, capacitors, ties and rings by its numbers, anything else by its own script (`cmd/devices`). SkyWater 130 is the
+      proof: its kit gained numbers, the program nothing, and its deck finds the result clean.
+   3. Next: LVS's and extraction's reading of devices; the device library (symbols, SPICE templates, models, Verilog-A).
    4. Cells, pads, seal ring, fill; an editor for a kit in the window.
 2. Learning inside the app: example projects, lessons, explanations where they are needed.
 3. "Ship it": a checklist to a shuttle run.

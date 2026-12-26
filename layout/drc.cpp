@@ -41,7 +41,7 @@ std::string rulesDeck(const Tech& t) {
     const auto put = [&](const std::string& found, const std::string& name, const std::string& about) { o << found << ".output(" << quoted(name) << ", " << quoted(about) << ")\n"; };
     if (!t.anyAngle)
         for (const auto& l : t.layers)
-            if (l.datatype == 0) put(of[l.name] + ".ongrid(" + um(t.grid) + ")", l.name + ".grid", l.name + " has a corner off the " + real(double(t.grid) * unit, " um") + " grid");
+            if (l.name.find('.') == std::string::npos) put(of[l.name] + ".ongrid(" + um(t.grid) + ")", l.name + ".grid", l.name + " has a corner off the " + real(double(t.grid) * unit, " um") + " grid");
     const auto width = [&](const std::string& l, const std::string& v, const std::string& name, const std::string& about) { put(of[l] + ".width(" + v + ")", name, about); };
     for (const auto& m : t.metals) {
         width(m.name, um(m.minWidth), m.name + ".width", m.name + " narrower than " + real(double(m.minWidth) * unit, " um"));
