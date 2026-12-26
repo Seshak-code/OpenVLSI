@@ -4,9 +4,10 @@
 
 - **Done:** `verify_extract` by the kit: a metal's `height_um`, `thickness_um`, `ohm_sq` (or `area_ff_um2`, `edge_ff_um`), `layout.permittivity`, a via's `ohm`, `planar.contact_ohm`, a device's `extracted`; without a deck
   each net's metal is traced in the drawing from the terminals LVS paired (`terminals.json` of the run). A kit that extends a flow platform finds its files and runs the flow (`flow::platformDir`).
-- **Checks:** `kit_gate` (63), IHP's 79 cells and two older workspaces extracted by the old program and the new: the same but for KLayout's own scatter in counting squares; 132 SkyWater cells, three ways.
+- **Checks:** `kit_gate` (63, 65 with OpenVAF), IHP's 79 cells and two older workspaces extracted by the old program and the new: the same but for KLayout's own scatter in counting squares; 132 SkyWater cells, three ways.
 - **Known:** one insulator between wires (SkyWater's li1 32 % low beside a neighbour, met5 19 %, by OpenRCX's table).
-- **Next:** Verilog-A models in a kit; SkyWater's SPICE models (ask first: a download); then cells, pads, seal ring, fill, a kit editor in the window.
+- **Also done:** a kit's `devices.models` may be `.va` files (`sim::compileVerilogAFile`); `kit_gate` tests it where OPENVAF is set.
+- **Next:** SkyWater's SPICE models (ask first: a download); then cells, pads, seal ring, fill, a kit editor in the window.
 
 **Before that: Claude Code (dev), 2026-12-25 — LVS on any process, on `rebuild/kit-lvs` (on top of #74: open its PR once that is merged)**
 

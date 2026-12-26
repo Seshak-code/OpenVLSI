@@ -412,7 +412,8 @@ Foundries' closed PDKs are out of scope. One pull request a piece:
    3. Done: LVS on any process: by its deck, told by the kit how to write each device, or without one by a comparison made here; `kit_install`, the devices as symbols. 132 of SkyWater's cells match.
    4. Done: extraction on any process: wires from the heights and insulator the kit gives (or its LEF), devices as its LVS deck measured them or, with no deck, as drawn. One SG13G2 layout extracted with
       IHP's deck and without gives the same wiring, net by net; a nanotube inverter is simulated from its layout. A kit that extends a platform of the flow runs the flow.
-      Next: models for SkyWater (a download to ask for); Verilog-A models in a kit; one insulator is assumed between wires, which leaves SkyWater's li1 32 % low beside a neighbour.
+      Verilog-A models in a kit, compiled as it is installed (PSP103 whole, in 4 s).
+      Next: models for SkyWater (a download to ask for); one insulator is assumed between wires, which leaves SkyWater's li1 32 % low beside a neighbour.
    5. Cells, pads, seal ring, fill; an editor for a kit in the window.
 2. Learning inside the app: example projects, lessons, explanations where they are needed.
 3. "Ship it": a checklist to a shuttle run.

@@ -84,7 +84,9 @@ Every device may also have:
 | `extracted` | what an extraction adds to that line of what the LVS deck measured, by the deck's own names: `"as=[@as]p ad=[@ad]p"`. With `:um` or `:um2` where the deck was given plain microns, as SkyWater's is. Not without a deck |
 | `netlist` | how a simulation has it: `{"prefix": "X", "template": "[|D] [|G] [|S] cnfet tubes=[@tubes]"}` |
 
-`models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's.
+`models`, beside `cells`, is what a simulation of them reads: `[{"file": "models/all.lib", "section": "tt"}]`, files of the kit's. A model in **Verilog-A**, as those of new devices are published, is named the
+same way (`{"file": "models/cntfet.va"}`): `kit_install` compiles it by OpenVAF, with what it includes from its own folder. Its module's name is then a model type, for a `.model` card in another of the files:
+`.model cnt cntfet vth=0.3`, and the device's line is `{"prefix": "N", "template": "[|D] [|G] [|S] cnt tubes=[@tubes]"}`.
 
 **A device of your own shape.** Name a script, and it can be a nanotube transistor, a ring resonator or a coil:
 

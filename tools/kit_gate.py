@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -186,6 +187,7 @@ def main():
 
     faults(m, "x", "cntinv", "LVS made for a process with no deck", {"tubes": "4"})
     extracted(m, work, put)
+    veriloga(m, work)
 
     flow = Path(next(t["path"] for t in m("flow_tools") if t["name"] == "OpenROAD-flow-scripts") or "/none")
     if (flow / "platforms/ihp-sg13g2/lef").exists():
@@ -304,6 +306,54 @@ def extracted(m, work, put):
         seen[view] = m("wave_eval", run=r["run"], expression="delay(VT(a), 0.5, VT(y), 0.5)") * 1e12
     check(full["resistors"] > 4 and full["coupling_ff"] > 0 and 0 < seen["schematic"] < seen["laidout"] and seen["schematic"] < seen["laidout_rcc"],
           f"simulated with the kit's own models: {seen['schematic']:.0f} ps from its schematic, {seen['laidout']:.0f} with its layout's capacitance, {seen['laidout_rcc']:.0f} with its resistance and coupling too")
+
+
+def veriloga(m, work):
+    """A device whose model is Verilog-A, in the kit with what it includes: compiled as it is installed, simulated, and compiled again when an included file changes"""
+    if not (os.environ.get("OPENVAF") or shutil.which("openvaf-r") or os.path.exists(os.path.expanduser("~/eda/bin/openvaf-r"))):
+        print("  (left out: no OpenVAF to compile Verilog-A)")
+        return
+    models = work / "mine/nano1/models"
+    (models / "cntfet.va").write_text(CNTFET)
+    (models / "cnt_constants.vams").write_text("`define KTUBE 20e-6\n")
+    (models / "cards.lib").write_text("* its card\n.model cntcard cntfet vth=0.25\n")
+    m("kit_set", kit="nano1", path=["devices", "models"], value=[{"file": "models/cnt.lib"}, {"file": "models/cntfet.va"}, {"file": "models/cards.lib"}])
+    r = m("kit_set", kit="nano1", path=["devices", "cells", "cntfet"], value={"make": "script", "script": "cnfet.py", "pins": ["D", "G", "S"], "params": {"tubes": "4", "l": "2u"},
+                                                                          "netlist": {"prefix": "N", "template": "[|D] [|G] [|S] cntcard tubes=[@tubes]"}})
+    m("kit_install", kit="nano1")
+    tb = dict(library="x", cell="vatb")
+    m("cell_create", **tb)
+    m("view_create", **tb, view="schematic", type="schematic")
+    m3_gate.place(m, "x", "vatb", "N1", "nano1", "cntfet", 0, 0, {"D": "d", "G": "g", "S": "gnd!"}, {"tubes": "3"})
+    m3_gate.place(m, "x", "vatb", "VD", "analogLib", "vdc", -1500, 0, {"PLUS": "d", "MINUS": "gnd!"}, {"vdc": "1"})
+    m3_gate.place(m, "x", "vatb", "VG", "analogLib", "vdc", -2500, 0, {"PLUS": "g", "MINUS": "gnd!"}, {"vdc": "0.75"})
+    amps = lambda: -m("simulate", **tb, view="schematic", cards=[".op"])["plots"][0]["values"]["i(vd)"]  # noqa: E731
+    first = amps()
+    (models / "cnt_constants.vams").write_text("`define KTUBE 40e-6\n")
+    m("kit_install", kit="nano1")
+    second, hand = amps(), 3 * 20e-6 * 0.5 ** 2
+    check(r["ok"] and abs(first / hand - 1) < 1e-4 and abs(second / hand - 2) < 1e-4, f"a model in Verilog-A, compiled from the kit: {first * 1e6:.3f} uA, {hand * 1e6:.3f} by its equation; and {second * 1e6:.3f} once a file it includes says twice")
+    (models / "cntfet.va").write_text(CNTFET.replace("I(d, s) <+", "I(d, s) <+ nothing *"))
+    refused = m.refused("kit_install", kit="nano1")
+    check("models/cntfet.va does not compile" in refused and "nothing" in refused, f"one that does not compile says why: {refused[:200]}")
+    (models / "cntfet.va").write_text(CNTFET)
+
+
+CNTFET = """`include "disciplines.vams"
+`include "cnt_constants.vams"
+module cntfet(d, g, s);
+    inout d, g, s;
+    electrical d, g, s;
+    (* type="instance" *) parameter real tubes = 1 from (0:inf);
+    parameter real vth = 0.3;
+    real on;
+    analog begin
+        on = V(g, s) > vth ? V(g, s) - vth : 0.0;
+        I(d, s) <+ tubes * `KTUBE * on * on;
+        I(g, s) <+ ddt(1e-16 * tubes * V(g, s));
+    end
+endmodule
+"""
 
 
 def faults(m, library, cell, what, resized):

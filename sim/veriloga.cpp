@@ -10,9 +10,11 @@
 #include <fstream>
 #include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <unistd.h>
+#include <vector>
 
 namespace sim {
 
@@ -89,20 +91,23 @@ std::string findOpenVaf() {
     return "";
 }
 
-std::string compileVerilogA(const std::string& source, const std::string& dir) {
+namespace {
+// besides: what else the result depends on (the text of what it includes)
+std::string compiled(const std::string& source, const std::string& dir, const std::string& module, const std::string& include, const std::string& besides) {
     const std::string compiler = findOpenVaf();
     if (compiler.empty()) throw std::runtime_error("OpenVAF, which compiles Verilog-A, is not here: put openvaf-r on the PATH or in ~/eda/bin, or name it in OPENVAF");
-    const VerilogA read = readVerilogA(source);
     uint64_t hash = 1469598103934665603u;  // FNV-1a: a name for the text
-    for (const unsigned char c : source + "\n" + compiler) hash = (hash ^ c) * 1099511628211u;
+    for (const unsigned char c : source + "\n" + compiler + besides) hash = (hash ^ c) * 1099511628211u;
     char name[32];
     std::snprintf(name, sizeof name, "_%016llx", (unsigned long long)hash);
     fs::create_directories(dir);
-    const fs::path base = fs::canonical(dir) / (read.module + name), osdi = base.string() + ".osdi";
+    const fs::path base = fs::canonical(dir) / (module + name), osdi = base.string() + ".osdi";
     if (fs::exists(osdi)) return osdi.string();
     const std::string mine = base.string() + "." + std::to_string(::getpid());  // two at once: each its own, then moved into place
     std::ofstream(mine + ".va") << source;
-    acutesim::orchestration::Subprocess p(compiler, {mine + ".va", "-o", mine + ".osdi"});
+    std::vector<std::string> args{mine + ".va", "-o", mine + ".osdi"};
+    if (!include.empty()) args.insert(args.end(), {"-I", include});
+    acutesim::orchestration::Subprocess p(compiler, args);
     p.setWorkingDirectory(dir);
     p.setTimeout(std::chrono::minutes(5));
     const auto r = p.run();
@@ -110,12 +115,33 @@ std::string compileVerilogA(const std::string& source, const std::string& dir) {
     fs::rename(mine + ".va", base.string() + ".va", ec);
     if (r.exit_code != 0 || !fs::exists(mine + ".osdi")) {
         std::string said = r.stderr_output + r.stdout_output;
-        for (const auto& [was, now] : {std::pair{mine + ".va:", std::string("line ")}, {fs::path(mine + ".va").filename().string(), read.module}})
+        for (const auto& [was, now] : {std::pair{mine + ".va:", std::string("line ")}, {fs::path(mine + ".va").filename().string(), module}})
             for (size_t at; (at = said.find(was)) != std::string::npos;) said.replace(at, was.size(), now);
         throw std::runtime_error(said.empty() ? "OpenVAF stopped with exit " + std::to_string(r.exit_code) : said.substr(0, 4000));
     }
     fs::rename(mine + ".osdi", osdi);
     return osdi.string();
+}
+std::string slurp(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot read " + file.string());
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+}  // namespace
+
+std::string compileVerilogA(const std::string& source, const std::string& dir) {
+    if (findOpenVaf().empty()) return compiled(source, dir, "", "", "");  // says so
+    return compiled(source, dir, readVerilogA(source).module, "", "");
+}
+
+std::string compileVerilogAFile(const std::string& file, const std::string& dir) {
+    const fs::path at = fs::absolute(file), folder = at.parent_path();
+    std::set<fs::path> beside;  // ponytail: every small file beside it counts as included; a changed one that is not costs one compilation
+    for (const auto& e : fs::recursive_directory_iterator(folder))
+        if (static const std::set<std::string> kinds{".va", ".vams", ".inc", ".include", ".h", ".vh"}; e.is_regular_file() && kinds.count(e.path().extension().string())) beside.insert(e.path());
+    std::string besides;
+    for (const auto& f : beside) besides += f.filename().string() + "\n" + slurp(f);
+    return compiled(slurp(at), dir, at.stem().string(), folder.string(), besides);
 }
 
 }  // namespace sim

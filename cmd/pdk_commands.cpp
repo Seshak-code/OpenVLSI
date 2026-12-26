@@ -8,6 +8,7 @@
 #include "layout/tech.h"
 #include "oadb/oadb.h"
 #include "sch/schematic.h"
+#include "sim/veriloga.h"
 
 #include <QRegularExpression>
 
@@ -251,10 +252,16 @@ QString install(Context& c, const std::string& name, const std::vector<Cell>& ce
 }
 
 // A kit's devices as cells to place: a symbol by what each one is, its parameters, its line in a netlist
-std::vector<Cell> kitCells(const kit::Kit& k, const layout::Tech& t) {
+std::vector<Cell> kitCells(const kit::Kit& k, const layout::Tech& t, const fs::path& compiled) {
     QJsonArray models;
     for (const auto& [file, section] : t.models) {
-        QJsonObject m{{"file", QString::fromStdString(kit::path(k, file))}};
+        const std::string at = kit::path(k, file);
+        QJsonObject m;
+        try {
+            m["file"] = QString::fromStdString(fs::path(file).extension() == ".va" ? sim::compileVerilogAFile(at, compiled.string()) : at);
+        } catch (const std::exception& e) {
+            throw std::invalid_argument("the kit " + k.name + "'s model " + file + " does not compile: " + e.what());
+        }
         if (!section.empty()) m["section"] = QString::fromStdString(section);
         models.append(m);
     }
@@ -1526,6 +1533,7 @@ void addPdkCommands(Registry& r) {
                if (!k->error.empty() || !problems.empty()) throw std::invalid_argument("the kit " + name + " has a problem: " + (k->error.empty() ? problems.front() : k->error) + " (kit_check)");
                const layout::Tech t = layout::techOf(*k, &problems);
                if (t.devices.empty()) throw std::invalid_argument("the kit " + name + " names no devices (devices.cells)");
+               const std::vector<Cell> cells = kitCells(*k, t, fs::absolute(fs::path(c.workspace.file())).parent_path() / "veriloga" / ("kit_" + name));  // before anything is made: a model may not compile
                const std::string library = a.contains("library") ? a["library"].toString().toStdString() : t.name;
                const auto json = [](const QJsonValue& v) {
                    const QByteArray text = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
@@ -1540,7 +1548,7 @@ void addPdkCommands(Registry& r) {
                const auto had = l.cells();
                l.change("install the kit " + name, [&] {
                    l.setLibraryProp("kit", json(QString::fromStdString(name)));
-                   for (const Cell& cell : kitCells(*k, t)) {
+                   for (const Cell& cell : cells) {
                        if (std::find(had.begin(), had.end(), cell.name) == had.end()) {
                            l.createCell(cell.name);
                            l.createView(cell.name, "symbol", "symbol");
