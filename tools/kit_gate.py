@@ -304,6 +304,7 @@ def skywater(m, work, platform):
     check(all(joined), f"{len(cells)} of its cells, from its own netlists, laid out and routed on li1 and up")
     check(all(m("verify_lvs", library="sky", cell=cell).get("matched") for cell in cells), "each is its schematic by SkyWater's LVS deck")
     faults(m, "sky", "a21oi_1", "SkyWater's LVS deck", {"w": "0.8u"})
+    faults(m, "sky", "inv_1", "SkyWater's LVS deck", {"m": "2"})
     d = m("verify_drc", library="sky", cell="all")
     check(d.get("clean") is True, f"those, and {len(made)} devices of every kind and two guard rings: clean under SkyWater's deck "
           f"{'' if d.get('clean') else d.get('error') or [(c['rule'], c['count']) for c in m('verify_markers', run=d['run'])['rules']]}")

@@ -302,6 +302,8 @@ std::string schematicCdl(oadb::Workspace& ws, const layout::Tech& tech, const st
                 return plainValue(it != i.params.end() ? it->second : defaults.value(q(p)).toVariant().toString().toStdString(), i.name + "'s " + p);
             };
             if (spec->lvs.empty()) throw std::invalid_argument(key + ": the kit " + tech.kit + " does not say how its LVS deck has a " + i.cell + " (devices.cells, lvs)");
+            if (const std::string m = i.params.count("m") || defaults.contains("m") ? value("m") : "1"; m != "1" && spec->lvs.find("[@m]") == std::string::npos)  // the deck would take it for one
+                throw std::invalid_argument(key + ": " + i.name + " has m=" + m + ", and the kit " + tech.kit + "'s lvs line for a " + i.cell + " says nothing of m: LVS could not see it. Add m=[@m] to the line, or place that many");
             body << layout::lvsLine(*spec, i.name, value, term) << "\n";
         }
         if (boxes)

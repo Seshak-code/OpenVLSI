@@ -52,7 +52,7 @@ QJsonObject checked(const kit::Kit& k) {
             without("layout", "no layout can be drawn by hand on it");
         }
         if (p.drcDeck.empty() && k.json.contains("layout")) without("checks.drc.deck", "verify_drc checks the rules of layout.metals, layout.vias and layout.rules, and no others");
-        if (p.lvsDeck.empty()) without("checks.lvs.deck", "a layout cannot be compared with its schematic (verify_lvs)");
+        if (p.lvsDeck.empty()) without("checks.lvs.deck", "verify_lvs compares a layout by the wiring between its generated devices, and not what is drawn inside one");
         if (!p.digital) without("digital", "Verilog cannot be taken to layout on it (flow_run)");
         // the files it names
         const std::string flowDir = acutesim::compute::orchestration::RtlFlowTools::detect().flowDir;
@@ -101,7 +101,7 @@ void addKitCommands(Registry& r) {
                    if (k->error.empty()) {
                        const flow::Platform p = flow::platformFrom(*k, &problems);
                        if (k->json.contains("layout")) layout::techOf(*k, &problems), good.append("layout"), good.append("drc");
-                       if (!p.lvsDeck.empty()) good.append("lvs");
+                       if (!p.lvsDeck.empty() || k->json.contains("devices")) good.append("lvs");
                        if (p.digital) good.append("digital");
                    } else {
                        problems.push_back(k->error);
