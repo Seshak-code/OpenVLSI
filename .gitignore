@@ -237,3 +237,6 @@ datasets/
 
 # written by the app when an untitled schematic is saved
 /Untitled.sch
+
+# a process kit is source, whatever its files are called
+!kits/**

@@ -1,6 +1,19 @@
 # Active Context
 
-**Last session: Claude Code (dev), 2026-12-25 — extraction on any process, on `rebuild/kit-extract` (on top of #75: open its PR once that is merged)**
+**Last session: Claude Code (dev), 2026-12-26 — SkyWater's transistors simulate, on `rebuild/kit-models` (on top of #76: open its PR once that and TreeSPICE #41 are merged; then the engine pointer goes to #41's merge commit)**
+
+- **Done:** `$MODELS/` and `$OSDI/` in a kit's models, `kit_install {models, osdi}`; `kits/sky130hd/models/sky130.lib` (tt, ff, ss, sf, fs, ll, hh). The models: `datasets/pdk/sky130_fd_pr` (70 files, 23.8 MB, SkyWater's
+  commit f62031a, downloaded with the owner's permission; git-ignored). The owner has not been asked for `cells/cap_mim_m3`: the kit has the capacitor's area and edge values itself.
+- **Engine (TreeSPICE #41):** `$` comments; `.options wnflag=1` (a bin by width a finger: by the total width `pfet_01v8` at ss gets a negative mobility).
+- **Extraction:** `sa`, `sb`, `sd` measured in the drawing (without them SkyWater's n-devices are 15 % strong and its p-devices 17 % weak); a transistor's fingers found in the drawing when a deck's own joining loses them
+  (SkyWater's does); source and drain areas by the net each diffusion is on (KLayout adds them up without looking: even finger counts came out half and half, on SG13G2 too).
+- **Not there:** Monte Carlo on SkyWater (its published files draw no random numbers; Spectre's statistics blocks do); a schematic assumes the diffusions our generator draws.
+- **Checks:** `kit_gate` 70 (delays against SkyWater's Liberty: the laid-out inverter within 3 %, NAND within 6 %).
+- **Next:** SkyWater's and any process's standard cells, pads, seal ring and fill from the kit; a kit editor in the window.
+
+---
+
+**Before that: Claude Code (dev), 2026-12-25 — extraction on any process, on `rebuild/kit-extract` (PR #76)**
 
 - **Done:** `verify_extract` by the kit: a metal's `height_um`, `thickness_um`, `ohm_sq` (or `area_ff_um2`, `edge_ff_um`), `layout.permittivity`, a via's `ohm`, `planar.contact_ohm`, a device's `extracted`; without a deck
   each net's metal is traced in the drawing from the terminals LVS paired (`terminals.json` of the run). A kit that extends a flow platform finds its files and runs the flow (`flow::platformDir`).

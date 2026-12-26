@@ -818,6 +818,62 @@ def own(net, k):
         if inner:
             region -= metal_of(inner, k).transformed(sc.trans.to_itrans(dbu))
     return region
+# A transistor's fingers: LVS joins them into one device and says where each was, but a deck that joins them by its own means (SkyWater's) names the first
+# only. Those are found in the drawing: gates of its length between its source and its drain, as wide together as it is
+if "gates" in process:
+    active = drawn(*process["gates"]["active"])
+    every_gate = (active & drawn(*process["gates"]["gate"])).merged()
+    channels = [(g, g.bbox()) for g in every_gate.each()]
+    diffusions = {}  # LVS's own, by its layer: what it takes for a source or a drain, a tie that touches one left out
+def abstracts(d):
+    return [(d.device_abstract, pya.DCplxTrans())] + [(r.device_abstract, r.trans) for r in d.each_combined_abstract()]
+def shapes_on(d, i):  # what the device's fingers, as LVS has them, have on a layer
+    out = pya.Region()
+    for a, at in abstracts(d):
+        out += pya.Region(ly.cell(a.cell_index()).begin_shapes_rec(i)).transformed((d.trans * at).to_itrans(dbu))
+    return out.merged()
+known = {}
+def fingers(d):  # [(gate, across: the current runs along x, [(terminal, diffusion) on either side])], [] where they do not add up to the device
+    if d.id() in known:
+        return known[d.id()]
+    known[d.id()] = []
+    ids = {t.name.upper(): t.id() for t in d.device_class().terminal_definitions()}
+    if "gates" not in process or not {"G", "S", "D"} <= set(ids) or not d.device_class().has_parameter("W"):
+        return []
+    net = {k: d.net_for_terminal(ids[k]) for k in ("G", "S", "D")}
+    if None in net.values():
+        return []
+    on_gate = {i for i in lvs.shapes_of_terminal(d.terminal_ref(ids["G"]))}
+    on_active = {i for k in ("S", "D") for i in lvs.shapes_of_terminal(d.terminal_ref(ids[k]))}
+    def is_on(layers, at, n):
+        hit = (lvs.probe_net(lvs.layer_by_index(i), at) for i in layers)
+        return any(h and h.cluster_id == n.cluster_id for h in hit)
+    seed = pya.Region()
+    for i in on_gate:
+        seed += shapes_on(d, i)
+    seen = []
+    for g, b in channels:
+        if not is_on(on_gate, b.center(), net["G"]):
+            continue
+        across = not (active & pya.Region(pya.Box(b.left - 2, b.bottom, b.left, b.top))).is_empty()
+        c = b.center()
+        ends = [pya.Point(b.left - 2, c.y), pya.Point(b.right + 2, c.y)] if across else [pya.Point(c.x, b.bottom - 2), pya.Point(c.x, b.top + 2)]
+        on = [[k for k in ("S", "D") if is_on(on_active, at, net[k])] for at in ends]
+        if all(on) and (on[0] != on[1] or len(on[0]) == 2):
+            named = (on[0][0], on[1][0]) if on[0] != on[1] else ("S", "D")
+            for i in on_active:
+                if i not in diffusions:
+                    diffusions[i] = pya.Region(top.begin_shapes_rec(i)).merged()
+            sides = [(k, next(p for i in on_active for p in diffusions[i].interacting(pya.Region(pya.Box(at.x - 1, at.y - 1, at.x + 1, at.y + 1))).each())) for k, at in zip(named, ends)]
+            seen.append((g, across, sides, not (pya.Region(g) & seed).is_empty()))
+    length = lambda f: f[0].bbox().width() if f[1] else f[0].bbox().height()
+    width = lambda f: f[0].bbox().height() if f[1] else f[0].bbox().width()
+    for some in ([f for f in seen if f[3]], [f for f in seen if any(f[3] or length(f) == length(o) for o in seen if o[3])]):
+        total = sum(width(f) for f in some) * dbu
+        if total > 0 and any(abs(d.parameter("W") / unit / total - 1) < 1e-3 for unit in (1, 1e6)):  # (a deck given plain microns takes them for metres)
+            known[d.id()] = [f[:3] for f in some]
+            break
+    return known[d.id()]
 names, nets, pairs = {}, [], {}
 plates = [dict(p, shapes=drawn(p["at"])) for p in process["plates"]]  # a capacitor's, each kind's
 if process["resistance"]:
@@ -856,8 +912,12 @@ if process["resistance"]:
             if net is None:
                 continue
             # (of devices in series the first has one end on a net only: the other end is on the layers of the first)
+            if len(fingers(d)) > len(abstracts(d)) and t.name.upper() in ("G", "S", "D"):
+                found = [g for g, across, sides in fingers(d)] if t.name.upper() == "G" else [p for g, across, sides in fingers(d) for k, p in sides if k == t.name.upper()]
+                ends.setdefault(net.cluster_id, []).extend((d.expanded_name(), t.name, p, False, (None, False)) for p in {str(p): p for p in found}.values())
+                continue
             for i in sorted(drawn_on[t.id()] or set().union(*drawn_on.values())):
-                for a, at in [(d.device_abstract, pya.DCplxTrans())] + [(r.device_abstract, r.trans) for r in d.each_combined_abstract()]:
+                for a, at in abstracts(d):
                     part = pya.Region(ly.cell(a.cell_index()).begin_shapes_rec(i)).transformed((d.trans * at).to_itrans(dbu)).merged()
                     for p in part.each():
                         inside = p.decompose_convex()[0].bbox().center()
@@ -1170,6 +1230,51 @@ for a, k, b, l, at, ff in between:
     couplings[tuple(sorted((a, b)))] = couplings.get(tuple(sorted((a, b))), 0) + ff
     pair_of = tuple(sorted((node(a, k, at), node(b, l, at))))
     coupled[pair_of] = coupled.get(pair_of, 0) + ff
+# How far a transistor's gates are from the ends of their active, which strains the channel: as BSIM4 and PSP take it, sa and sb from the outer fingers and sd
+# between two. Those three stand for the fingers wherever they are: the models use the mean over the fingers of 1 / (distance + length / 2), and that is kept
+# ponytail: where an active is not a rectangle beside a gate, its farthest point counts
+def stress(d):
+    at, between = [], []
+    for g, across, sides in fingers(d):
+        b, far = g.bbox(), 1 << 29
+        band = pya.Region(pya.Box(-far, b.bottom, far, b.top) if across else pya.Box(b.left, -far, b.right, far))
+        ends = next(p.bbox() for p in (active & band).merged().each() if p.bbox().contains(b.center()))
+        low, high, at0, at1 = (ends.left, ends.right, b.left, b.right) if across else (ends.bottom, ends.top, b.bottom, b.top)
+        at.append(((at0 - low) * dbu, (high - at1) * dbu, (at1 - at0) * dbu))
+        gaps = ((o.bbox().left - b.right if across else o.bbox().bottom - b.top) * dbu for o in (every_gate & pya.Region(ends) & band).merged().each())
+        between += [gap for gap in gaps if gap > 0]
+    if not at:
+        return {}
+    n, length = len(at), at[0][2]
+    sd = min(between) if between else at[0][0]
+    out = {"SD": round(sd, 4)}
+    for name, side in (("SA", 0), ("SB", 1)):
+        wanted = sum(1 / (f[side] + f[2] / 2) for f in at)
+        lo, hi = 1e-3, 1e4
+        for _ in range(60):
+            s = math.sqrt(lo * hi)
+            lo, hi = (s, hi) if sum(1 / (s + length / 2 + i * (sd + length)) for i in range(n)) > wanted else (lo, s)
+        out[name] = round(lo, 4)
+    return out
+# LVS adds its fingers' areas up without looking which side of each is the source: right together, and shared out here by the net each diffusion is on. One
+# finger's are right as they are
+def shares(d, params):
+    if len(fingers(d)) < 2:
+        return {}
+    held = {"S": [0, 0], "D": [0, 0]}
+    for g, across, sides in fingers(d):
+        for k, p in sides:
+            n = max(1, every_gate.interacting(pya.Region(p)).count())
+            held[k][0] += p.area() / n
+            held[k][1] += p.perimeter() / n
+    out = {}
+    for what, (s, dr) in enumerate((("AS", "AD"), ("PS", "PD"))):
+        both = held["S"][what] + held["D"][what]
+        names = {k.upper(): k for k in params}
+        if both and s in names and dr in names:
+            total = params[names[s]] + params[names[dr]]
+            out[names[s]], out[names[dr]] = total * held["S"][what] / both, total * held["D"][what] / both
+    return out
 devices = []
 for d in x.each_device_pair(pair):
     f, g = d.first(), d.second()
@@ -1184,8 +1289,10 @@ for d in x.each_device_pair(pair):
         terminals[t.name] = names[net.cluster_id]
         if process["resistance"]:
             terminals[t.name] = device_nodes[(f.expanded_name(), t.name)]
+    params = {p.name: f.parameter(p.name) for p in dc.parameter_definitions()}
+    params.update(shares(f, params))
     devices.append({"layout": f.expanded_name(), "schematic": g.expanded_name(), "class": dc.name, "terminals": terminals, "order": [t.name for t in dc.terminal_definitions()],
-                    "params": {p.name: f.parameter(p.name) for p in dc.parameter_definitions()}})
+                    "params": {**params, **stress(f)}})
 placed = {}
 if process["resistance"]:
     for s in x.each_subcircuit_pair(pair):
@@ -1857,6 +1964,7 @@ void addVerifyCommands(Registry& r) {
                QJsonArray vias;
                for (const auto& v : tech->vias) vias.append(QJsonObject{{"at", at(v.cutLayer)}, {"lower", all[v.lower]}, {"upper", all[v.upper]}});
                process["vias"] = vias;
+               if (!boxed && tech->planar) process["gates"] = QJsonObject{{"gate", QJsonArray{at(tech->planar->gate)}}, {"active", QJsonArray{at(tech->planar->active)}}};
                if (coupling) addCoupling(process, *tech, lef);
                if (resistance) {
                    QJsonArray cuts;
@@ -1922,7 +2030,11 @@ void addVerifyCommands(Registry& r) {
                const auto place = [&](const oadb::Instance& i, const std::map<std::string, std::string>& nets, const std::string& more) {
                    const auto stored = c.workspace.library(i.lib).cellProp(i.cell, "spice");
                    if (!stored) throw std::invalid_argument("nothing says how a simulation has a " + i.cell + ", which " + i.name + " is: give it a netlist line in the kit " + tech->kit + " (devices.cells), then kit_install");
-                   body << sim::primitiveLine(c.workspace, i, nets) << (more.empty() ? "" : " ") << more << "\n";
+                   std::string line = sim::primitiveLine(c.workspace, i, nets);
+                   // what was measured stands in place of what the line takes for granted
+                   static const std::regex given(R"((\w+)=\S+)");
+                   for (std::sregex_iterator m(more.begin(), more.end(), given), last; m != last; ++m) line = std::regex_replace(line, std::regex(" " + (*m)[1].str() + R"(=(\{[^}]*\}|\S+))"), "");
+                   body << line << (more.empty() ? "" : " ") << more << "\n";
                    const QJsonObject spice = QJsonDocument::fromJson(QByteArray::fromStdString(*stored)).object();
                    for (const auto& m : spice["models"].toArray())
                        if (!models.contains(m)) models.append(m);
